@@ -48,7 +48,7 @@ See [resource lifecycle and safety](docs/RESOURCE_SAFETY.md) for the current imp
 
 ## Everyday browsing
 
-Slate includes horizontal and vertical tabs, persistent split groups, spaces, native picture-in-picture, bookmarks, downloads, and local content blocking. The current source includes immediate presentation of loaded split groups, vertical split drag targets, and PiP exit handling that restores the selected pages.
+Slate includes horizontal and vertical tabs, persistent split groups, [Spaces](docs/SPACES.md), [Tab Groups](docs/TAB_GROUPS.md), [Link Peek](docs/PEEK.md), an enhanced [Omnibox](docs/OMNIBOX.md) (instant calculator/unit converter, `!bangs`, site search, and Switch to Tab), dedicated [History](docs/HISTORY.md) (`slate://history`, `⌘Y`) with granular single/batch/time-range deletion, instant native Picture-in-Picture, bookmarks, downloads, and local content blocking (including WebKit-hardened Twitch stream ad blocking). WebKit tabs automatically throttle background refresh rate and muted autoplay feeds to reduce idle energy use, lock viewport scroll edges cleanly against loose overscroll, and resolve raster PNG favicons via multi-candidate fallback loading.
 
 ## Build
 

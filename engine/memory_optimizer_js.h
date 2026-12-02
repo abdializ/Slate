@@ -121,20 +121,20 @@ inline constexpr const char* kMemoryOptimizerJs = R"JS(
     } catch (e) {}
   }
 
-  function handleVisibilityChange() {
+  function setMutedVideosSuspended(suspend) {
     try {
       const videos = document.getElementsByTagName('video');
-      if (document.hidden) {
+      if (suspend) {
         for (let i = 0; i < videos.length; i++) {
           const v = videos[i];
           if (!v || v.paused || v.ended || isVideoInPiP(v)) continue;
-          // Suspend ONLY muted streams in background tabs; audible playback continues untouched.
+          // Suspend ONLY muted streams; audible playback continues untouched.
           if (v.muted || v.volume === 0) {
             v.__slateBgPaused = true;
             v.pause();
           }
         }
-      } else {
+      } else if (!document.hidden) {
         for (let i = 0; i < videos.length; i++) {
           const v = videos[i];
           if (v && v.__slateBgPaused) {
@@ -148,6 +148,14 @@ inline constexpr const char* kMemoryOptimizerJs = R"JS(
       }
     } catch (e) {}
   }
+
+  function handleVisibilityChange() {
+    setMutedVideosSuspended(document.hidden);
+  }
+
+  window.__slateSetAppFocused = function(focused) {
+    setMutedVideosSuspended(!focused);
+  };
 
   function runIdlePass() {
     pruneLiveChats();

@@ -1,5 +1,5 @@
-// Native adaptation of Omnibox.swift, AddressField, Breath and Motion from the
-// user's AllOmniboxFeatures.swift. No per-frame application timer is used.
+// Native AppKit omnibox card, suggestion rows, and overlay.
+// Uses Core Animation layers with zero per-frame application timers.
 #import "omnibox_overlay.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -13,15 +13,39 @@ static BOOL LightMotion(void) {
   (NSProcessInfo.processInfo.lowPowerModeEnabled || NSProcessInfo.processInfo.thermalState>=NSProcessInfoThermalStateSerious);
 }
 
+static BOOL OnlyRemoved(NSString* from, NSString* next) {
+ if(next.length>=from.length) return NO;
+ NSUInteger head=0;
+ while(head<next.length && [next characterAtIndex:head]==[from characterAtIndex:head]) ++head;
+ NSUInteger tail=0;
+ while(tail<next.length-head && [next characterAtIndex:next.length-1-tail]==[from characterAtIndex:from.length-1-tail]) ++tail;
+ return head+tail>=next.length;
+}
+
+static NSUInteger CharacterCount(NSString* text) {
+ __block NSUInteger count=0;
+ [text enumerateSubstringsInRange:NSMakeRange(0,text.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString* s, NSRange r, NSRange e, BOOL* stop) { ++count; }];
+ return count;
+}
+
 @interface SlateOmniboxField : NSTextField
 @property(copy) dispatch_block_t arrived;
 @end
 @implementation SlateOmniboxField
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
- if((event.keyCode==36 || event.keyCode==76) && (event.modifierFlags & NSEventModifierFlagCommand)) {
+ NSEventModifierFlags mods=event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+ // Enter / Keypad Enter with Command, Option, or Control modifiers
+ if((event.keyCode==36 || event.keyCode==76) && (mods & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl))) {
   id<NSTextFieldDelegate> delegate=self.delegate;
   if([delegate respondsToSelector:@selector(control:textView:doCommandBySelector:)])
    return [delegate control:self textView:(NSTextView*)self.currentEditor doCommandBySelector:@selector(insertNewline:)];
+ }
+ // Shift+ForwardDelete (keyCode 117) removes the highlighted visited suggestion from history
+ if(event.keyCode==117 && (mods & NSEventModifierFlagShift)) {
+  id delegate=self.delegate;
+  if([delegate respondsToSelector:@selector(handleDeleteSelectedSuggestion)]) {
+   if([(id)delegate performSelector:@selector(handleDeleteSelectedSuggestion)]) return YES;
+  }
  }
  return [super performKeyEquivalent:event];
 }
@@ -29,9 +53,11 @@ static BOOL LightMotion(void) {
 @end
 
 @interface SlateOmniboxCard () {
- BOOL _refused, _deleting;
+ BOOL _refused, _deleting, _preventInline, _internalEdit;
  NSString* _typed;
  NSString* _ending;
+ NSString* _prevField;
+ NSString* _scopeFrom;
  CALayer* _surface;
  CALayer* _breath;
  NSButton* _siteChip;
@@ -42,7 +68,7 @@ static BOOL LightMotion(void) {
 - (instancetype)initWithDelegate:(id<SlateOmniboxDelegate>)delegate {
  self=[super initWithFrame:NSMakeRect(0,0,kFieldWidth,kFieldHeight)];
  if(!self) return nil;
- _delegate=delegate; _typed=@"";
+ _delegate=delegate; _typed=@""; _prevField=@"";
  self.wantsLayer=YES; self.layer.masksToBounds=NO;
  _breath=[CALayer layer]; _breath.shadowOpacity=0.07; _breath.shadowRadius=26; _breath.shadowOffset=CGSizeZero;
  _surface=[CALayer layer]; _surface.cornerRadius=14; _surface.cornerCurve=kCACornerCurveContinuous;
@@ -70,11 +96,16 @@ static BOOL LightMotion(void) {
 - (void)dealloc { if(_motionObserver) [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:_motionObserver]; }
 - (NSString*)typedText { return _ending ? (_typed ?: @"") : self.field.stringValue; }
 - (BOOL)hasCompletion { return _ending.length>0; }
+- (BOOL)preventInline { return _preventInline; }
 - (void)setText:(NSString*)text selectAll:(BOOL)all {
- _typed=[text copy]; _ending=nil; _deleting=NO; _refused=NO;
- self.field.stringValue=text ?: @""; [self applyTheme];
+ NSString* safe=text ?: @"";
+ _typed=[safe copy]; _prevField=[safe copy]; _ending=nil; _deleting=NO; _preventInline=NO; _refused=NO;
+ _internalEdit=YES;
+ self.field.stringValue=safe;
+ _internalEdit=NO;
+ [self applyTheme];
  NSTextView* editor=(NSTextView*)self.field.currentEditor;
- if(editor) editor.selectedRange=all ? NSMakeRange(0,text.length) : NSMakeRange(text.length,0);
+ if(editor) editor.selectedRange=all ? NSMakeRange(0,safe.length) : NSMakeRange(safe.length,0);
 }
 - (void)focusSelectingAll:(BOOL)all {
  if(!self.window) {
@@ -94,14 +125,30 @@ static BOOL LightMotion(void) {
  _searchSite=[site copy]; _siteChip.hidden=site==nil;
  _siteChip.title=site[@"name"] ?: @"";
  [_siteChip setAccessibilityLabel:[@"Searching " stringByAppendingString:site[@"name"] ?: @""]];
+ if(!site) _scopeFrom=nil;
  _ending=nil; [self applyTheme]; self.needsLayout=YES;
 }
 - (void)activateSite:(NSDictionary<NSString*,NSString*>*)site {
- self.searchSite=site; self.suggestedSite=nil; [self setText:@"" selectAll:NO];
- [self.delegate hideSuggestions]; [self focusSelectingAll:NO];
+ [self activateSite:site restoreText:nil];
+}
+- (void)activateSite:(NSDictionary<NSString*,NSString*>*)site restoreText:(NSString*)restoreText {
+ self.searchSite=site;
+ _scopeFrom=[restoreText copy];
+ self.suggestedSite=nil;
+ [self setText:@"" selectAll:NO];
+ [self.delegate hideSuggestions];
+ [self focusSelectingAll:NO];
 }
 - (void)removeSite:(id)sender {
- self.searchSite=nil; [self.delegate showSuggestionsForCard:self query:self.typedText]; [self focusSelectingAll:NO];
+ NSString* restore=_scopeFrom;
+ self.searchSite=nil;
+ _scopeFrom=nil;
+ if(restore.length && !self.field.stringValue.length) {
+  [self setText:restore selectAll:NO];
+  _preventInline=YES;
+ }
+ [self.delegate showSuggestionsForCard:self query:self.typedText];
+ [self focusSelectingAll:NO];
 }
 - (void)setIsDarkTheme:(BOOL)dark { _isDarkTheme=dark; _customDarkSet=YES; [self applyTheme]; }
 - (void)setPlaceholder:(NSString*)placeholder { _placeholder=[placeholder copy]; [self applyTheme]; }
@@ -122,7 +169,7 @@ static BOOL LightMotion(void) {
  _siteChip.contentTintColor=ink;
  [CATransaction commit];
  self.field.textColor=ink;
- NSString* placeholder=_searchSite ? [@"Search " stringByAppendingString:_searchSite[@"name"]] : (_placeholder ?: @"Enter a web address");
+ NSString* placeholder=_searchSite ? [@"Search " stringByAppendingString:_searchSite[@"name"]] : (_placeholder ?: @"Search or enter address");
  self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:0.30]}];
  [self updateBreath];
 }
@@ -164,26 +211,110 @@ static BOOL LightMotion(void) {
  motion.values=points; motion.duration=0.5; motion.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
  [self.layer addAnimation:motion forKey:@"refusal"];
 }
+- (BOOL)handleDeleteSelectedSuggestion {
+ if([self.delegate respondsToSelector:@selector(deleteSelectedSuggestion)]) {
+  return [self.delegate deleteSelectedSuggestion];
+ }
+ return NO;
+}
 - (void)controlTextDidChange:(NSNotification*)note {
- _refused=NO; [self applyTheme]; _typed=[self.field.stringValue copy]; _ending=nil;
- [self.delegate showSuggestionsForCard:self query:_typed];
+ if(_internalEdit) return;
+ _refused=NO; [self applyTheme];
+ NSString* oldTyped=_typed ?: @"";
+ NSString* oldShown=_ending ?: @"";
+ NSString* oldFull=[oldTyped stringByAppendingString:oldShown];
+ NSString* next=self.field.stringValue ?: @"";
+
+ // Detect paste (multi-character insertion or newlines) and sanitize javascript:/newlines
+ BOOL looksLikePaste=NO;
+ NSUInteger oldChars=CharacterCount(oldTyped);
+ NSUInteger nextChars=CharacterCount(next);
+ if([next rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound) {
+  looksLikePaste=YES;
+ } else if(nextChars>oldChars+1 && ![next isEqualToString:oldFull]) {
+  // Distinguish real paste from programmatic setText followed by controlTextDidChange in tests
+  if(![next isEqualToString:_prevField]) looksLikePaste=YES;
+ }
+ if(looksLikePaste && [self.delegate respondsToSelector:@selector(sanitizeOmniboxPaste:)]) {
+  NSString* cleaned=[self.delegate sanitizeOmniboxPaste:next];
+  if(cleaned && ![cleaned isEqualToString:next]) {
+   next=cleaned;
+   _internalEdit=YES;
+   self.field.stringValue=next;
+   _internalEdit=NO;
+   NSTextView* ed=(NSTextView*)self.field.currentEditor;
+   if([ed isKindOfClass:NSTextView.class]) ed.selectedRange=NSMakeRange(next.length,0);
+  }
+ }
+
+ // Determine whether inline completion should be suppressed for this edit
+ BOOL removed=_deleting || OnlyRemoved(oldFull,next);
+ BOOL trailingSpace=next.length>0 && [NSCharacterSet.whitespaceCharacterSet characterIsMember:[next characterAtIndex:next.length-1]];
  NSTextView* editor=(NSTextView*)self.field.currentEditor;
  BOOL marked=[editor isKindOfClass:NSTextView.class] && editor.hasMarkedText;
- if(!_deleting && !marked && !_searchSite && [self.delegate respondsToSelector:@selector(completionForCard:query:)]) {
+ BOOL caretAtEnd=![editor isKindOfClass:NSTextView.class] || (editor.selectedRange.length==0 && editor.selectedRange.location==next.length);
+
+ // Space-triggered site search: typing a single trailing space after an exact host/keyword
+ if(!_searchSite && !removed && !marked && !looksLikePaste && oldTyped.length>0 &&
+    ![oldTyped hasSuffix:@" "] && [next isEqualToString:[oldTyped stringByAppendingString:@" "]] &&
+    [self.delegate respondsToSelector:@selector(exactSiteScopeForCard:query:)]) {
+  NSDictionary<NSString*,NSString*>* scope=[self.delegate exactSiteScopeForCard:self query:oldTyped];
+  if(scope) {
+   _deleting=NO;
+   [self activateSite:scope restoreText:next];
+   return;
+  }
+ }
+
+ _preventInline=removed || looksLikePaste || trailingSpace || !caretAtEnd || marked;
+ _typed=[next copy];
+ _prevField=[next copy];
+ _ending=nil;
+
+ [self.delegate showSuggestionsForCard:self query:_typed];
+
+ if(!_preventInline && !_searchSite && [self.delegate respondsToSelector:@selector(completionForCard:query:)]) {
   NSString* suffix=[self.delegate completionForCard:self query:_typed];
   if(suffix.length) {
-   _ending=suffix; self.field.stringValue=[_typed stringByAppendingString:suffix];
-   if(editor) editor.selectedRange=NSMakeRange(_typed.length,suffix.length);
+   _ending=[suffix copy];
+   NSString* combined=[_typed stringByAppendingString:suffix];
+   _prevField=[combined copy];
+   _internalEdit=YES;
+   self.field.stringValue=combined;
+   _internalEdit=NO;
+   if([editor isKindOfClass:NSTextView.class]) editor.selectedRange=NSMakeRange(_typed.length,suffix.length);
   }
  }
  _deleting=NO;
 }
 - (BOOL)control:(NSControl*)control textView:(NSTextView*)editor doCommandBySelector:(SEL)command {
- if(command==@selector(insertTab:) && self.suggestedSite && !self.searchSite) { [self activateSite:self.suggestedSite]; return YES; }
- if((command==@selector(insertTab:) || command==@selector(moveRight:)) && _ending.length && NSMaxRange(editor.selectedRange)==editor.string.length) {
-  [self setText:self.field.stringValue selectAll:NO]; return YES;
+ // Tab: enter site search chip if offered, otherwise accept inline completion
+ if(command==@selector(insertTab:)) {
+  if(self.suggestedSite && !self.searchSite) {
+   NSString* from=self.field.stringValue.length ? self.field.stringValue : self.typedText;
+   [self activateSite:self.suggestedSite restoreText:from];
+   return YES;
+  }
+  if(_ending.length && NSMaxRange(editor.selectedRange)==editor.string.length) {
+   NSString* accepted=self.field.stringValue;
+   [self setText:accepted selectAll:NO];
+   [self.delegate showSuggestionsForCard:self query:accepted];
+   return YES;
+  }
  }
- if(command==@selector(deleteBackward:) && self.searchSite && !self.field.stringValue.length) { [self removeSite:nil]; return YES; }
+ // Right arrow / Cmd+Right accepts inline completion and re-queries rows
+ if((command==@selector(moveRight:) || command==@selector(moveToRightEndOfLine:) || command==@selector(moveToEndOfLine:)) &&
+    _ending.length && NSMaxRange(editor.selectedRange)==editor.string.length) {
+  NSString* accepted=self.field.stringValue;
+  [self setText:accepted selectAll:NO];
+  [self.delegate showSuggestionsForCard:self query:accepted];
+  return YES;
+ }
+ // Backspace in empty scoped field leaves site search and restores prior text
+ if(command==@selector(deleteBackward:) && self.searchSite && !self.field.stringValue.length) {
+  [self removeSite:nil];
+  return YES;
+ }
  if(command==@selector(deleteWordBackward:)) {
   _deleting=YES;
   if(_ending.length && editor.selectedRange.length && NSMaxRange(editor.selectedRange)==editor.string.length) {
@@ -191,10 +322,19 @@ static BOOL LightMotion(void) {
   }
   return NO;
  }
- if(command==@selector(deleteBackward:) || command==@selector(deleteForward:) || command==@selector(deleteWordForward:)) { _deleting=YES; return NO; }
+ if(command==@selector(deleteBackward:) || command==@selector(deleteForward:) || command==@selector(deleteWordForward:) ||
+    command==@selector(deleteToBeginningOfLine:) || command==@selector(deleteToEndOfLine:)) {
+  _deleting=YES; return NO;
+ }
  if(command==@selector(insertNewline:)) { [self.delegate submitOmniboxCard:self]; return YES; }
  if(command==@selector(moveDown:)) { [self.delegate moveSuggestionDelta:1]; return YES; }
  if(command==@selector(moveUp:)) { [self.delegate moveSuggestionDelta:-1]; return YES; }
+ if(command==@selector(pageUp:) || command==@selector(scrollPageUp:)) {
+  if([self.delegate respondsToSelector:@selector(jumpSuggestionToEdge:)]) { [self.delegate jumpSuggestionToEdge:NO]; return YES; }
+ }
+ if(command==@selector(pageDown:) || command==@selector(scrollPageDown:)) {
+  if([self.delegate respondsToSelector:@selector(jumpSuggestionToEdge:)]) { [self.delegate jumpSuggestionToEdge:YES]; return YES; }
+ }
  if(command==@selector(cancelOperation:)) {
   if(self.searchSite) { [self removeSite:nil]; return YES; }
   [self.delegate hideSuggestions];
@@ -203,18 +343,61 @@ static BOOL LightMotion(void) {
  }
  return NO;
 }
+- (NSMenu*)textView:(NSTextView*)view menu:(NSMenu*)menu forEvent:(NSEvent*)event atIndex:(NSUInteger)charIndex {
+ NSString* clip=[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+ if(clip.length && [self.delegate respondsToSelector:@selector(classifyOmniboxPaste:)] &&
+    [self.delegate respondsToSelector:@selector(performOmniboxPasteAction:card:)]) {
+  NSDictionary<NSString*,NSString*>* action=[self.delegate classifyOmniboxPaste:clip];
+  if(action[@"kind"]) {
+   NSString* title=[action[@"kind"] isEqual:@"go"] ? @"Paste and Go" : @"Paste and Search";
+   NSMenuItem* item=[[NSMenuItem alloc] initWithTitle:title action:@selector(triggerPasteAction:) keyEquivalent:@""];
+   item.target=self;
+   item.representedObject=action;
+   NSInteger pasteIdx=-1;
+   for(NSInteger i=0;i<menu.numberOfItems;++i) {
+    if([menu itemAtIndex:i].action==@selector(paste:)) { pasteIdx=i; break; }
+   }
+   [menu insertItem:item atIndex:(pasteIdx>=0 ? pasteIdx+1 : 0)];
+  }
+ }
+ return menu;
+}
+- (void)triggerPasteAction:(NSMenuItem*)item {
+ NSDictionary<NSString*,NSString*>* action=item.representedObject;
+ if(action && [self.delegate respondsToSelector:@selector(performOmniboxPasteAction:card:)]) {
+  [self.delegate performOmniboxPasteAction:action card:self];
+ }
+}
 @end
 
-@implementation SlateOmniboxStack
+@implementation SlateOmniboxStack {
+ BOOL _pointerInside;
+}
 - (BOOL)isFlipped { return YES; }
+- (BOOL)pointerInside { return _pointerInside; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ for(NSTrackingArea* area in [self.trackingAreas copy]) [self removeTrackingArea:area];
+ [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ _pointerInside=YES;
+ if(self.onPointerChange) self.onPointerChange(YES);
+}
+- (void)mouseExited:(NSEvent*)event {
+ _pointerInside=NO;
+ if(self.onPointerChange) self.onPointerChange(NO);
+}
 @end
 
 @interface SlateOmniboxRow () {
  NSTextField* _title;
  NSTextField* _detail;
  NSImageView* _icon;
- NSTextField* _key;
+ NSTextField* _badge;
+ NSButton* _removeBtn;
  NSView* _dot;
+ NSString* _kind;
  dispatch_block_t _action;
  BOOL _hovering;
 }
@@ -222,42 +405,99 @@ static BOOL LightMotion(void) {
 @implementation SlateOmniboxRow
 - (instancetype)initWithTitle:(NSString*)title detail:(NSString*)detail kind:(NSString*)kind image:(NSImage*)image action:(dispatch_block_t)action {
  self=[super initWithFrame:NSMakeRect(0,0,560,34)]; if(!self) return nil;
- _action=[action copy]; self.wantsLayer=YES; self.layer.cornerRadius=9; self.layer.cornerCurve=kCACornerCurveContinuous;
+ _action=[action copy]; _kind=[kind copy] ?: @"visited";
+ self.wantsLayer=YES; self.layer.cornerRadius=9; self.layer.cornerCurve=kCACornerCurveContinuous;
  self.translatesAutoresizingMaskIntoConstraints=NO; [self.heightAnchor constraintEqualToConstant:34].active=YES;
- _title=[NSTextField labelWithString:title ?: @""]; _title.font=[NSFont systemFontOfSize:13];
+ _title=[NSTextField labelWithString:title ?: @""];
+ _title.font=[_kind isEqual:@"calc"] ? [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold] : [NSFont systemFontOfSize:13];
  _detail=[NSTextField labelWithString:detail ?: @""]; _detail.font=[NSFont systemFontOfSize:12];
  for(NSTextField* label in @[_title,_detail]) { label.lineBreakMode=NSLineBreakByTruncatingTail; [self addSubview:label]; }
- if([kind isEqual:@"open"]) {
+ if([_kind isEqual:@"open"]) {
   _dot=[[NSView alloc] initWithFrame:NSZeroRect]; _dot.wantsLayer=YES; _dot.layer.cornerRadius=2.5; [self addSubview:_dot];
+  [self ensureBadgeWithText:@"Switch to Tab"];
  } else {
-  NSString* symbol=[kind isEqual:@"bookmark"] ? @"bookmark" : [kind isEqual:@"command"] ? @"command" : ([kind isEqual:@"search"] || [kind isEqual:@"suggested"] || [kind isEqual:@"site"]) ? @"magnifyingglass" : nil;
+  NSString* symbol=nil;
+  if([_kind isEqual:@"bookmark"]) symbol=@"bookmark";
+  else if([_kind isEqual:@"command"]) symbol=@"command";
+  else if([_kind isEqual:@"calc"]) symbol=@"equal.square";
+  else if([_kind isEqual:@"create"]) symbol=@"plus.square";
+  else if([_kind isEqual:@"bang"]) symbol=@"bolt.fill";
+  else if([_kind isEqual:@"url"]) symbol=@"globe";
+  else if([_kind isEqual:@"visited"]) symbol=@"clock";
+  else if([_kind isEqual:@"search"] || [_kind isEqual:@"suggested"] || [_kind isEqual:@"site"]) symbol=@"magnifyingglass";
   if(image || symbol) {
    _icon=[[NSImageView alloc] initWithFrame:NSZeroRect];
-   _icon.image=image ?: [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightMedium]];
+   _icon.image=image ?: [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10.5 weight:NSFontWeightMedium]];
    _icon.imageScaling=NSImageScaleProportionallyDown; [self addSubview:_icon];
   }
  }
- if([kind isEqual:@"site"]) {
-  _key=[NSTextField labelWithString:@"Tab"]; _key.font=[NSFont systemFontOfSize:11 weight:NSFontWeightMedium]; _key.alignment=NSTextAlignmentCenter;
-  _key.wantsLayer=YES; _key.layer.cornerRadius=5; _key.layer.borderWidth=1; [self addSubview:_key];
- }
+ if([_kind isEqual:@"site"]) [self ensureBadgeWithText:@"Tab"];
+ else if([_kind isEqual:@"calc"]) [self ensureBadgeWithText:@"Copy"];
+ else if([_kind isEqual:@"create"]) [self ensureBadgeWithText:@"New"];
  self.accessibilityElement=YES; self.accessibilityRole=NSAccessibilityButtonRole;
  self.accessibilityLabel=[NSString stringWithFormat:@"%@%@%@",title,detail.length ? @", " : @"",detail ?: @""];
  [self applyColors]; return self;
 }
+- (void)ensureBadgeWithText:(NSString*)text {
+ if(!text.length) { [_badge removeFromSuperview]; _badge=nil; self.needsLayout=YES; return; }
+ if(!_badge) {
+  _badge=[NSTextField labelWithString:text];
+  _badge.font=[NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+  _badge.alignment=NSTextAlignmentCenter;
+  _badge.wantsLayer=YES; _badge.layer.cornerRadius=5; _badge.layer.borderWidth=1;
+  [self addSubview:_badge];
+ } else {
+  _badge.stringValue=text;
+ }
+ [self applyColors];
+ self.needsLayout=YES;
+}
+- (void)setBadgeText:(NSString*)badgeText {
+ _badgeText=[badgeText copy];
+ [self ensureBadgeWithText:badgeText];
+}
+- (void)setRemoveAction:(dispatch_block_t)removeAction {
+ _removeAction=[removeAction copy];
+ if(_removeAction && !_removeBtn) {
+  _removeBtn=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Remove from history"] target:self action:@selector(removeClicked:)];
+  _removeBtn.bordered=NO;
+  _removeBtn.imageScaling=NSImageScaleProportionallyDown;
+  _removeBtn.toolTip=@"Remove suggestion (⇧⌦)";
+  _removeBtn.hidden=YES;
+  [self addSubview:_removeBtn];
+  [self applyColors];
+  self.needsLayout=YES;
+ } else if(!_removeAction && _removeBtn) {
+  [_removeBtn removeFromSuperview]; _removeBtn=nil;
+ }
+}
+- (void)removeClicked:(id)sender { if(_removeAction) _removeAction(); }
 - (BOOL)hovering { return _hovering; }
 - (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; [self applyColors]; }
 - (void)applyColors {
  BOOL dark=Dark(self.effectiveAppearance); NSColor* ink=SlateOmniboxInk(self.effectiveAppearance);
  _title.textColor=ink; _detail.textColor=[NSColor colorWithWhite:dark?0.58:0.55 alpha:1];
- _icon.contentTintColor=_detail.textColor; _dot.layer.backgroundColor=[ink colorWithAlphaComponent:0.55].CGColor;
- _key.textColor=_detail.textColor; _key.layer.borderColor=SlateOmniboxHairline(self.effectiveAppearance).CGColor;
+ _icon.contentTintColor=[_kind isEqual:@"calc"] || [_kind isEqual:@"create"] || [_kind isEqual:@"bang"] ? [ink colorWithAlphaComponent:0.78] : _detail.textColor;
+ _dot.layer.backgroundColor=[ink colorWithAlphaComponent:0.65].CGColor;
+ _badge.textColor=_detail.textColor;
+ _badge.layer.borderColor=SlateOmniboxHairline(self.effectiveAppearance).CGColor;
+ _badge.layer.backgroundColor=([_kind isEqual:@"open"] || [_kind isEqual:@"calc"]) ? [NSColor colorWithWhite:dark?0.16:0.95 alpha:1].CGColor : NSColor.clearColor.CGColor;
+ _removeBtn.contentTintColor=_detail.textColor;
+ _removeBtn.hidden=!(_removeAction && (_hovering || _highlighted));
  self.layer.backgroundColor=(_highlighted ? [NSColor colorWithWhite:dark?0.175:0.937 alpha:1] : _hovering ? [NSColor colorWithWhite:dark?0.15:0.965 alpha:1] : NSColor.clearColor).CGColor;
 }
 - (void)setHighlighted:(BOOL)highlighted { _highlighted=highlighted; [self applyColors]; }
 - (void)layout {
  [super layout]; CGFloat w=NSWidth(self.bounds),lead=12,right=w-12;
- if(_key) { _key.frame=NSMakeRect(right-30,8,30,18); right-=40; }
+ if(_removeBtn) {
+  _removeBtn.frame=NSMakeRect(right-20,7,20,20);
+  right-=26;
+ }
+ if(_badge) {
+  CGFloat bw=MAX(30, ceil([_badge.stringValue sizeWithAttributes:@{NSFontAttributeName:_badge.font}].width)+14);
+  _badge.frame=NSMakeRect(right-bw,8,bw,18);
+  right-=(bw+10);
+ }
  if(_icon || _dot) { _icon.frame=NSMakeRect(lead,10,14,14); _dot.frame=NSMakeRect(lead+4.5,14.5,5,5); lead+=24; }
  CGFloat available=MAX(0,right-lead);
  CGFloat titleWidth=MIN([_title.stringValue sizeWithAttributes:@{NSFontAttributeName:_title.font}].width+10,_detail.stringValue.length ? available*0.65 : available);
@@ -265,14 +505,20 @@ static BOOL LightMotion(void) {
  _detail.frame=NSMakeRect(lead+titleWidth+10,9,MAX(0,available-titleWidth-10),17);
 }
 - (void)updateTrackingAreas {
- [super updateTrackingAreas]; for(NSTrackingArea* area in self.trackingAreas) [self removeTrackingArea:area];
+ [super updateTrackingAreas]; for(NSTrackingArea* area in [self.trackingAreas copy]) [self removeTrackingArea:area];
  [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect owner:self userInfo:nil]];
 }
 - (void)mouseEntered:(NSEvent*)event { _hovering=YES; [self applyColors]; }
 - (void)mouseExited:(NSEvent*)event { _hovering=NO; [self applyColors]; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
 - (BOOL)acceptsFirstResponder { return NO; }
-- (void)mouseDown:(NSEvent*)event { if(_action) _action(); }
+- (void)mouseDown:(NSEvent*)event {
+ if(_removeBtn && !_removeBtn.hidden) {
+  NSPoint pt=[self convertPoint:event.locationInWindow fromView:nil];
+  if(NSPointInRect(pt,_removeBtn.frame)) { [self removeClicked:_removeBtn]; return; }
+ }
+ if(_action) _action();
+}
 - (BOOL)accessibilityPerformPress { if(_action) _action(); return YES; }
 @end
 
@@ -304,7 +550,6 @@ static BOOL LightMotion(void) {
  [_card setText:[text isEqual:@"about:blank"] ? @"" : (text ?: @"") selectAll:YES];
  [self applyTheme]; [self layoutSubtreeIfNeeded];
  [_card focusSelectingAll:YES];
- // Only the field scales. The page cover fades at its original edges.
  if(!SlateOmniboxReducedMotion()) {
   CABasicAnimation* fade=[CABasicAnimation animationWithKeyPath:@"opacity"]; fade.fromValue=@0; fade.toValue=@1; fade.duration=0.14;
   [_backdrop.layer addAnimation:fade forKey:@"arrival"];

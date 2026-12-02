@@ -13,6 +13,7 @@
 NSString* const SlateDownloadsChangedNotification = @"SlateDownloadsChangedNotification";
 NSString* const SlateDownloadProgressNotification = @"SlateDownloadProgressNotification";
 NSString* const SlateDownloadStartedNotification = @"SlateDownloadStartedNotification";
+NSString* const SlateDownloadCompletedNotification = @"SlateDownloadCompletedNotification";
 
 static BOOL SecureAttachQuarantine(int fd, const char* path) {
  // Check if quarantine attribute is already securely present (e.g. attached by WebKit Networking process)
@@ -173,8 +174,16 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
 }
 
 - (NSString*)formattedStatus {
- if(self.state==SlateDownloadStateFinishing) return @"Saving securely…";
- if(self.state==SlateDownloadStatePaused) return (!self.activeTask && !self.sourceWebView) ? @"Source tab closed · download again from the website" : @"Paused";
+ if(self.state==SlateDownloadStateFinishing) return @"Saving…";
+ if(self.state==SlateDownloadStatePaused) {
+  if(!self.activeTask && !self.sourceWebView) return @"Paused · source tab closed";
+  if(self.receivedBytes>0 && self.totalBytes>0) {
+   NSString* rec=[NSByteCountFormatter stringFromByteCount:self.receivedBytes countStyle:NSByteCountFormatterCountStyleFile];
+   NSString* tot=[NSByteCountFormatter stringFromByteCount:self.totalBytes countStyle:NSByteCountFormatterCountStyleFile];
+   return [NSString stringWithFormat:@"%@ of %@ — Paused",rec,tot];
+  }
+  return @"Paused";
+ }
  if (self.state == SlateDownloadStateInProgress) {
   if (self.totalBytes > 0) {
    NSString* rec = [NSByteCountFormatter stringFromByteCount:self.receivedBytes countStyle:NSByteCountFormatterCountStyleFile];
@@ -183,7 +192,7 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
    NSString* remaining=@"";
    if(self.bytesPerSecond>1 && self.receivedBytes<self.totalBytes) {
     NSInteger seconds=(NSInteger)ceil((self.totalBytes-self.receivedBytes)/self.bytesPerSecond);
-    remaining=seconds<60 ? [NSString stringWithFormat:@" · %lds left",(long)seconds] : [NSString stringWithFormat:@" · %ldm left",(long)ceil(seconds/60.0)];
+    remaining=seconds<60 ? [NSString stringWithFormat:@" · %lds left",(long)MAX(1,seconds)] : [NSString stringWithFormat:@" · %ldm left",(long)ceil(seconds/60.0)];
    }
    return [NSString stringWithFormat:@"%@ of %@%@%@",rec,tot,rate,remaining];
   }
@@ -193,13 +202,14 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
   return @"Downloading…";
  }
  if (self.state == SlateDownloadStateCompleted) {
-  return [NSString stringWithFormat:@"%@ • %@", [self formattedSize], [self formattedDate]];
+  if (!self.fileAvailable) return @"Deleted";
+  return [self formattedSize];
  }
  if (self.state == SlateDownloadStateCancelled) {
   return @"Cancelled";
  }
  if (self.state == SlateDownloadStateFailed) {
-  return self.errorDescription.length ? [NSString stringWithFormat:@"Failed: %@", self.errorDescription] : @"Download failed";
+  return self.errorDescription.length ? [NSString stringWithFormat:@"Failed · %@", self.errorDescription] : @"Failed to download";
  }
  return @"";
 }
@@ -263,6 +273,13 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
  BOOL safe=fd>=0 && fstat(fd,&st)==0 && S_ISREG(st.st_mode) && SecureAttachQuarantine(fd,self.destinationURL.path.fileSystemRepresentation);
  if(fd>=0) close(fd);
  if(safe) [NSWorkspace.sharedWorkspace openURL:self.destinationURL];
+}
+- (BOOL)moveToTrash {
+ if(!self.fileAvailable) return NO;
+ NSError* error=nil;
+ BOOL trashed=[[NSFileManager defaultManager] trashItemAtURL:self.destinationURL resultingItemURL:nil error:&error];
+ if(trashed) [[SlateDownloadManager sharedManager] removeItem:self];
+ return trashed;
 }
 - (void)cancel { [[SlateDownloadManager sharedManager] cancelDownloadItem:self]; }
 - (void)pause { [[SlateDownloadManager sharedManager] pauseDownloadItem:self]; }
@@ -545,6 +562,14 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
  [self notifyChanged];
 }
 
+- (void)retryDownloadItem:(SlateDownloadItem*)item {
+ if(!item || !item.originalURL) return;
+ NSURL* url=item.originalURL;
+ NSString* name=item.filename;
+ [self removeItem:item];
+ [self startDownloadFromURL:url suggestedFilename:name];
+}
+
 - (void)startProgressTimerIfNeeded {
  if (_progressTimer) return;
  _progressTimer = [NSTimer scheduledTimerWithTimeInterval:0.125 repeats:YES block:^(NSTimer * _Nonnull timer) {
@@ -673,6 +698,13 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
    item.errorDescription=error.localizedDescription;
    item.activeDownload=nil; item.activeTask=nil; item.stagingURL=nil;
    [self notifyChanged];
+   if(success) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:SlateDownloadCompletedNotification object:self userInfo:@{@"item":item}];
+    if(item.openWhenDone) {
+     item.openWhenDone=NO;
+     [item openFile];
+    }
+   }
    fprintf(stderr,"SLATE_DOWNLOAD_PUBLISHED success=%d file=%s\n",success,item.filename.UTF8String);
   });
  });

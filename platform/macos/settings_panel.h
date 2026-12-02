@@ -13,6 +13,7 @@
 + (instancetype)sharedPanel;
 - (void)showForSlateDelegate:(SlateDelegate*)delegate;
 - (void)showForSlateDelegate:(SlateDelegate*)delegate selectedPage:(NSString*)page;
+- (void)showForSlateDelegate:(SlateDelegate*)delegate spaceId:(NSString*)spaceId;
 - (void)updateFromDelegate;
 #if defined(SLATE_ENABLE_VERIFY)
 - (void)prepareUpdaterVerification:(SlateDelegate*)delegate;

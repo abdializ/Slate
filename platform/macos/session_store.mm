@@ -79,7 +79,12 @@ class JsonSessionStore final : public SessionStore {
              CFGetTypeID((__bridge CFTypeRef)row[@"collapsed"])==CFBooleanGetTypeID());
      collapsed=[row[@"collapsed"] boolValue];
     }
-    groups_.push_back(TabGroup{[row[@"id"] UTF8String],[row[@"title"] UTF8String],collapsed});
+    std::string color;
+    if(row[@"color"]) {
+     require([row[@"color"] isKindOfClass:NSString.class] && [row[@"color"] length]<=16);
+     color=[row[@"color"] UTF8String];
+    }
+    groups_.push_back(TabGroup{[row[@"id"] UTF8String],[row[@"title"] UTF8String],collapsed,std::move(color)});
    }
   }
   TabModel checked(std::move(tabs), groups_);
@@ -106,10 +111,13 @@ class JsonSessionStore final : public SessionStore {
   }
   NSMutableArray* groupRows=[NSMutableArray array];
   for(const auto& group:groups) {
-   require(!group.id.empty() && group.id.size()<=32 && group.title.size()<=128);
-   [groupRows addObject:@{@"id":[NSString stringWithUTF8String:group.id.c_str()],
+   require(!group.id.empty() && group.id.size()<=32 && group.title.size()<=128 && group.color.size()<=16);
+   NSMutableDictionary* gRow=[@{@"id":[NSString stringWithUTF8String:group.id.c_str()],
     @"title":[NSString stringWithUTF8String:group.title.c_str()],
-    @"collapsed":@(group.collapsed)}];
+    @"collapsed":@(group.collapsed)} mutableCopy];
+   if(!group.color.empty())
+    gRow[@"color"]=[NSString stringWithUTF8String:group.color.c_str()];
+   [groupRows addObject:gRow];
   }
   NSError* error=nil;
   NSData* data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"tabs":rows,@"groups":groupRows}

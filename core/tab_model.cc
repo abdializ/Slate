@@ -104,7 +104,14 @@ void TabModel::set_pip_active(TabId id,bool active) {
  }
 }
 void TabModel::pin(TabId id,bool value) {
- if(auto* tab=mutable_tab(id); tab && !closing(id)) tab->pinned=value;
+ if(auto* tab=mutable_tab(id); tab && !closing(id)) {
+  tab->pinned=value;
+  if(value && !tab->group_id.empty()) {
+   const std::string old_group=std::move(tab->group_id);
+   tab->group_id.clear();
+   prune_empty_group(old_group);
+  }
+ }
 }
 std::string TabModel::add_group(std::string title) {
  if(groups_.size()>=50) throw std::runtime_error("Group limit reached");
@@ -114,7 +121,7 @@ std::string TabModel::add_group(std::string title) {
  }
  if(title.empty()) title="Group";
  if(title.size()>128) title.resize(128);
- TabGroup group{std::to_string(next_group_++),std::move(title),false};
+ TabGroup group{std::to_string(next_group_++),std::move(title),false,{}};
  groups_.push_back(group);
  return group.id;
 }
@@ -130,6 +137,13 @@ bool TabModel::rename_group(const std::string& id, std::string title) {
  group->title=std::move(title);
  return true;
 }
+bool TabModel::set_group_color(const std::string& id, std::string color) {
+ auto* group=mutable_group(id);
+ if(!group) return false;
+ if(color.size()>16) color.resize(16);
+ group->color=std::move(color);
+ return true;
+}
 bool TabModel::remove_group(const std::string& id) {
  const auto it=std::find_if(groups_.begin(),groups_.end(),[&](const TabGroup& group){ return group.id==id; });
  if(it==groups_.end()) return false;
@@ -137,11 +151,79 @@ bool TabModel::remove_group(const std::string& id) {
  groups_.erase(it);
  return true;
 }
+void TabModel::prune_empty_group(const std::string& id) {
+ if(id.empty()) return;
+ for(const auto& tab:tabs_) if(tab.group_id==id) return;
+ const auto it=std::find_if(groups_.begin(),groups_.end(),[&](const TabGroup& group){ return group.id==id; });
+ if(it!=groups_.end()) groups_.erase(it);
+}
+void TabModel::sync_group_order() {
+ std::map<std::string, size_t> first_pos;
+ for(size_t i=0;i<tabs_.size();++i) {
+  const auto& gid=tabs_[i].group_id;
+  if(!gid.empty() && !first_pos.contains(gid)) first_pos[gid]=i;
+ }
+ std::stable_sort(groups_.begin(), groups_.end(), [&first_pos](const TabGroup& a, const TabGroup& b) {
+  const auto itA=first_pos.find(a.id);
+  const auto itB=first_pos.find(b.id);
+  const size_t posA=itA!=first_pos.end() ? itA->second : std::numeric_limits<size_t>::max();
+  const size_t posB=itB!=first_pos.end() ? itB->second : std::numeric_limits<size_t>::max();
+  return posA<posB;
+ });
+}
+bool TabModel::place_group_contiguous(const std::string& group_id) {
+ if(group_id.empty() || !find_group(group_id)) return false;
+ std::vector<Tab> members;
+ std::vector<Tab> rest;
+ size_t insert_at=std::numeric_limits<size_t>::max();
+ for(auto& tab:tabs_) {
+  if(tab.group_id==group_id) {
+   if(insert_at==std::numeric_limits<size_t>::max()) insert_at=rest.size();
+   members.push_back(std::move(tab));
+  } else {
+   rest.push_back(std::move(tab));
+  }
+ }
+ if(members.empty()) return false;
+ if(insert_at>rest.size()) insert_at=rest.size();
+ rest.insert(rest.begin()+static_cast<std::ptrdiff_t>(insert_at),
+             std::make_move_iterator(members.begin()),
+             std::make_move_iterator(members.end()));
+ tabs_=std::move(rest);
+ sync_group_order();
+ return true;
+}
+bool TabModel::move_group_before(const std::string& group_id, TabId before_id) {
+ if(group_id.empty() || !find_group(group_id)) return false;
+ std::vector<Tab> members;
+ std::vector<Tab> rest;
+ for(auto& tab:tabs_) {
+  if(tab.group_id==group_id) members.push_back(std::move(tab));
+  else rest.push_back(std::move(tab));
+ }
+ if(members.empty()) return false;
+ auto insert_it=rest.end();
+ if(before_id) {
+  const auto found=std::find_if(rest.begin(),rest.end(),[before_id](const Tab& t){ return t.id==before_id; });
+  if(found!=rest.end()) insert_it=found;
+ }
+ rest.insert(insert_it,
+             std::make_move_iterator(members.begin()),
+             std::make_move_iterator(members.end()));
+ tabs_=std::move(rest);
+ sync_group_order();
+ return true;
+}
 bool TabModel::set_tab_group(TabId id, std::string group_id) {
  auto* tab=mutable_tab(id);
  if(!tab || closing(id)) return false;
  if(!group_id.empty() && !find_group(group_id)) return false;
+ const std::string old_group=tab->group_id;
+ if(old_group==group_id) return true;
+ if(!group_id.empty()) tab->pinned=false;
  tab->group_id=std::move(group_id);
+ if(!old_group.empty()) prune_empty_group(old_group);
+ if(!tab->group_id.empty()) sync_group_order();
  return true;
 }
 void TabModel::reorder_tabs(const std::vector<TabId>& order) {
@@ -212,7 +294,9 @@ void TabModel::closed(TabId id) {
   const auto it=std::find_if(tabs_.begin(),tabs_.end(),[id](const auto& tab){return tab.id==id;});
   if(it==tabs_.end()) return;
   const auto index=static_cast<size_t>(it-tabs_.begin());
+  const std::string old_group=it->group_id;
   tabs_.erase(it);
+  if(!old_group.empty()) prune_empty_group(old_group);
   if(was_selected && !tabs_.empty()) {
    for(size_t offset=0;offset<tabs_.size();++offset) {
     const auto candidate=tabs_[(std::min(index,tabs_.size()-1)+offset)%tabs_.size()].id;

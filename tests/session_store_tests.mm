@@ -19,10 +19,17 @@ int main() { @autoreleasepool {
  for(int i=0;i<20;++i) model.add("https://example.com/"+std::to_string(i));
  model.update(1,{},"Quotes \" & Unicode — مرحباً"); model.protect(1,true); model.pin(1,true); model.select(3);
  model.set_zoom(1,125); model.set_zoom(3,90);
- store->save(model.tabs());
+ const auto gid=model.add_group("Reading");
+ check(model.set_group_color(gid,"purple"));
+ check(model.set_group_collapsed(gid,true));
+ check(model.set_tab_group(4,gid));
+ store->save(model.tabs(), model.groups());
  auto saved=store->load();
  check(saved.size()==20 && saved[0].title==model.find(1)->title && saved[0].protected_content && saved[0].pinned);
  check(saved[0].zoom_percent==125 && saved[2].zoom_percent==90 && saved[1].zoom_percent==100);
+ auto savedGroups=store->last_groups();
+ check(savedGroups.size()==1 && savedGroups[0].title=="Reading" && savedGroups[0].collapsed && savedGroups[0].color=="purple");
+ check(saved[3].group_id==gid);
  // Slate note: Restore selection metadata while leaving the selected record unloaded until the application
  // activates it.
  check(saved[2].selected && saved[2].state==slate::Lifecycle::Discarded);

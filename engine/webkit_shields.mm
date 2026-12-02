@@ -479,6 +479,10 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
 
   function triggerSkipButtons() {
     if (!isStreamingPlatform()) return;
+    const host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : '';
+    if (host.includes('youtube.com')) {
+      if (!document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting, .html5-video-player.ad-showing')) return;
+    }
     const q = kSkipSelectors.join(',');
     let buttons;
     try {
@@ -635,7 +639,7 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
       obsTimer = setTimeout(function() {
         obsTimer = 0;
         scanMedia();
-      }, 250);
+      }, 400);
     });
     const target = document.body || document.documentElement;
     if (target) {
@@ -649,7 +653,7 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
     }
   } catch(e) {}
 
-  setInterval(scanMedia, 2000);
+  setInterval(scanMedia, 5000);
   document.addEventListener('play', scanMedia, true);
   document.addEventListener('loadedmetadata', scanMedia, true);
   document.addEventListener('resize', scanMedia, true);
@@ -1287,6 +1291,17 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
   });
 }
 
+static WKUserScript* TwitchAdBlockScript() {
+  static WKUserScript* sTwitchScript = nil;
+  if (!sTwitchScript) {
+    NSString* twitchJs = [NSString stringWithUTF8String:kTwitchAdBlockJs];
+    sTwitchScript = [[WKUserScript alloc] initWithSource:twitchJs
+                                           injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                        forMainFrameOnly:NO];
+  }
+  return sTwitchScript;
+}
+
 void WebKitShields::BroadcastRuleList() {
   if (!rule_list_) return;
   NSArray* controllersToUpdate = nil;
@@ -1296,6 +1311,7 @@ void WebKitShields::BroadcastRuleList() {
   }
   fprintf(stderr, "[SlateShields] Attaching rule list to %lu active web views (enabled=%d).\n", (unsigned long)controllersToUpdate.count, (int)this->enabled_);
   dispatch_async(dispatch_get_main_queue(), ^{
+    WKUserScript* twitchScript = TwitchAdBlockScript();
     for (WKUserContentController* ctrl in controllersToUpdate) {
       if (ctrl) {
         @try {
@@ -1305,6 +1321,10 @@ void WebKitShields::BroadcastRuleList() {
           bool want = this->IsEnabledForIncognito(isIncog) && ![this->disabled_sites_ containsObject:site] && this->rule_list_;
           if (want) {
             [ctrl addContentRuleList:this->rule_list_];
+          }
+          if (this->IsEnabledForIncognito(isIncog) && ![this->disabled_sites_ containsObject:@"twitch.tv"] &&
+              twitchScript && ![ctrl.userScripts containsObject:twitchScript]) {
+            [ctrl addUserScript:twitchScript];
           }
           [this->controller_attached_ setObject:@(want) forKey:ctrl];
         } @catch (id ex) {}
@@ -1336,16 +1356,11 @@ void WebKitShields::ApplyToUserContentController(WKUserContentController* contro
     [controller addUserScript:stealth_script_];
   }
 
-  // Attach native Twitch HLS Web Worker ad blocker at document start when active (main frame only)
+  // Attach native Twitch HLS Web Worker ad blocker at document start when active
+  // (forMainFrameOnly:NO so player.twitch.tv/embed.twitch.tv embeds are covered too;
+  // the script itself skips non-embed auxiliary iframes and the clip editor).
   if (active && ![disabled_sites_ containsObject:@"twitch.tv"]) {
-    static WKUserScript* sTwitchScript = nil;
-    if (!sTwitchScript) {
-      NSString* twitchJs = [NSString stringWithUTF8String:kTwitchAdBlockJs];
-      sTwitchScript = [[WKUserScript alloc] initWithSource:twitchJs
-                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                          forMainFrameOnly:YES];
-    }
-    [controller addUserScript:sTwitchScript];
+    [controller addUserScript:TwitchAdBlockScript()];
   }
 
   // Attach document-start YouTube ytInitialPlayerResponse ad stripper so pre-roll ads are pruned

@@ -43,6 +43,7 @@ struct TabGroup {
  std::string id;
  std::string title;
  bool collapsed = false;
+ std::string color; // Empty = neutral, "none" = transparent, or named tint.
 };
 struct MemorySample {
  Pressure pressure = Pressure::Normal;

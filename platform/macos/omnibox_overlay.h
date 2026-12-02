@@ -18,13 +18,18 @@ BOOL SlateOmniboxReducedMotion(void);
 - (void)hideSuggestions;
 @optional
 - (nullable NSString*)completionForCard:(nullable SlateOmniboxCard*)card query:(nonnull NSString*)query;
+- (nullable NSDictionary<NSString*,NSString*>*)exactSiteScopeForCard:(nonnull SlateOmniboxCard*)card query:(nonnull NSString*)query;
+- (void)jumpSuggestionToEdge:(BOOL)toEnd;
+- (BOOL)deleteSelectedSuggestion;
+- (nullable NSString*)sanitizeOmniboxPaste:(nonnull NSString*)text;
+- (nullable NSDictionary<NSString*,NSString*>*)classifyOmniboxPaste:(nonnull NSString*)text;
+- (void)performOmniboxPasteAction:(nonnull NSDictionary<NSString*,NSString*>*)action card:(nonnull SlateOmniboxCard*)card;
 - (void)showSuggestionsForOverlay:(nonnull NSString*)query;
 - (void)submitOverlay:(nonnull SlateOmniboxOverlay*)overlay;
 - (void)omniboxOverlayDidDismiss:(nonnull SlateOmniboxOverlay*)overlay;
 @end
 
-// AppKit counterparts of Omnibox.field, AddressField and SiteChip in the
-// supplied reference. Suggestions are anchored separately below this view.
+// Native omnibox input card with inline completion, site-search chip, and keyboard shortcuts.
 @interface SlateOmniboxCard : NSView <NSTextFieldDelegate>
 @property(nonatomic,weak,nullable) id<SlateOmniboxDelegate> delegate;
 @property(nonatomic,strong,nonnull) NSTextField* field;
@@ -37,21 +42,27 @@ BOOL SlateOmniboxReducedMotion(void);
 @property(nonatomic) BOOL customDarkSet;
 @property(nonatomic,readonly,nonnull) NSString* typedText;
 @property(nonatomic,readonly) BOOL hasCompletion;
+@property(nonatomic,readonly) BOOL preventInline;
 - (nonnull instancetype)initWithDelegate:(nullable id<SlateOmniboxDelegate>)delegate;
 - (void)setText:(nonnull NSString*)text selectAll:(BOOL)all;
 - (void)focusSelectingAll:(BOOL)all;
 - (void)activateSite:(nonnull NSDictionary<NSString*,NSString*>*)site;
+- (void)activateSite:(nonnull NSDictionary<NSString*,NSString*>*)site restoreText:(nullable NSString*)restoreText;
 - (void)shake;
 - (void)applyTheme;
 @end
 
 @interface SlateOmniboxStack : NSStackView
+@property(nonatomic,readonly) BOOL pointerInside;
+@property(nonatomic,copy,nullable) void (^onPointerChange)(BOOL inside);
 @end
 
 // Hover never changes the keyboard's selection or the address field.
 @interface SlateOmniboxRow : NSView
 @property(nonatomic) BOOL highlighted;
 @property(nonatomic,readonly) BOOL hovering;
+@property(nonatomic,copy,nullable) NSString* badgeText;
+@property(nonatomic,copy,nullable) dispatch_block_t removeAction;
 - (nonnull instancetype)initWithTitle:(nonnull NSString*)title detail:(nullable NSString*)detail
  kind:(nonnull NSString*)kind image:(nullable NSImage*)image action:(nonnull dispatch_block_t)action;
 @end

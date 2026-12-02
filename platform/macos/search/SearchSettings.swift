@@ -7,6 +7,7 @@ final class SearchSettingsView: NSView {
     var profile = "default"
     private let content = NSStackView()
     private let engine = NSPopUpButton()
+    private let preference = NSPopUpButton()
     private let custom = NSTextField()
     private var customHint: NSTextField?
     private let error = NSTextField(wrappingLabelWithString: "")
@@ -43,12 +44,18 @@ final class SearchSettingsView: NSView {
         content.addArrangedSubview(custom)
         custom.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         customHint = label("A custom address must contain %s once, where the search words go. Google is used until the address is valid.", secondary: true)
+        label("Default Enter behavior", bold: true)
+        preference.addItems(withTitles: ["Website first", "Search first"])
+        preference.selectItem(at: SlateSearchServices.websiteFirst ? 0 : 1)
+        preference.target = self; preference.action = #selector(changePreference)
+        content.addArrangedSubview(preference)
+        label("Choose whether Enter prioritizes matching websites and open tabs or searches the web first. Prefix with ? to always search, or use !yt, !gh, !w, and other bangs.", secondary: true)
         addToggle("Suggestions from your search engine", key: "search.suggestions", fallback: false)
         label("Sends search words to your chosen engine as you type. Off by default and always off in private tabs. Addresses, email addresses, file paths and text that resembles a key stay on this Mac.", secondary: true)
         addToggle("Search sites from the address field", key: "search.sites", fallback: true)
-        label("Type a site’s name, then press Tab to search there. Backspace in an empty field removes the site. Sites you visit can add their own shortcut.", secondary: true)
-        addToggle("Address bar commands", key: "search.commands", fallback: false)
-        label("Use whole commands such as settings, history or new private tab. Off by default; other words continue to search.", secondary: true)
+        label("Type a site’s name or domain and press Tab or Space to search there. Backspace in an empty field restores what you typed. Sites you visit can add their own shortcut.", secondary: true)
+        addToggle("Address bar commands", key: "search.commands", fallback: true)
+        label("Run quick browser actions such as Settings, History, Split View, or New Space right from the address bar.", secondary: true)
         addToggle("Use lighter motion when this Mac is low on power", key: "motion.light", fallback: false)
         label("Site shortcuts", bold: true)
         label("Type a keyword and a space, such as “yt cats”. These work with any search engine.", secondary: true)
@@ -98,6 +105,9 @@ final class SearchSettingsView: NSView {
         custom.isHidden = SlateSearchServices.engine != .custom
         customHint?.isHidden = custom.isHidden
         SlateSearchServices.shared.stop()
+    }
+    @objc private func changePreference() {
+        Store.settings.set(preference.indexOfSelectedItem == 1 ? "search" : "website", forKey: "search.preference")
     }
     @objc private func saveCustom() { Store.settings.set(custom.stringValue, forKey: "search.custom") }
     private func renderShortcuts() {

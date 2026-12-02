@@ -79,7 +79,7 @@ NSString* SlateSwipeWatchScript(void) {
           "    } catch (_) {}\n"
           "  }\n"
           "  window.addEventListener('wheel', function (e) {\n"
-          "    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;\n"
+          "    if (Math.abs(e.deltaX) < 3 || Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.5) return;\n"
           "    edges = [];\n"
           "    if (taken(e)) return say(true);\n"
           "    var those = edges;\n"
@@ -398,7 +398,7 @@ typedef NS_ENUM(NSInteger, SlateSwipeAxis) {
   SlateSwipeAxisDown = 2,
 };
 
-static constexpr CGFloat kSwipeShow = 6.0;
+static constexpr CGFloat kSwipeShow = 10.0;
 static constexpr CGFloat kSwipeFlick = 30.0;
 static constexpr NSTimeInterval kSwipeFlickTime = 0.25;
 static constexpr NSTimeInterval kSwipeHoldTime = 0.45;
@@ -406,6 +406,8 @@ static constexpr CGFloat kSwipeListStep = 22.0;
 
 @implementation SlateSwipeWebView {
   SlateSwipeOverlayView* _overlay;
+  BOOL _bounceConfigured;
+  BOOL _lastZoomed;
   CGFloat _sideways;
   CGFloat _gatheredX;
   CGFloat _gatheredY;
@@ -440,17 +442,25 @@ static constexpr CGFloat kSwipeListStep = 22.0;
 }
 
 - (void)calmHorizontalRubberBanding {
+  const BOOL zoomed = (self.magnification > 1.01);
+  if (_bounceConfigured && _lastZoomed == zoomed) return;
+  _bounceConfigured = YES;
+  _lastZoomed = zoomed;
+
+  SEL bounceH = NSSelectorFromString(@"_setAlwaysBounceHorizontal:");
+  if ([self respondsToSelector:bounceH]) {
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(self, bounceH, NO);
+  }
+  SEL bounceV = NSSelectorFromString(@"_setAlwaysBounceVertical:");
+  if ([self respondsToSelector:bounceV]) {
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(self, bounceV, NO);
+  }
   SEL sel = NSSelectorFromString(@"_setRubberBandingEnabled:");
-  if (![self respondsToSelector:sel]) return;
-  // _WKRectEdge bitmask: Left=1<<0, Top=1<<1, Right=1<<2, Bottom=1<<3.
-  // Keep vertical bounce; only allow horizontal bounce when pinched in.
-  const NSUInteger left = 1u << 0;
-  const NSUInteger top = 1u << 1;
-  const NSUInteger right = 1u << 2;
-  const NSUInteger bottom = 1u << 3;
-  const NSUInteger sides = (self.magnification > 1.0) ? (left | right) : 0u;
-  const NSUInteger mask = sides | top | bottom;
-  ((void (*)(id, SEL, NSUInteger))objc_msgSend)(self, sel, mask);
+  if ([self respondsToSelector:sel]) {
+    // Keep edges locked tight at 100% zoom so pages never detach or feel loose on overscroll.
+    const NSUInteger mask = zoomed ? ((1u << 0) | (1u << 2)) : 0u;
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(self, sel, mask);
+  }
 }
 
 - (void)waitForNextPresentationWithin:(NSTimeInterval)timeout completion:(dispatch_block_t)completion {
@@ -569,7 +579,7 @@ static constexpr CGFloat kSwipeListStep = 22.0;
         _gatheredY += fabs(event.scrollingDeltaY);
         _sideways += event.scrollingDeltaX;
         if (_gatheredX + _gatheredY <= 6.0) return;
-        _axis = (_gatheredX > _gatheredY * 1.3) ? SlateSwipeAxisAcross : SlateSwipeAxisDown;
+        _axis = (_gatheredX > _gatheredY * 1.6) ? SlateSwipeAxisAcross : SlateSwipeAxisDown;
         if (_axis == SlateSwipeAxisDown) {
           _spent = YES;
           return;
@@ -802,6 +812,38 @@ static constexpr CGFloat kSwipeListStep = 22.0;
     return;
   }
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
+}
+
+- (void)slatePeekContextLinkClicked:(NSMenuItem*)sender {
+  NSString* url = [sender.representedObject isKindOfClass:NSString.class] ? sender.representedObject : nil;
+  if (url.length && self.onPeekContextLink) {
+    self.onPeekContextLink(url, [NSEvent mouseLocation]);
+  }
+}
+
+- (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)event {
+  [super willOpenMenu:menu withEvent:event];
+  if (!self.onPeekContextLink || !self.contextLinkURL.length) return;
+  const NSTimeInterval age = [NSDate timeIntervalSinceReferenceDate] - self.contextLinkTime;
+  if (age < 0.0 || age > 0.85) return;
+  NSString* url = [self.contextLinkURL copy];
+  NSURL* parsed = [NSURL URLWithString:url];
+  NSString* scheme = parsed.scheme.lowercaseString;
+  if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return;
+
+  NSMenuItem* peekItem = [[NSMenuItem alloc] initWithTitle:@"Peek Link"
+                                                    action:@selector(slatePeekContextLinkClicked:)
+                                             keyEquivalent:@""];
+  peekItem.target = self;
+  peekItem.representedObject = url;
+  if (@available(macOS 11.0, *)) {
+    NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightMedium];
+    peekItem.image = [[NSImage imageWithSystemSymbolName:@"eye" accessibilityDescription:@"Peek Link"] imageWithSymbolConfiguration:cfg];
+  }
+  [menu insertItem:peekItem atIndex:0];
+  if (menu.numberOfItems > 1) {
+    [menu insertItem:[NSMenuItem separatorItem] atIndex:1];
+  }
 }
 
 @end

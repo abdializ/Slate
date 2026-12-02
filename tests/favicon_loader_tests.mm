@@ -23,7 +23,10 @@ static NSInteger starts=0, current=0, peak=0;
  NSHTTPURLResponse* response=[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:headers];
  [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
  if ([path hasPrefix:@"/slow"]) return;
- if ([path isEqualToString:@"/chunked-big"]) {
+ if ([path isEqualToString:@"/svg-icon"]) {
+  NSData* svg=[@"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'></svg>" dataUsingEncoding:NSUTF8StringEncoding];
+  [self.client URLProtocol:self didLoadData:svg];
+ } else if ([path isEqualToString:@"/chunked-big"]) {
   NSData* chunk=[NSMutableData dataWithLength:1024*1024];
   for(int i=0;i<5;i++) [self.client URLProtocol:self didLoadData:chunk];
  } else [self.client URLProtocol:self didLoadData:icon];
@@ -104,6 +107,14 @@ int main() {
   for(SlateFaviconRequest* request in tokens) [request cancel];
   waitUntil("active tasks complete", ^BOOL {return [[loader valueForKey:@"active"] count]==0;});
   assert(invalidResults==0); assert([[loader valueForKey:@"pending"] count]==0);
+  result=nil;
+  [loader loadURLs:@[
+   [NSURL URLWithString:@"https://icons.test/svg-icon"],
+   [NSURL URLWithString:@"https://icons.test/fallback-png"]
+  ] private:NO completion:^(NSData* data){result=data;}];
+  waitUntil("fallback png after undecodable svg", ^BOOL {return result!=nil;});
+  NSBitmapImageRep* fallbackBmp=[NSBitmapImageRep imageRepWithData:result];
+  assert(fallbackBmp && fallbackBmp.pixelsWide==64 && fallbackBmp.pixelsHigh==64);
   weak=loader;
   [loader invalidate]; loader=nil;
   }

@@ -38,6 +38,11 @@ extern NSString* const kSlateSwipeScrollMessageName;
 /// Optional callback invoked right before programmatic back/forward navigation triggers.
 @property(nonatomic, copy, nullable) dispatch_block_t onWillNavigate;
 
+/// Most recent link URL captured on right-click (for inserting "Peek Link" in the context menu).
+@property(nonatomic, copy, nullable) NSString* contextLinkURL;
+@property(nonatomic, assign) NSTimeInterval contextLinkTime;
+@property(nonatomic, copy, nullable) void (^onPeekContextLink)(NSString* url, NSPoint screenPoint);
+
 @end
 
 NS_ASSUME_NONNULL_END

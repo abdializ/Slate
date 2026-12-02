@@ -42,12 +42,23 @@ enum SiteSearch {
             SearchSite(name: "GitHub", host: "github.com", template: "https://github.com/search?q=%s", aliases: ["gh"]),
             SearchSite(name: "Stack Overflow", host: "stackoverflow.com", template: "https://stackoverflow.com/search?q=%s", aliases: ["so"]),
             SearchSite(name: "MDN", host: "developer.mozilla.org", template: "https://developer.mozilla.org/search?q=%s"),
+            SearchSite(name: "npm", host: "npmjs.com", template: "https://www.npmjs.com/search?q=%s"),
             SearchSite(name: "Amazon", host: amazon, template: "https://www.\(amazon)/s?k=%s"),
             SearchSite(name: "Google Maps", host: "google.com/maps", template: "https://www.google.com/maps/search/%s", aliases: ["maps"]),
+            SearchSite(name: "Google Drive", host: "drive.google.com", template: "https://drive.google.com/drive/search?q=%s", aliases: ["drive"]),
+            SearchSite(name: "Gmail", host: "mail.google.com", template: "https://mail.google.com/mail/u/0/#search/%s", aliases: ["gmail"]),
+            SearchSite(name: "Google Translate", host: "translate.google.com", template: "https://translate.google.com/?text=%s", aliases: ["translate"]),
             SearchSite(name: "IMDb", host: "imdb.com", template: "https://www.imdb.com/find/?q=%s"),
             SearchSite(name: "Spotify", host: "open.spotify.com", template: "https://open.spotify.com/search/%s"),
+            SearchSite(name: "LinkedIn", host: "linkedin.com", template: "https://www.linkedin.com/search/results/all/?keywords=%s"),
+            SearchSite(name: "eBay", host: "ebay.com", template: "https://www.ebay.com/sch/i.html?_nkw=%s"),
+            SearchSite(name: "Pinterest", host: "pinterest.com", template: "https://www.pinterest.com/search/pins/?q=%s"),
+            SearchSite(name: "Hacker News", host: "news.ycombinator.com", template: "https://hn.algolia.com/?q=%s", aliases: ["hn"]),
+            SearchSite(name: "Notion", host: "notion.so", template: "https://www.notion.so/search?q=%s"),
+            SearchSite(name: "Figma", host: "figma.com", template: "https://www.figma.com/files/search?q=%s"),
             SearchSite(name: "Figma Community", host: "figma.com/community",
                        template: "https://www.figma.com/community/search?resource_type=mixed&sort_by=relevancy&query=%s"),
+            SearchSite(name: "App Store", host: "apps.apple.com", template: "https://www.apple.com/us/search/%s?src=serp"),
         ]
     }
 
@@ -138,6 +149,53 @@ enum SiteSearch {
             return busiest.site
         }
         return first.site
+    }
+
+    /// Exact scope match for Space-triggered site search (e.g., `youtube.com `, `github.com `,
+    /// `maps `, custom keywords, or any previously visited host using `site:<host>`).
+    static func exactScope(_ typed: String, keywords: [Keyword], learnedToo: Bool = true, visitedHosts: Set<String> = []) -> SearchSite? {
+        var norm = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty, !norm.contains(where: \.isWhitespace) else { return nil }
+        if norm.hasPrefix("https://") { norm = String(norm.dropFirst(8)) }
+        else if norm.hasPrefix("http://") { norm = String(norm.dropFirst(7)) }
+        if norm.hasPrefix("www.") { norm = String(norm.dropFirst(4)) }
+        if norm.hasSuffix("/") { norm.removeLast() }
+        guard !norm.isEmpty else { return nil }
+
+        // 1. User-defined keywords
+        if let kw = keywords.first(where: { $0.keyword.lowercased() == norm && Keyword.accepts($0.template) }) {
+            let host = Engine.bareHost(of: kw.template) ?? norm
+            return SearchSite(name: kw.name, host: host, template: kw.template)
+        }
+
+        // 2. Built-in sites by exact host, alias, or site label (>= 3 chars)
+        let hostOnly = norm.split(separator: "/").first.map(String.init) ?? norm
+        for site in builtIn {
+            let bareHost = bare(site.host)
+            let parts = bareHost.split(separator: ".")
+            let label = parts.count >= 2 ? String(parts[parts.count - 2]) : bareHost
+            if site.host == norm || bareHost == hostOnly || site.aliases.contains(norm) ||
+               (norm == hostOnly && norm.count >= 3 && parts.count == 2 && label == norm && norm != "google") {
+                return site
+            }
+        }
+
+        // 3. Learned OpenSearch sites
+        if learnedToo {
+            if let site = learned.first(where: { $0.host == hostOnly }) {
+                return site
+            }
+        }
+
+        // 4. Previously visited host fallback via default engine `site:<host>`
+        if learnedToo, hostOnly.contains("."), visitedHosts.contains(hostOnly) {
+            let defaultTemplate = SlateSearchServices.engine.template(custom: SlateSearchServices.custom)
+            let siteQueryTemplate = defaultTemplate.replacingOccurrences(of: "%s", with: "site%3A\(hostOnly)+%s")
+            if Keyword.accepts(siteQueryTemplate) {
+                return SearchSite(name: hostOnly, host: hostOnly, template: siteQueryTemplate)
+            }
+        }
+        return nil
     }
 
     // MARK: - learned from sites you visit (OpenSearch)

@@ -15,6 +15,8 @@
 - (instancetype)initWithConfiguration:(NSURLSessionConfiguration*)configuration;
 - (SlateFaviconRequest*)loadURL:(NSURL*)url private:(BOOL)isPrivate
                     completion:(void (^)(NSData* png))completion;
+- (SlateFaviconRequest*)loadURLs:(NSArray<NSURL*>*)urls private:(BOOL)isPrivate
+                      completion:(void (^)(NSData* png))completion;
 - (void)trimCache;
 - (void)invalidate; // Shutdown/testing; the shared service lives for the application.
 @end

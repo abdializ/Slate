@@ -35,6 +35,7 @@ typedef NS_ENUM(NSInteger, SlateDownloadState) {
 @property (nonatomic, assign) BOOL privateDownload;
 @property (nonatomic, assign) BOOL usesURLSession;
 @property (nonatomic, assign) BOOL hasSuggestedFilename;
+@property (nonatomic, assign) BOOL openWhenDone;
 @property (nonatomic, assign) double bytesPerSecond;
 @property (nonatomic, assign) NSTimeInterval lastSampleTime;
 @property (nonatomic, assign) int64_t lastSampleBytes;
@@ -48,6 +49,7 @@ typedef NS_ENUM(NSInteger, SlateDownloadState) {
 - (NSImage*)fileIcon;
 - (void)showInFinder;
 - (void)openFile;
+- (BOOL)moveToTrash;
 - (void)cancel;
 - (void)pause;
 - (void)resume;
@@ -61,6 +63,7 @@ extern NSString* const SlateDownloadsChangedNotification;
 extern NSString* const SlateDownloadProgressNotification;
 // Emitted once for each new download; never for progress updates or restored history.
 extern NSString* const SlateDownloadStartedNotification;
+extern NSString* const SlateDownloadCompletedNotification;
 
 @interface SlateDownloadManager : NSObject <WKDownloadDelegate, NSURLSessionDownloadDelegate>
 
@@ -79,6 +82,7 @@ extern NSString* const SlateDownloadStartedNotification;
 - (void)cancelDownloadItem:(SlateDownloadItem*)item;
 - (void)pauseDownloadItem:(SlateDownloadItem*)item;
 - (void)resumeDownloadItem:(SlateDownloadItem*)item;
+- (void)retryDownloadItem:(SlateDownloadItem*)item;
 - (void)removeItem:(SlateDownloadItem*)item;
 - (void)clearCompleted;
 - (SlateDownloadItem*)itemForDownload:(WKDownload*)download;

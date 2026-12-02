@@ -16,6 +16,11 @@ std::unique_ptr<BrowserEngine> make_webkit_engine(void* native_view, EngineEvent
                                                 const std::string& url, ShieldController* shields=nullptr,
                                                 bool incognito=false, void* website_data_store=nullptr,
                                                 void* popup_configuration=nullptr);
+void* create_peek_webview(void* website_data_store, bool incognito, ShieldController* shields,
+                          const std::string& url);
+std::unique_ptr<BrowserEngine> adopt_webkit_engine(void* native_view, void* existing_web_view,
+                                                   EngineEvents events, ShieldController* shields=nullptr,
+                                                   bool incognito=false);
 void PurgeIncognitoStorage();
 void PurgeWebKitMemoryCaches(bool aggressive = false);
 

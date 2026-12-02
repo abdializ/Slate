@@ -135,6 +135,131 @@ import WebKit
         OmniboxHistory.clear(profile)
         check(OmniboxHistory.all(profile).isEmpty && !FileManager.default.fileExists(atPath: OmniboxHistory.file(profile).path), "clear forgets history and cancels pending writes")
         Store.settings.set(false, forKey: "search.commands")
+        advancedOmniboxTests()
+    }
+    @MainActor static func advancedOmniboxTests() {
+        let profile = "omnibox-adv-test"
+        defer { OmniboxHistory.clear(profile) }
+        Store.settings.set("google", forKey: "search.engine")
+        Store.settings.set("website", forKey: "search.preference")
+        Store.settings.set(true, forKey: "search.commands")
+
+        // 1. Extended URL heuristics, paste sanitization & classification, Ctrl+Enter wrap
+        check(SlateSearchServices.resolve("myserver:8080", committed: true, siteTemplate: nil)["url"] == "http://myserver:8080", "single-label host:port")
+        check(SlateSearchServices.resolve("intranet/", committed: true, siteTemplate: nil)["url"] == "http://intranet/", "single-label trailing slash")
+        check(SlateSearchServices.resolve("app.test", committed: true, siteTemplate: nil)["url"] == "http://app.test", ".test local HTTP")
+        check(SlateSearchServices.resolve("10:30", committed: true, siteTemplate: nil)["kind"] == "search", "time expression is search")
+        check(SlateSearchServices.sanitizePaste("javascript:alert(1)") == "alert(1)", "strip javascript: on paste")
+        check(SlateSearchServices.sanitizePaste("https://example.com/\npath/to/page") == "https://example.com/path/to/page", "join wrapped URL lines")
+        check(SlateSearchServices.classifyPaste("https://github.com/openai")?["kind"] == "go", "classify URL paste as go")
+        check(SlateSearchServices.classifyPaste("best espresso beans")?["kind"] == "search", "classify prose paste as search")
+        check(SlateSearchServices.wrapDotCom("github") == "https://www.github.com/", "Ctrl+Enter wraps bare word")
+        check(SlateSearchServices.wrapDotCom("github.com") == nil, "Ctrl+Enter ignores dotted host")
+
+        // 2. Forced search `?query`
+        let forced = SlateSearchServices.resolve("?example.com", committed: true, siteTemplate: nil)
+        check(forced["kind"] == "search" && forced["url"]?.contains("example.com") == true, "leading ? forces search")
+        let forcedSug = SlateOmniboxServices.suggestions(
+            for: "?github.com", bookmarks: [], imported: [], openTabs: [],
+            currentTabId: nil, currentUrl: nil, remote: ["github.com status"],
+            scopeHost: nil, scopeName: nil, scopeTemplate: nil,
+            profile: profile, privateTab: false, preventInline: false
+        )
+        let forcedItems = forcedSug["items"] as? [[String: String]] ?? []
+        check(forcedItems.first?["kind"] == "search" && forcedItems.count == 2 && (forcedSug["completion"] as? String) == "", "?query returns search + remote, no inline")
+
+        // 3. `!bang` shortcuts (leading, trailing, bare home)
+        let bangLead = SlateSearchServices.resolve("!yt lo-fi beats", committed: true, siteTemplate: nil)
+        check(bangLead["kind"] == "search" && bangLead["url"]?.contains("youtube.com/results") == true, "leading !yt bang")
+        let bangTrail = SlateSearchServices.resolve("swift async !gh", committed: true, siteTemplate: nil)
+        check(bangTrail["kind"] == "search" && bangTrail["url"]?.contains("github.com/search") == true, "trailing !gh bang")
+        let bangHome = SlateSearchServices.resolve("!w", committed: true, siteTemplate: nil)
+        check(bangHome["kind"] == "url" && bangHome["url"] == "https://en.wikipedia.org/", "bare !w goes to home")
+
+        // 4. Inline calculator & unit converter
+        check(OmniboxCalculator.calculate("2 + 3 * 4")?.display == "14", "operator precedence")
+        check(OmniboxCalculator.calculate("15% of 240")?.display == "36", "percentage of")
+        check(OmniboxCalculator.calculate("0.1 + 0.2")?.display == "0.3", "float noise rounding")
+        check(OmniboxCalculator.calculate("5!")?.display == "120", "factorial")
+        check(OmniboxCalculator.calculate("sqrt(144)")?.display == "12", "function call")
+        check(OmniboxCalculator.calculate("100 c to f")?.display == "212 °F", "temperature conversion")
+        check(OmniboxCalculator.calculate("10 km to mi")?.display.hasPrefix("6.2137") == true, "length conversion")
+        check(OmniboxCalculator.calculate("2026-11-28") == nil, "date not evaluated")
+        check(OmniboxCalculator.calculate("1.2.3") == nil, "version not evaluated")
+
+        // 5. Quick Create
+        let qcSug = SlateOmniboxServices.suggestions(
+            for: "new doc", bookmarks: [], imported: [], openTabs: [],
+            currentTabId: nil, currentUrl: nil, remote: [],
+            scopeHost: nil, scopeName: nil, scopeTemplate: nil,
+            profile: profile, privateTab: false, preventInline: false
+        )
+        let qcItems = qcSug["items"] as? [[String: String]] ?? []
+        check(qcItems.first?["kind"] == "create" && qcItems.first?["url"] == "https://docs.new", "new doc surfaces docs.new as row 0")
+
+        // 6. Visited-only inline completion, preventInline, multi-token match, open tabs & deleteHistory
+        OmniboxHistory.record("https://github.com/openai/codex", title: "OpenAI Codex Repo", profile: profile, privateTab: false)
+        let openTabs = [["id": "42", "title": "GitHub", "url": "https://github.com/"]]
+        let visitedRes = SlateOmniboxServices.suggestions(
+            for: "GIT", bookmarks: [], imported: [], openTabs: openTabs,
+            currentTabId: "1", currentUrl: nil, remote: [],
+            scopeHost: nil, scopeName: nil, scopeTemplate: nil,
+            profile: profile, privateTab: false, preventInline: false
+        )
+        let visitedItems = visitedRes["items"] as? [[String: String]] ?? []
+        check((visitedRes["completion"] as? String) == "hub.com", "visited host inline completion preserves typed case")
+        check(visitedItems.first?["kind"] == "open" && visitedItems.first?["tabId"] == "42", "inline target upgrades to Switch to Tab when open")
+
+        // Suppressed inline after backspace/paste switches row 0 to verbatim search
+        let suppressed = SlateOmniboxServices.suggestions(
+            for: "git", bookmarks: [], imported: [], openTabs: [],
+            currentTabId: "1", currentUrl: nil, remote: [],
+            scopeHost: nil, scopeName: nil, scopeTemplate: nil,
+            profile: profile, privateTab: false, preventInline: true
+        )
+        let supItems = suppressed["items"] as? [[String: String]] ?? []
+        check((suppressed["completion"] as? String) == "" && supItems.first?["kind"] == "search", "preventInline suppresses completion and defaults to verbatim search")
+
+        // Multi-token match finds deep visited page
+        let multi = SlateOmniboxServices.suggestions(
+            for: "openai codex", bookmarks: [], imported: [], openTabs: [],
+            currentTabId: "1", currentUrl: nil, remote: [],
+            scopeHost: nil, scopeName: nil, scopeTemplate: nil,
+            profile: profile, privateTab: false, preventInline: false
+        )
+        let multiItems = multi["items"] as? [[String: String]] ?? []
+        check(multiItems.contains(where: { $0["url"] == "https://github.com/openai/codex" }), "multi-token query matches visited page")
+
+        // Space-triggered exact scope
+        let scope = SlateSearchServices.shared.exactSiteScope(for: "youtube.com", profile: profile, privateTab: false)
+        check(scope?["name"] == "YouTube", "exactSiteScope matches youtube.com")
+
+        // Delete history removes URL cleanly
+        SlateOmniboxServices.deleteHistory("https://github.com/openai/codex", profile: profile)
+        check(OmniboxHistory.all(profile).isEmpty, "deleteHistory removes specific visited entry")
+
+        // Wrap-around selection walk
+        check(SlateOmniboxServices.walkWrapping(2, count: 3, step: 1) == 0 && SlateOmniboxServices.walkWrapping(0, count: 3, step: -1) == 2, "wrap-around selection walk")
+
+        // 7. slate://history URL & granular history deletion (individual, batch, time ranges, search extraction)
+        check(SlateSearchServices.resolve("slate://history", committed: true, siteTemplate: nil)["url"] == "slate://history", "slate://history resolves")
+        check(SlateSearchServices.resolve("about:history", committed: true, siteTemplate: nil)["url"] == "slate://history", "about:history maps to slate://history")
+        check(SlateSearchServices.editable("slate://history") == "slate://history", "editable keeps slate://history")
+
+        OmniboxHistory.clear(profile)
+        let nowRef = Date.timeIntervalSinceReferenceDate
+        OmniboxHistory.loaded[profile] = [
+            OmniboxVisit(url: "https://www.google.com/search?q=swift+history", title: "swift history - Google Search", visits: 1, touched: nowRef - 1800), // 30m ago
+            OmniboxVisit(url: "https://example.com/recent", title: "Recent Site", visits: 2, touched: nowRef - 5400), // 1.5h ago
+            OmniboxVisit(url: "https://example.com/week", title: "Last Week Site", visits: 1, touched: nowRef - 86400 * 5), // 5d ago
+            OmniboxVisit(url: "https://example.com/old", title: "Old Site", visits: 1, touched: nowRef - 86400 * 40), // 40d ago
+        ]
+        let detailed = SlateOmniboxServices.historyRecords(profile: profile)
+        check(detailed.count == 4 && (detailed[0]["isSearch"] as? Bool) == true && (detailed[0]["searchQuery"] as? String) == "swift history", "search query extracted in history records")
+        check(SlateOmniboxServices.deleteHistorySince(3600, profile: profile) == 1 && OmniboxHistory.all(profile).count == 3, "delete last 1 hour removes only 30m-old entry")
+        check(SlateOmniboxServices.deleteHistorySince(86400 * 7, profile: profile) == 2 && OmniboxHistory.all(profile).count == 1, "delete last 7 days removes 1.5h and 5d entries, keeps 40d entry")
+        check(SlateOmniboxServices.deleteHistoryBatch(["https://example.com/old"], profile: profile) == 1 && OmniboxHistory.all(profile).isEmpty, "batch delete removes selected entries")
+        Store.settings.set(false, forKey: "search.commands")
     }
     @MainActor static func pageFindTests() async {
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))

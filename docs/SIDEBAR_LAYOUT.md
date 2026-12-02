@@ -34,3 +34,9 @@ them. Minimize is enabled in a normal window and disabled in fullscreen.
 The native regression also reproduces the previous vertical mismatch, checks
 actual click hit-testing for all three AppKit-created controls, verifies window
 action targets and minimize state, and repeats the hidden/shown transitions.
+
+## Scrollbar-Free Tab List & Width Stability
+
+- **No Sidebar Scrollbars:** Both vertical and horizontal scrollers are disabled and hidden on the sidebar's `NSScrollView` across initial layout, resize, and `syncTabListColumnWidth` passes so long tab lists or long titles never overlay a scrollbar track while trackpad and mouse-wheel scrolling remain responsive.
+- **Repeated Toggle Width Preservation:** Repeatedly pressing `⌘S` to hide and show the vertical sidebar preserves the stored sidebar width and avoids shrinking the window or chrome width.
+- **Zero Intercell Gap for Seamless Groups:** The sidebar table keeps `intercellSpacing = NSZeroSize` and uniform row pitch so grouped tab rows connect cleanly inside continuous rounded cards without horizontal gaps.

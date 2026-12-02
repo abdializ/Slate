@@ -29,8 +29,11 @@ class TabModel {
  bool set_zoom(TabId id, int percent);
  std::string add_group(std::string title);
  bool rename_group(const std::string& id, std::string title);
+ bool set_group_color(const std::string& id, std::string color);
  bool remove_group(const std::string& id);
  bool set_tab_group(TabId id, std::string group_id);
+ bool place_group_contiguous(const std::string& group_id);
+ bool move_group_before(const std::string& group_id, TabId before_id);
  void reorder_tabs(const std::vector<TabId>& order);
  bool move_tab_before(TabId id, TabId before_id);
  bool set_group_collapsed(const std::string& id, bool collapsed);
@@ -49,6 +52,8 @@ class TabModel {
  private:
  Tab* mutable_tab(TabId id);
  TabGroup* mutable_group(const std::string& id);
+ void prune_empty_group(const std::string& id);
+ void sync_group_order();
  std::vector<Tab> tabs_;
  std::vector<TabGroup> groups_;
  std::set<TabId> live_;

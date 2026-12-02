@@ -1,54 +1,43 @@
-# Omnibox reference integration
+# Slate Omnibox & Search
 
-This version adapts `AllOmniboxFeatures.swift` to Slate's existing AppKit shell.
-The combined reference is not a build unit. Shared site matching and anonymous
-engine suggestions remain in the search module from 0.3.0. `Omnibox.swift` adds
-the reference's command aliases, place ranking, completion and keyboard walking;
-`omnibox_overlay.mm` supplies native AddressField, SiteChip, row, Breath and
-floating-field counterparts.
+Slate's omnibox combines URL navigation, multi-token history/bookmark/tab ranking, instant inline tools, site-scoped search, and native AppKit interaction into a single keyboard-first surface.
 
-The field is 560 × 50 at most, with 14-point corners, 22-point horizontal padding,
-15.5-point type and 22-point content height. It sits 30 points above the pane's
-center and narrows to the pane minus 28 points. A separate non-activating panel
-keeps the field's frame unchanged as results change. Its six-point inset, 34-point
-rows and neutral colors follow the reference. Inline fields use a 320–460-point
-panel, clamped to the visible screen, with overflow scrolling. Hover is local to
-the row; only keyboard walking changes the selected result.
+## Architecture
 
-Completion uses actual history, bookmarks and built-in destinations. A single
-letter can complete only a visited site's front door. Re-parsing must preserve
-the destination's identity; public HTTP, paths, ports and fragments are retained.
-The offered suffix is selected using NSString/UTF-16 offsets, IME composition is
-left alone, and deletion suppresses re-completion for that edit. Option-Backspace
-removes an offered suffix and the last typed word. A focus request made before
-the view reaches its window is retried after arrival. Blank-tab drafts are held
-in memory, scoped by space and tab, and removed on tab closure.
+- **Swift Search & Ranking Core** (`platform/macos/search/`):
+  - `Address.swift` — URL fixup heuristics (HTTP/HTTPS, localhost, IPv4/IPv6, local domains `.local`/`.test`/`.internal`/`.lan`, single-label `host:port` and trailing-slash intranet hosts, spaced URLs, `javascript:` paste stripping, `Paste and Go` / `Paste and Search` classification, and `⌃↩` `.com` wrapping).
+  - `Omnibox.swift` — Unified ranking engine (`SlateOmniboxServices.suggestions`) combining visited history, bookmarks, open tabs, fuzzy browser actions, Quick Create, inline calculations, `!bangs`, forced `?` search, and remote engine suggestions (up to 8 deduplicated rows).
+  - `Calculator.swift` — Pure Swift arithmetic evaluator (`+ - * / ^ % ! ()`, functions, constants, `15% of 240`, comma-grouped numbers) and unit converter (length, mass, volume, time, data, speed, temperature).
+  - `Shortcuts.swift` — Built-in `!bang` shortcuts (leading or trailing `!trigger`, plus user-defined keywords) and Quick Create shortcuts (`new doc`, `new sheet`, `new repo`, `new notion`, `new figma`, `new linear`, etc.).
+  - `SiteSearch.swift` — Built-in and OpenSearch-learned site shortcuts, supporting both `Tab` prefix activation and `Space` exact-host/keyword scoping (including `site:<host>` fallback for previously visited domains).
+  - `Engine.swift` / `EngineSuggest.swift` / `SearchServices.swift` — Search engine templates, privacy-filtered remote suggestions, and settings bindings.
+- **Native AppKit UI** (`platform/macos/omnibox_overlay.h/.mm`, `platform/macos/main.mm`):
+  - Floating center card (`560 × 50`, 14 pt continuous corners) and inline toolbar field sharing the same ranking, completion, and keyboard rules.
+  - Non-activating suggestion panel anchored below the field with steady rows under the pointer (deferred remote suggestion updates while hovering).
 
-The ordinary field reserves three place rows, with bookmarks before history,
-and appends a search when the input is not an address. The visited front door is
-reserved when bookmarks would fill the list. Duplicate destinations get one row.
-Only ⌘K lists other open tabs; it filters private status and sorts by recent use.
-The picker never requests remote suggestions. Ordinary remote answers retain
-eligible prefixes between requests and do not replace a keyboard-selected engine
-result. They always remain searches, even if the returned words resemble a URL.
+## Key Behaviors
 
-Address commands are disabled by default and require an exact alias. Their
-native actions open the corresponding Slate UI. History can also be reached from
-Navigate → History. Ordinary HTTP(S) visits are stored locally, at most 2,000 per
-space, with credentials removed. Private visits are excluded before any history
-read or write. Clearing history cancels pending writes and forgets learned sites.
-Imported history is suggested only in the space where the import occurred.
+- **Inline Autocomplete**:
+  - Completes visited destinations only (bare host prefix first, or path prefix when typing `/`), preserving typed case (`GIT` → `GIThub.com`).
+  - Suppressed on deletions (`⌫`, `⌦`, `⌥⌫`, `⌘⌫`), pastes, trailing spaces, mid-string edits, IME composition, and active site-search scopes.
+  - Accepting with `→` / `⌘→` / `Tab` commits the completion and refreshes rows; pressing `⌫` after suppression falls back to verbatim search as Row 0 unless the typed text is a valid URL.
+- **Switch to Tab**:
+  - Matches open tabs in the current Space and upgrades matching inline/typed URLs to a `Switch to Tab` row (`↩` switches immediately; `⌘↩` / `⌥↩` opens a fresh tab).
+- **Scoped Site Search**:
+  - Press `Tab` on an offered site or type a host/keyword followed by `Space` (e.g., `youtube.com `, `maps `, `github.com `) to enter a scoped search chip; press `⌫` in an empty scoped field to leave scope and restore what you typed.
+- **Instant Shortcuts & Tools**:
+  - `?query` forces a verbatim web search (never auto-navigates as a URL).
+  - `!bang` works at the start or end (`!yt lo-fi`, `rust traits !gh`, or bare `!w` for site home).
+  - Math expressions and unit conversions render an instant `=` row; `↩` or click copies the result.
+  - `new <thing>` / `create <thing>` launches Quick Create destinations (`docs.new`, `repo.new`, `figma.new`, etc.).
+- **Keyboard & Pointer Controls**:
+  - `↑` / `↓` wrap around the list; `PageUp` / `PageDown` jump to first/last row.
+  - `⌘↩` opens in a background tab, `⌥↩` opens in a foreground tab, `⇧⌘↩` forces verbatim search, and `⌃↩` wraps a bare word into `https://www.<word>.com/`.
+  - `⇧⌦` or clicking the hover `×` button removes a visited URL from history in place.
+  - Right-click context menu offers `Paste and Go` or `Paste and Search`.
+  - Settings → Search includes a **Default Enter behavior** toggle (`Website first` vs `Search first`).
 
-Breath is a repeating Core Animation shadow, not a main-thread timer. The page
-cover fades without scaling; the field alone arrives at 0.97 scale. Reduce Motion
-removes shake and transitions; light-motion preference uses a brief transition
-and suppresses breathing when low power or serious thermal limits apply. The
-start page's previous greeting timer is stopped.
+## Tests
 
-`search_services` checks ranking, deduplication, command opt-in/exact matching,
-profile/private history, completion safety and keyboard walking alongside the
-existing search checks. `omnibox_components` exercises the actual AppKit text
-editor (Backspace, suffix acceptance, UTF-16 caret offsets, chip removal and
-window-arrival focus), separate hover/selection, scrolling order, fixed geometry
-and narrow panes. It renders the real controls in light and dark offscreen
-windows without activating the user's browser. The full existing suite is kept.
+- `search_services`: verifies URL fixup, paste sanitization/classification, `?query`, `!bangs`, calculator & unit conversions, Quick Create, Switch to Tab, visited-only inline completion, `preventInline`, multi-token ranking, `deleteHistory`, and wrap-around navigation.
+- `search_components` & `omnibox_components`: exercise the real AppKit editor, UTF-16 completion selection, site chips, hover isolation, and light/dark rendering.

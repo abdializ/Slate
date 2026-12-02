@@ -55,6 +55,9 @@ enum Vault {
         get { Store.settings.data(forKey: "search.keywords").flatMap { try? JSONDecoder().decode([Keyword].self, from: $0) } ?? [] }
         set { Store.settings.set(try? JSONEncoder().encode(newValue), forKey: "search.keywords") }
     }
+    @objc public static var websiteFirst: Bool {
+        (Store.settings.string(forKey: "search.preference") ?? "website") != "search"
+    }
     @objc public static func searchURL(_ words: String) -> String? { Engine.url(for: words, template: engine.template(custom: custom))?.absoluteString }
     @objc public static var engineName: String { engine.name(custom: custom) }
     @objc public static func configure(directory: String) { Store.directory = URL(fileURLWithPath: directory, isDirectory: true) }
@@ -63,6 +66,12 @@ enum Vault {
         parts.user = nil; parts.password = nil
         return parts.url.map(Address.editable) ?? ""
     }
+    @objc public static func sanitizePaste(_ text: String) -> String { Address.sanitizePaste(text) }
+    @objc public static func classifyPaste(_ text: String) -> [String: String]? {
+        guard let res = Address.classifyPaste(text) else { return nil }
+        return ["kind": res.kind, "value": res.value]
+    }
+    @objc public static func wrapDotCom(_ text: String) -> String? { Address.wrapDotCom(text)?.absoluteString }
     static func profile(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "default" }
 
     @objc public static func resolve(_ typed: String, committed: Bool, siteTemplate: String?) -> [String: String] {
@@ -73,6 +82,20 @@ enum Vault {
         }
         guard !text.isEmpty else { return ["kind": "invalid"] }
         if let siteTemplate, Keyword.accepts(siteTemplate) { return answer(Engine.url(for: text, template: siteTemplate), "search") }
+        let lowerText = text.lowercased()
+        if lowerText == "about:history" || lowerText == "slate://history" || lowerText == "slate://history/" {
+            return ["kind": "url", "url": "slate://history"]
+        }
+        // Forced search (`?query`) always searches verbatim
+        if text.hasPrefix("?") {
+            let query = String(text.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return ["kind": "invalid"] }
+            return answer(Engine.url(for: query, template: engine.template(custom: custom)), "search")
+        }
+        // Built-in or user `!bang` shortcuts (leading or trailing)
+        if let bang = BangShortcuts.find(text, keywords: keywords) {
+            return answer(URL(string: bang.url), bang.query.isEmpty ? "url" : "search")
+        }
         if let (shortcut, words) = Keyword.match(text, in: keywords) { return answer(Engine.url(for: words, template: shortcut.template), "search") }
         if text.hasPrefix("/") || text.hasPrefix("~/") {
             return committed ? answer(Address.file(from: text), "url") : ["kind": "url", "url": text]
@@ -98,22 +121,48 @@ enum Vault {
         guard let site = SiteSearch.match(typed, learnedToo: !privateTab, visits: { _ in visits }) else { return nil }
         return ["name": site.name, "host": site.host, "template": site.template]
     }
-    @objc public func stop() { revision += 1; suggester.stop() }
-    @objc public static func permitsSuggestions(_ typed: String, privateTab: Bool, siteActive: Bool) -> Bool {
-        Store.settings.bool(forKey: "search.suggestions") && !privateTab && !siteActive &&
-        Keyword.match(typed, in: keywords) == nil && EngineSuggest.sendable(typed) && EngineSuggest.endpoint(for: engine) != nil
+
+    /// Exact scope lookup for Space-triggered site search (`youtube.com `, `maps `, custom keywords, or visited host).
+    @objc public func exactSiteScope(for typed: String, profile: String, privateTab: Bool) -> [String: String]? {
+        guard Store.settings.object(forKey: "search.sites") as? Bool ?? true else { return nil }
+        SiteSearch.profile = Self.profile(profile)
+        let hosts = privateTab ? Set<String>() : OmniboxHistory.visitedHosts(profile)
+        guard let site = SiteSearch.exactScope(typed, keywords: Self.keywords, learnedToo: !privateTab, visitedHosts: hosts) else { return nil }
+        return ["name": site.name, "host": site.host, "template": site.template]
     }
+
+    @objc public func stop() { revision += 1; suggester.stop() }
+
+    private static func suggestQuery(from typed: String) -> String {
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("?") {
+            return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return typed
+    }
+
+    @objc public static func permitsSuggestions(_ typed: String, privateTab: Bool, siteActive: Bool) -> Bool {
+        let query = suggestQuery(from: typed)
+        return Store.settings.bool(forKey: "search.suggestions") && !privateTab && !siteActive &&
+            BangShortcuts.find(typed, keywords: keywords) == nil &&
+            Keyword.match(typed, in: keywords) == nil &&
+            EngineSuggest.sendable(query) && EngineSuggest.endpoint(for: engine) != nil
+    }
+
     @objc public func suggest(_ typed: String, privateTab: Bool, siteActive: Bool, completion: @escaping ([String]) -> Void) {
         stop()
         let mine = revision
+        let query = Self.suggestQuery(from: typed)
         guard Store.settings.bool(forKey: "search.suggestions"), !privateTab, !siteActive,
-              Keyword.match(typed, in: Self.keywords) == nil, EngineSuggest.sendable(typed),
-              let url = EngineSuggest.url(for: typed, engine: Self.engine, test: EngineSuggest.testEndpoint) else { return }
-        suggester.ask(url, words: typed) { [weak self] words in
+              BangShortcuts.find(typed, keywords: Self.keywords) == nil,
+              Keyword.match(typed, in: Self.keywords) == nil, EngineSuggest.sendable(query),
+              let url = EngineSuggest.url(for: query, engine: Self.engine, test: EngineSuggest.testEndpoint) else { return }
+        suggester.ask(url, words: query) { [weak self] words in
             guard self?.revision == mine, Store.settings.bool(forKey: "search.suggestions") else { return }
             completion(words)
         }
     }
+
     @objc public func visited(_ web: WKWebView, profile: String, privateTab: Bool) {
         guard !privateTab, web.window != nil, !web.isHidden, let page = web.url, page.scheme == "https", let host = page.host else { return }
         let key = Self.profile(profile)
@@ -133,12 +182,14 @@ enum Vault {
             SiteSearch.learn(from: page, description: description)
         }
     }
+
     @objc public func forgetSites(profile: String) {
         SiteSearch.profile = Self.profile(profile)
         SiteSearch.forget()
         Store.settings.removeObject(forKey: "search.visits." + SiteSearch.profile)
         discovery = discovery.filter { !$0.hasPrefix(SiteSearch.profile + ":") }
     }
+
     @objc public static func settingsView() -> NSView { settingsView(profile: "default") }
     @objc public static func settingsView(profile: String) -> NSView {
         let view = SearchSettingsView(frame: .zero); view.profile = profile; return view

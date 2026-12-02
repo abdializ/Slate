@@ -53,6 +53,26 @@ int main() {
  const auto grouped=restored.add("https://grouped.example");
  const auto gid=restored.add_group("Research");
  check(restored.set_tab_group(grouped,gid) && restored.find(grouped)->group_id==gid);
+ check(restored.set_group_color(gid,"blue") && restored.find_group(gid)->color=="blue");
+ const auto grouped2=restored.add("https://grouped2.example");
+ check(restored.set_tab_group(grouped2,gid));
+ check(restored.place_group_contiguous(gid));
+ check(restored.move_group_before(gid, restored.tabs().front().id));
+ check(restored.tabs()[0].id==grouped && restored.tabs()[1].id==grouped2);
+ // Leaving/closing all tabs in a group auto-prunes the empty group.
+ TabModel groupPrune;
+ const auto g1=groupPrune.add("https://a.example");
+ const auto g2=groupPrune.add("https://b.example");
+ const auto pgid=groupPrune.add_group("Temp");
+ check(groupPrune.set_tab_group(g1,pgid));
+ check(groupPrune.find_group(pgid)!=nullptr);
+ check(groupPrune.set_tab_group(g1,""));
+ check(groupPrune.find_group(pgid)==nullptr);
+ const auto pgid2=groupPrune.add_group("Temp2");
+ check(groupPrune.set_tab_group(g2,pgid2));
+ groupPrune.begin_close(g2,CloseReason::Remove);
+ groupPrune.closed(g2);
+ check(groupPrune.find_group(pgid2)==nullptr);
  TabModel concurrent;
  const auto a=concurrent.add("about:blank"); concurrent.opened(a);
  const auto b=concurrent.add("about:blank"); concurrent.opened(b);

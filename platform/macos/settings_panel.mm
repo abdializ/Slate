@@ -46,6 +46,10 @@
 - (void)persistUiPrefs;
 - (void)rebuildAccentMenu;
 - (void)refresh;
+- (void)switchSpaceToId:(NSString*)newSpaceId;
+- (void)askNewSpace:(id)sender;
+- (void)refreshSpacesUI;
+- (void)deleteSpaceWithId:(NSString*)spaceId;
 @end
 
 #pragma mark - Minimalist UI Primitives
@@ -291,6 +295,12 @@
 @property (nonatomic, strong) NSButton* vpnFailClosedCheck;
 @property (nonatomic, strong) NSTextField* vpnStatusLabel;
 @property (nonatomic, strong) NSView* vpnStatusDot;
+@property (nonatomic, copy) NSString* selectedSpaceId;
+@property (nonatomic, strong) NSTextField* spaceNameField;
+@property (nonatomic, strong) NSTextField* spaceDownloadsSubtitle;
+@property (nonatomic, strong) NSPopUpButton* defaultSpacePopup;
+@property (nonatomic, strong) NSSwitch* switchShowSpaceSwitcher;
+@property (nonatomic, strong) NSSwitch* switchSpacesFollowAppearance;
 @property (nonatomic, strong) NSTextField* downloadPathLabel;
 @property (nonatomic, strong) NSTextField* storeInstallField;
 @property (nonatomic, strong) NSTextField* storeInstallStatus;
@@ -324,6 +334,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     _railButtons = [NSMutableArray array];
     _swatchButtons = [NSMutableArray array];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(extensionsDidChange:) name:SlateExtensionsDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(spacesDidChange:) name:SlateSpacesDidChangeNotification object:nil];
     [self setupLayout];
   }
   return self;
@@ -389,6 +400,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
   NSArray<NSDictionary*>* items = @[
     @{@"id":@"appearance", @"title":@"Appearance", @"icon":@"circle.lefthalf.filled"},
+    @{@"id":@"spaces",     @"title":@"Spaces",     @"icon":@"square.stack"},
     @{@"id":@"search",     @"title":@"Search",     @"icon":@"magnifyingglass"},
     @{@"id":@"general",    @"title":@"General",    @"icon":@"slider.horizontal.3"},
     @{@"id":@"tabs",       @"title":@"Tabs",       @"icon":@"rectangle.split.3x1"},
@@ -435,11 +447,24 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 - (void)showForSlateDelegate:(SlateDelegate*)delegate selectedPage:(NSString*)page {
   self.slateDelegate = delegate;
   if (page.length) _currentPage = page;
+  if (!_selectedSpaceId.length || ![delegate.spacesManager spaceForIdentifier:_selectedSpaceId]) {
+    _selectedSpaceId = delegate.spacesManager.currentSpaceId;
+  }
   [self updateRailSelection];
   [self renderCurrentPage];
   [self updateFromDelegate];
   [self center];
   [self makeKeyAndOrderFront:nil];
+}
+
+- (void)showForSlateDelegate:(SlateDelegate*)delegate spaceId:(NSString*)spaceId {
+  self.slateDelegate = delegate;
+  if (spaceId.length && [delegate.spacesManager spaceForIdentifier:spaceId]) {
+    _selectedSpaceId = [spaceId copy];
+  } else {
+    _selectedSpaceId = delegate.spacesManager.currentSpaceId;
+  }
+  [self showForSlateDelegate:delegate selectedPage:@"spaces"];
 }
 
 - (void)updateFromDelegate {
@@ -640,9 +665,16 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   _vpnStatusLabel = nil;
   _vpnStatusDot = nil;
   _downloadPathLabel = nil;
+  _spaceNameField = nil;
+  _spaceDownloadsSubtitle = nil;
+  _defaultSpacePopup = nil;
+  _switchShowSpaceSwitcher = nil;
+  _switchSpacesFollowAppearance = nil;
 
   if ([_currentPage isEqualToString:@"appearance"]) {
     [self renderAppearancePage];
+  } else if ([_currentPage isEqualToString:@"spaces"]) {
+    [self renderSpacesPage];
   } else if ([_currentPage isEqualToString:@"search"]) {
     NSView* search = [SlateSearchServices settingsViewWithProfile:self.slateDelegate.spacesManager.currentSpaceId ?: @"default"];
     search.frame = NSInsetRect(_containerView.bounds, 8, 12);
@@ -768,6 +800,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   self.slateDelegate.accentId = sender.accentKey;
   self.slateDelegate.accentHex = @"";
   self.slateDelegate.accentHex2 = @"";
+  if (![SlateSpacesManager sharedManager].spacesFollowAppearance) {
+    SlateSpace* cur = [[SlateSpacesManager sharedManager] currentSpace];
+    if (cur) {
+      [[SlateSpacesManager sharedManager] setSpaceAccent:cur.identifier accentId:sender.accentKey hex:@"" hex2:@""];
+    }
+  }
   [self.slateDelegate applyPlateChrome];
   [self.slateDelegate persistUiPrefs];
   [self.slateDelegate rebuildAccentMenu];
@@ -790,6 +828,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
                    (int)(col.blueComponent * 255)];
   self.slateDelegate.accentId = @"custom";
   self.slateDelegate.accentHex = hex;
+  if (![SlateSpacesManager sharedManager].spacesFollowAppearance) {
+    SlateSpace* cur = [[SlateSpacesManager sharedManager] currentSpace];
+    if (cur) {
+      [[SlateSpacesManager sharedManager] setSpaceAccent:cur.identifier accentId:@"custom" hex:hex hex2:@""];
+    }
+  }
   [self.slateDelegate applyPlateChrome];
   [self.slateDelegate persistUiPrefs];
   [self.slateDelegate rebuildAccentMenu];
@@ -880,8 +924,33 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
                     action:@selector(trimMemoryClicked:)
                subtitleOut:&trimSub];
   _trimMemorySubtitle = trimSub;
+  y += 169 + 22;
 
-  [self finishCanvas:doc scroll:scroll contentHeight:y + 169];
+  y = [self addSectionCaptionTo:doc y:y text:@"Link Peek"];
+  SlateSettingsCard* peekCard = [self addCardTo:doc y:y height:111];
+  NSNumber* shiftPeekPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateShiftClickPeekEnabled"];
+  [self addSwitchRowToCard:peekCard y:0
+                     title:@"Shift-Click to Peek Links"
+                  subtitle:@"Preview links in a floating card (pinch open or press ⌘O to promote to a tab)"
+                        on:(!shiftPeekPref || shiftPeekPref.boolValue)
+                    action:@selector(toggleShiftClickPeekClicked:)];
+  [self addDividerToCard:peekCard y:55];
+  BOOL pinnedExternalPeek = [NSUserDefaults.standardUserDefaults boolForKey:@"SlatePeekPinnedExternalLinksEnabled"];
+  [self addSwitchRowToCard:peekCard y:56
+                     title:@"Peek External Links from Pinned Tabs"
+                  subtitle:@"Open cross-site links clicked in pinned tabs inside Link Peek"
+                        on:pinnedExternalPeek
+                    action:@selector(togglePinnedExternalPeekClicked:)];
+
+  [self finishCanvas:doc scroll:scroll contentHeight:y + 111];
+}
+
+- (void)toggleShiftClickPeekClicked:(NSSwitch*)sender {
+  [NSUserDefaults.standardUserDefaults setBool:(sender.state == NSControlStateValueOn) forKey:@"SlateShiftClickPeekEnabled"];
+}
+
+- (void)togglePinnedExternalPeekClicked:(NSSwitch*)sender {
+  [NSUserDefaults.standardUserDefaults setBool:(sender.state == NSControlStateValueOn) forKey:@"SlatePeekPinnedExternalLinksEnabled"];
 }
 
 - (void)toggleMemoryOptimizerClicked:(NSSwitch*)sender {
@@ -1000,6 +1069,433 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 }
 - (void)toggleBookmarksClicked:(id)sender {
   if (self.slateDelegate) [self.slateDelegate toggleBookmarksBar:sender];
+}
+
+#pragma mark - Spaces Page
+
+- (void)spacesDidChange:(NSNotification*)note {
+  (void)note;
+  if (self.isVisible && [_currentPage isEqualToString:@"spaces"]) {
+    if (![self.slateDelegate.spacesManager spaceForIdentifier:_selectedSpaceId]) {
+      _selectedSpaceId = self.slateDelegate.spacesManager.currentSpaceId;
+    }
+    [self renderCurrentPage];
+  }
+}
+
+- (void)renderSpacesPage {
+  NSScrollView* scroll = nil;
+  SlateSettingsFlippedView* doc = [self makePageCanvasWithScroll:&scroll];
+  CGFloat y = [self addPageHeaderTo:doc title:@"Spaces" subtitle:@"Organize tabs, visual accents, and sign-in isolation per workspace."];
+
+  SlateSpacesManager* mgr = self.slateDelegate.spacesManager ?: [SlateSpacesManager sharedManager];
+  NSArray<SlateSpace*>* spaces = mgr.spaces;
+  SlateSpace* selected = [mgr spaceForIdentifier:_selectedSpaceId] ?: mgr.currentSpace ?: spaces.firstObject;
+  if (selected) _selectedSpaceId = selected.identifier;
+
+  // Horizontal Space Selector Bar + New Space button
+  CGFloat cw = NSWidth(doc.bounds) - 64;
+  NSView* barWrap = [[NSView alloc] initWithFrame:NSMakeRect(32, y, cw, 34)];
+  barWrap.autoresizingMask = NSViewWidthSizable;
+  [doc addSubview:barWrap];
+
+  CGFloat px = 0;
+  for (NSInteger i = 0; i < (NSInteger)spaces.count; ++i) {
+    SlateSpace* sp = spaces[i];
+    BOOL isSel = [sp.identifier isEqualToString:selected.identifier];
+    NSString* title = sp.name ?: @"Space";
+    NSSize textSz = [title sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:isSel ? NSFontWeightSemibold : NSFontWeightRegular]}];
+    CGFloat pillW = MIN(150.0, MAX(68.0, ceil(textSz.width) + 38.0));
+    if (px + pillW > cw - 92.0) break;
+
+    NSButton* pill = [[NSButton alloc] initWithFrame:NSMakeRect(px, 2, pillW, 30)];
+    pill.bordered = NO;
+    pill.bezelStyle = NSBezelStyleInline;
+    pill.wantsLayer = YES;
+    pill.layer.cornerRadius = 9.0;
+    if (@available(macOS 11.0, *)) pill.layer.cornerCurve = kCACornerCurveContinuous;
+    NSColor* swColor = [SlateSpacesManager swatchColorForAccentId:sp.accentId hex:sp.accentHex];
+    pill.layer.backgroundColor = isSel
+      ? [swColor colorWithAlphaComponent:0.18].CGColor
+      : [NSColor.labelColor colorWithAlphaComponent:0.045].CGColor;
+    pill.layer.borderWidth = isSel ? 1.0 : 0.5;
+    pill.layer.borderColor = isSel
+      ? [swColor colorWithAlphaComponent:0.55].CGColor
+      : [NSColor.separatorColor colorWithAlphaComponent:0.25].CGColor;
+    pill.title = [NSString stringWithFormat:@"  %@", title];
+    pill.font = [NSFont systemFontOfSize:12 weight:isSel ? NSFontWeightSemibold : NSFontWeightRegular];
+    pill.contentTintColor = isSel ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    if (@available(macOS 11.0, *)) {
+      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightMedium];
+      pill.image = [[NSImage imageWithSystemSymbolName:sp.symbol accessibilityDescription:title] imageWithSymbolConfiguration:cfg];
+      pill.imagePosition = NSImageLeft;
+    }
+    pill.identifier = sp.identifier;
+    pill.target = self;
+    pill.action = @selector(settingsSpacePillClicked:);
+    [barWrap addSubview:pill];
+    px += pillW + 6.0;
+  }
+
+  SlateQuietButton* addSpaceBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 86, 3, 86, 28)
+                                                                    title:@"+ New"
+                                                                   target:self
+                                                                   action:@selector(settingsNewSpaceClicked:)
+                                                                  primary:NO];
+  addSpaceBtn.autoresizingMask = NSViewMinXMargin;
+  [barWrap addSubview:addSpaceBtn];
+  y += 34 + 18;
+
+  if (selected) {
+    // Space Identity Hero Banner
+    NSColor* heroTint = [SlateSpacesManager swatchColorForAccentId:selected.accentId hex:selected.accentHex];
+    SlateSettingsCard* heroCard = [self addCardTo:doc y:y height:76];
+    CGFloat hcw = NSWidth(heroCard.bounds);
+
+    NSView* badge = [[NSView alloc] initWithFrame:NSMakeRect(16, 14, 48, 48)];
+    badge.wantsLayer = YES;
+    badge.layer.cornerRadius = 13.0;
+    if (@available(macOS 11.0, *)) badge.layer.cornerCurve = kCACornerCurveContinuous;
+    badge.layer.backgroundColor = [heroTint colorWithAlphaComponent:0.18].CGColor;
+    badge.layer.borderWidth = 1.0;
+    badge.layer.borderColor = [heroTint colorWithAlphaComponent:0.38].CGColor;
+    [heroCard addSubview:badge];
+
+    NSImageView* badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(12, 12, 24, 24)];
+    badgeIcon.imageScaling = NSImageScaleProportionallyDown;
+    if (@available(macOS 11.0, *)) {
+      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium];
+      badgeIcon.image = [[NSImage imageWithSystemSymbolName:selected.symbol accessibilityDescription:selected.name] imageWithSymbolConfiguration:cfg];
+    }
+    badgeIcon.contentTintColor = heroTint;
+    [badge addSubview:badgeIcon];
+
+    NSTextField* heroName = [NSTextField labelWithString:selected.name ?: @"Space"];
+    heroName.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+    heroName.frame = NSMakeRect(76, 17, hcw - 190, 21);
+    heroName.autoresizingMask = NSViewWidthSizable;
+    [heroCard addSubview:heroName];
+
+    NSArray<SlateSpace*>* group = [mgr spacesSharingDataWith:selected.identifier];
+    NSString* storageDesc = nil;
+    if (![mgr spaceHasIsolatedStore:selected] && group.count > 1) {
+      storageDesc = [NSString stringWithFormat:@"Shared sign-ins · %lu spaces in data group", (unsigned long)group.count];
+    } else if (!selected.sharesSignIns) {
+      storageDesc = @"Isolated cookies & sign-ins";
+    } else if (group.count > 1) {
+      storageDesc = [NSString stringWithFormat:@"Shares sign-ins with %lu spaces", (unsigned long)(group.count - 1)];
+    } else {
+      storageDesc = @"Primary workspace · Default sign-ins";
+    }
+    NSTextField* heroSub = [NSTextField labelWithString:storageDesc];
+    heroSub.font = [NSFont systemFontOfSize:11.5];
+    heroSub.textColor = NSColor.secondaryLabelColor;
+    heroSub.frame = NSMakeRect(76, 40, hcw - 190, 16);
+    heroSub.autoresizingMask = NSViewWidthSizable;
+    [heroCard addSubview:heroSub];
+
+    BOOL isActiveSpace = [selected.identifier isEqualToString:mgr.currentSpaceId];
+    if (!isActiveSpace) {
+      SlateQuietButton* switchBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(hcw - 94, 24, 78, 28)
+                                                                      title:@"Switch"
+                                                                     target:self
+                                                                     action:@selector(settingsSwitchToSelectedSpace:)
+                                                                    primary:YES];
+      switchBtn.autoresizingMask = NSViewMinXMargin;
+      [heroCard addSubview:switchBtn];
+    } else {
+      NSTextField* activeTag = [NSTextField labelWithString:@"Active"];
+      activeTag.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+      activeTag.textColor = heroTint;
+      activeTag.alignment = NSTextAlignmentRight;
+      activeTag.frame = NSMakeRect(hcw - 84, 29, 68, 16);
+      activeTag.autoresizingMask = NSViewMinXMargin;
+      [heroCard addSubview:activeTag];
+    }
+    y += 76 + 20;
+
+    // This Space Identity & Appearance Card
+    y = [self addSectionCaptionTo:doc y:y text:@"This Space"];
+    SlateSettingsCard* idCard = [self addCardTo:doc y:y height:274];
+    CGFloat icw = NSWidth(idCard.bounds);
+
+    // Row 1: Name
+    NSTextField* nameLbl = [NSTextField labelWithString:@"Name"];
+    nameLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    nameLbl.frame = NSMakeRect(16, 17, 120, 17);
+    [idCard addSubview:nameLbl];
+
+    _spaceNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(icw - 224, 13, 208, 24)];
+    _spaceNameField.stringValue = selected.name ?: @"";
+    _spaceNameField.placeholderString = @"Space name";
+    _spaceNameField.bezelStyle = NSTextFieldRoundedBezel;
+    _spaceNameField.font = [NSFont systemFontOfSize:12.5];
+    _spaceNameField.autoresizingMask = NSViewMinXMargin;
+    _spaceNameField.target = self;
+    _spaceNameField.action = @selector(settingsSpaceNameCommitted:);
+    [idCard addSubview:_spaceNameField];
+    [self addDividerToCard:idCard y:51];
+
+    // Row 2: Icon Strip
+    NSTextField* iconLbl = [NSTextField labelWithString:@"Icon"];
+    iconLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    iconLbl.frame = NSMakeRect(16, 63, 120, 17);
+    [idCard addSubview:iconLbl];
+
+    NSArray<NSString*>* curatedIcons = @[
+      @"house", @"briefcase", @"laptopcomputer", @"terminal",
+      @"sparkles", @"book", @"music.note", @"gamecontroller",
+      @"paintpalette", @"cart", @"airplane", @"heart"
+    ];
+    CGFloat ix = 16;
+    for (NSString* sym in curatedIcons) {
+      BOOL chosen = [selected.symbol isEqualToString:sym];
+      NSButton* ib = [[NSButton alloc] initWithFrame:NSMakeRect(ix, 88, 32, 30)];
+      ib.bordered = NO;
+      ib.bezelStyle = NSBezelStyleInline;
+      ib.wantsLayer = YES;
+      ib.layer.cornerRadius = 8.0;
+      if (@available(macOS 11.0, *)) ib.layer.cornerCurve = kCACornerCurveContinuous;
+      ib.layer.backgroundColor = chosen
+        ? [heroTint colorWithAlphaComponent:0.20].CGColor
+        : [NSColor.labelColor colorWithAlphaComponent:0.04].CGColor;
+      ib.layer.borderWidth = chosen ? 1.0 : 0.0;
+      ib.layer.borderColor = chosen ? [heroTint colorWithAlphaComponent:0.55].CGColor : NSColor.clearColor.CGColor;
+      if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium];
+        ib.image = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:sym] imageWithSymbolConfiguration:cfg];
+      }
+      ib.contentTintColor = chosen ? heroTint : NSColor.secondaryLabelColor;
+      ib.identifier = sym;
+      ib.target = self;
+      ib.action = @selector(settingsSpaceIconClicked:);
+      [idCard addSubview:ib];
+      ix += 36;
+    }
+    [self addDividerToCard:idCard y:130];
+
+    // Row 3: Per-Space Accent Swatches
+    NSTextField* colLbl = [NSTextField labelWithString:@"Space Accent"];
+    colLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    colLbl.frame = NSMakeRect(16, 142, 160, 17);
+    [idCard addSubview:colLbl];
+
+    NSTextField* colNote = [NSTextField labelWithString:mgr.spacesFollowAppearance ? @"Overridden by global Appearance" : @"Tints chrome when this Space is active"];
+    colNote.font = [NSFont systemFontOfSize:11];
+    colNote.textColor = NSColor.secondaryLabelColor;
+    colNote.alignment = NSTextAlignmentRight;
+    colNote.frame = NSMakeRect(icw - 250, 144, 234, 15);
+    colNote.autoresizingMask = NSViewMinXMargin;
+    [idCard addSubview:colNote];
+
+    CGFloat sx = 16;
+    for (NSDictionary* preset in [SlateSpacesManager accentPresets]) {
+      SlateThemeSwatchButton* sb = [[SlateThemeSwatchButton alloc] initWithFrame:NSMakeRect(sx, 170, 28, 28)
+                                                                             key:preset[@"id"]
+                                                                           title:preset[@"title"]
+                                                                           color:preset[@"color"]];
+      sb.isSelectedSwatch = [selected.accentId isEqualToString:preset[@"id"]];
+      sb.target = self;
+      sb.action = @selector(settingsSpaceSwatchClicked:);
+      [idCard addSubview:sb];
+      sx += 34;
+    }
+    [self addDividerToCard:idCard y:214];
+
+    // Row 4: Per-Space Downloads Folder
+    NSString* dlDesc = selected.downloads.length
+      ? [selected.downloads stringByReplacingOccurrencesOfString:NSHomeDirectory() withString:@"~"]
+      : @"Default Downloads folder";
+    NSTextField* dlSub = nil;
+    [self addActionRowToCard:idCard y:216
+                       title:@"Downloads Folder"
+                    subtitle:dlDesc
+                 buttonTitle:@"Change…"
+                 buttonWidth:84
+                      action:@selector(settingsSpaceDownloadsClicked:)
+                 subtitleOut:&dlSub];
+    _spaceDownloadsSubtitle = dlSub;
+    y += 274 + 20;
+  }
+
+  // All Spaces Workspace Behavior Card
+  y = [self addSectionCaptionTo:doc y:y text:@"All Spaces"];
+  SlateSettingsCard* allCard = [self addCardTo:doc y:y height:167];
+  CGFloat acw = NSWidth(allCard.bounds);
+
+  NSTextField* defTitle = [NSTextField labelWithString:@"Default Space"];
+  defTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+  defTitle.frame = NSMakeRect(16, 11, acw - 210, 17);
+  [allCard addSubview:defTitle];
+  NSTextField* defSub = [NSTextField labelWithString:@"Workspace opened when Slate launches fresh"];
+  defSub.font = [NSFont systemFontOfSize:11.5];
+  defSub.textColor = NSColor.secondaryLabelColor;
+  defSub.frame = NSMakeRect(16, 30, acw - 210, 15);
+  [allCard addSubview:defSub];
+
+  _defaultSpacePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(acw - 176, 14, 160, 26) pullsDown:NO];
+  _defaultSpacePopup.controlSize = NSControlSizeSmall;
+  _defaultSpacePopup.autoresizingMask = NSViewMinXMargin;
+  for (SlateSpace* sp in spaces) {
+    [_defaultSpacePopup addItemWithTitle:sp.name ?: @"Space"];
+    _defaultSpacePopup.lastItem.representedObject = sp.identifier;
+    if ([sp.identifier isEqualToString:mgr.defaultSpaceId]) {
+      [_defaultSpacePopup selectItem:_defaultSpacePopup.lastItem];
+    }
+  }
+  _defaultSpacePopup.target = self;
+  _defaultSpacePopup.action = @selector(settingsDefaultSpaceChanged:);
+  [allCard addSubview:_defaultSpacePopup];
+  [self addDividerToCard:allCard y:55];
+
+  _switchShowSpaceSwitcher = [self addSwitchRowToCard:allCard y:56
+                                                title:@"Show Space Switcher in Sidebar"
+                                             subtitle:@"Display Space icons along the bottom of the sidebar"
+                                                   on:mgr.showSpaceSwitcher
+                                               action:@selector(settingsShowSpaceSwitcherChanged:)];
+  [self addDividerToCard:allCard y:111];
+
+  _switchSpacesFollowAppearance = [self addSwitchRowToCard:allCard y:112
+                                                     title:@"Spaces Follow Global Appearance"
+                                                  subtitle:@"Use one shared tint across all Spaces instead of per-Space accents"
+                                                        on:mgr.spacesFollowAppearance
+                                                    action:@selector(settingsSpacesFollowAppearanceChanged:)];
+  y += 167 + 20;
+
+  // Data & Removal Card
+  if (selected) {
+    y = [self addSectionCaptionTo:doc y:y text:@"Data"];
+    CGFloat dataH = selected.isFirst ? 56 : 112;
+    SlateSettingsCard* dataCard = [self addCardTo:doc y:y height:dataH];
+    [self addActionRowToCard:dataCard y:0
+                       title:@"Clear Space Website Data"
+                    subtitle:[mgr spaceHasIsolatedStore:selected]
+                              ? @"Erase cookies, cache, and site storage for this Space"
+                              : @"Erase cookies, cache, and site storage for the shared data group"
+                 buttonTitle:@"Clear…"
+                 buttonWidth:84
+                      action:@selector(settingsClearSpaceDataClicked:)
+                 subtitleOut:nil];
+    if (!selected.isFirst) {
+      [self addDividerToCard:dataCard y:55];
+      [self addActionRowToCard:dataCard y:56
+                         title:[NSString stringWithFormat:@"Delete “%@”", selected.name ?: @"Space"]
+                      subtitle:@"Close its tabs and remove this Space from Slate"
+                   buttonTitle:@"Delete…"
+                   buttonWidth:84
+                        action:@selector(settingsDeleteSpaceClicked:)
+                   subtitleOut:nil];
+    }
+    y += dataH + 16;
+  }
+
+  [self finishCanvas:doc scroll:scroll contentHeight:y];
+}
+
+- (void)settingsSpacePillClicked:(NSButton*)sender {
+  if (!sender.identifier.length) return;
+  _selectedSpaceId = [sender.identifier copy];
+  [self renderCurrentPage];
+}
+
+- (void)settingsNewSpaceClicked:(id)sender {
+  (void)sender;
+  if (self.slateDelegate) [self.slateDelegate askNewSpace:nil];
+}
+
+- (void)settingsSwitchToSelectedSpace:(id)sender {
+  (void)sender;
+  if (self.slateDelegate && _selectedSpaceId.length) {
+    [self.slateDelegate switchSpaceToId:_selectedSpaceId];
+    [self renderCurrentPage];
+  }
+}
+
+- (void)settingsSpaceNameCommitted:(NSTextField*)sender {
+  NSString* trimmed = [sender.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (!trimmed.length || !_selectedSpaceId.length) return;
+  [self.slateDelegate.spacesManager renameSpace:_selectedSpaceId toName:trimmed];
+  [self.slateDelegate refreshSpacesUI];
+}
+
+- (void)settingsSpaceIconClicked:(NSButton*)sender {
+  if (!sender.identifier.length || !_selectedSpaceId.length) return;
+  [self.slateDelegate.spacesManager setSpaceIcon:_selectedSpaceId icon:sender.identifier];
+  [self.slateDelegate refreshSpacesUI];
+}
+
+- (void)settingsSpaceSwatchClicked:(SlateThemeSwatchButton*)sender {
+  if (!sender.accentKey.length || !_selectedSpaceId.length) return;
+  SlateSpacesManager* mgr = self.slateDelegate.spacesManager;
+  [mgr setSpaceAccent:_selectedSpaceId accentId:sender.accentKey hex:@"" hex2:@""];
+  if ([_selectedSpaceId isEqualToString:mgr.currentSpaceId]) {
+    [self.slateDelegate applyPlateChrome];
+  }
+  [self.slateDelegate refreshSpacesUI];
+}
+
+- (void)settingsSpaceDownloadsClicked:(id)sender {
+  (void)sender;
+  SlateSpace* sp = [self.slateDelegate.spacesManager spaceForIdentifier:_selectedSpaceId];
+  if (!sp) return;
+  NSOpenPanel* panel = [NSOpenPanel openPanel];
+  panel.canChooseFiles = NO;
+  panel.canChooseDirectories = YES;
+  panel.canCreateDirectories = YES;
+  panel.prompt = @"Use Folder";
+  [panel beginSheetModalForWindow:self completionHandler:^(NSModalResponse resp) {
+    if (resp == NSModalResponseOK && panel.URL.path.length) {
+      [self.slateDelegate.spacesManager setSpaceDownloads:sp.identifier folder:panel.URL.path];
+      if ([sp.identifier isEqualToString:self.slateDelegate.spacesManager.currentSpaceId]) {
+        [SlateDownloadManager sharedManager].downloadsDirectory = panel.URL.path;
+      }
+      [self.slateDelegate refreshSpacesUI];
+    }
+  }];
+}
+
+- (void)settingsDefaultSpaceChanged:(NSPopUpButton*)sender {
+  NSString* spaceId = sender.selectedItem.representedObject;
+  if (![spaceId isKindOfClass:NSString.class] || !spaceId.length) return;
+  self.slateDelegate.spacesManager.defaultSpaceId = spaceId;
+  [self.slateDelegate.spacesManager saveSpaces];
+}
+
+- (void)settingsShowSpaceSwitcherChanged:(NSSwitch*)sender {
+  self.slateDelegate.spacesManager.showSpaceSwitcher = (sender.state == NSControlStateValueOn);
+  [self.slateDelegate.spacesManager saveSpaces];
+  [self.slateDelegate refreshSpacesUI];
+}
+
+- (void)settingsSpacesFollowAppearanceChanged:(NSSwitch*)sender {
+  self.slateDelegate.spacesManager.spacesFollowAppearance = (sender.state == NSControlStateValueOn);
+  [self.slateDelegate.spacesManager saveSpaces];
+  [self.slateDelegate applyPlateChrome];
+  [self.slateDelegate refreshSpacesUI];
+  [self renderCurrentPage];
+}
+
+- (void)settingsClearSpaceDataClicked:(id)sender {
+  (void)sender;
+  SlateSpace* sp = [self.slateDelegate.spacesManager spaceForIdentifier:_selectedSpaceId];
+  if (!sp) return;
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = [NSString stringWithFormat:@"Clear website data for “%@”?", sp.name ?: @"Space"];
+  alert.informativeText = @"Cookies, cache, and site sign-ins for this workspace's data store will be removed.";
+  NSButton* clearBtn = [alert addButtonWithTitle:@"Clear Data"];
+  [clearBtn setHasDestructiveAction:YES];
+  [alert addButtonWithTitle:@"Cancel"];
+  [alert beginSheetModalForWindow:self completionHandler:^(NSModalResponse resp) {
+    if (resp == NSAlertFirstButtonReturn) {
+      [self.slateDelegate.spacesManager clearWebsiteDataForSpaceId:sp.identifier completion:nil];
+    }
+  }];
+}
+
+- (void)settingsDeleteSpaceClicked:(id)sender {
+  (void)sender;
+  if (!_selectedSpaceId.length || !self.slateDelegate) return;
+  [self.slateDelegate deleteSpaceWithId:_selectedSpaceId];
 }
 
 #pragma mark - Downloads Page

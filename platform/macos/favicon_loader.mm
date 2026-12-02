@@ -12,6 +12,7 @@ static constexpr NSUInteger kMaxQueuedIcons = 128;
 @interface SlateFaviconRequest ()
 @property(nonatomic, weak) SlateFaviconLoader* owner;
 @property(nonatomic, strong) NSURL* url;
+@property(nonatomic, strong) NSMutableArray<NSURL*>* fallbackURLs;
 @property(nonatomic, strong) NSURLSessionDataTask* task;
 @property(nonatomic, strong) NSMutableData* bytes;
 @property(nonatomic, copy) void (^completion)(NSData*);
@@ -85,24 +86,56 @@ static NSData* SmallIcon(NSData* data) {
  }
  return self;
 }
+static BOOL IsValidFaviconURL(NSURL* url) {
+ return url && url.absoluteString.length > 0 && url.absoluteString.length <= 8192 &&
+  [@[@"https", @"http"] containsObject:url.scheme.lowercaseString];
+}
+
 - (SlateFaviconRequest*)loadURL:(NSURL*)url private:(BOOL)isPrivate completion:(void (^)(NSData*))completion {
+ return [self loadURLs:(url ? @[url] : @[]) private:isPrivate completion:completion];
+}
+- (SlateFaviconRequest*)loadURLs:(NSArray<NSURL*>*)urls private:(BOOL)isPrivate completion:(void (^)(NSData*))completion {
  NSAssert(NSThread.isMainThread, @"Favicon requests belong to the UI thread");
  SlateFaviconRequest* request = [[SlateFaviconRequest alloc] init];
- request.owner = self; request.url = url; request.privateIcon = isPrivate;
+ request.owner = self;
+ request.privateIcon = isPrivate;
  request.completion = completion;
- if (!url || self.invalidated || url.absoluteString.length > 8192 || ![@[@"https", @"http"] containsObject:url.scheme.lowercaseString]) {
+ if (self.invalidated || !urls.count) {
   request.completion = nil;
   return request;
  }
- NSData* cached = isPrivate ? nil : [self cachedIcon:url.absoluteString];
- if (cached) {
-  [self deliverCached:cached request:request];
- } else {
-  // A background icon must not build an unbounded queue during rapid navigation.
-  if (self.pending.count >= kMaxQueuedIcons) [self.pending.firstObject cancel];
-  [self.pending addObject:request];
-  [self pump];
+ NSMutableArray<NSURL*>* valid = [NSMutableArray array];
+ NSMutableSet<NSString*>* seen = [NSMutableSet set];
+ for (NSURL* candidate in urls) {
+  if (!IsValidFaviconURL(candidate)) continue;
+  NSString* key = candidate.absoluteString;
+  if ([seen containsObject:key]) continue;
+  [seen addObject:key];
+  [valid addObject:candidate];
+  if (valid.count >= 8) break;
  }
+ if (!valid.count) {
+  request.completion = nil;
+  return request;
+ }
+ if (!isPrivate) {
+  for (NSURL* candidate in valid) {
+   NSData* cached = [self cachedIcon:candidate.absoluteString];
+   if (cached) {
+    request.url = candidate;
+    [self deliverCached:cached request:request];
+    return request;
+   }
+  }
+ }
+ request.url = valid.firstObject;
+ if (valid.count > 1) {
+  request.fallbackURLs = [[valid subarrayWithRange:NSMakeRange(1, valid.count - 1)] mutableCopy];
+ }
+ // A background icon must not build an unbounded queue during rapid navigation.
+ if (self.pending.count >= kMaxQueuedIcons) [self.pending.firstObject cancel];
+ [self.pending addObject:request];
+ [self pump];
  return request;
 }
 - (NSData*)cachedIcon:(NSString*)key {
@@ -147,6 +180,7 @@ static NSData* SmallIcon(NSData* data) {
  request.cancelled = YES;
  request.completion = nil;
  request.bytes = nil;
+ request.fallbackURLs = nil;
  [self.pending removeObjectIdenticalTo:request];
  [request.task cancel];
  // Count active cancelled tasks until network completion arrives.
@@ -187,9 +221,25 @@ static NSData* SmallIcon(NSData* data) {
  NSData* png = (!error && !request.cancelled) ? SmallIcon(request.bytes) : nil;
  request.bytes = nil; request.task = nil;
  [self.active removeObjectForKey:@(task.taskIdentifier)];
+ if (!png && !request.cancelled && !self.invalidated && request.fallbackURLs.count) {
+  NSURL* nextURL = request.fallbackURLs.firstObject;
+  [request.fallbackURLs removeObjectAtIndex:0];
+  request.url = nextURL;
+  request.redirects = 0;
+  NSData* cached = request.privateIcon ? nil : [self cachedIcon:nextURL.absoluteString];
+  if (cached) {
+   request.fallbackURLs = nil;
+   [self deliverCached:cached request:request];
+  } else {
+   [self.pending insertObject:request atIndex:0];
+  }
+  [self pump];
+  return;
+ }
  if (png && !request.privateIcon) [self storeIcon:png key:request.url.absoluteString];
  void (^completion)(NSData*) = request.completion;
  request.completion = nil;
+ request.fallbackURLs = nil;
  if (png && completion) completion(png);
  [self pump];
 }

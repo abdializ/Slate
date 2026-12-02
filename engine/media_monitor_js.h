@@ -20,6 +20,8 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
   let lastPip = false;
   let pendingReport = 0;
   let hadMedia = false;
+  let lastVideoCount = 0;
+  let lastAudioCount = 0;
   // Live collections update as players are replaced; no NodeList allocation for
   // each mutation, media event, or iframe report.
   const videos = document.getElementsByTagName('video');
@@ -66,7 +68,9 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
   }
   function report() {
     if (pendingReport) { clearTimeout(pendingReport); pendingReport = 0; }
-    hadMedia = videos.length > 0 || audios.length > 0;
+    lastVideoCount = videos.length;
+    lastAudioCount = audios.length;
+    hadMedia = lastVideoCount > 0 || lastAudioCount > 0;
     const best = choose();
     primary = best || (eligible(primary) ? primary : null);
     const video = best || (eligible(primary) ? primary : null);
@@ -138,28 +142,28 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
     last = ""; // pagehide removed the native frame; pageshow must republish it.
     try { window.webkit.messageHandlers.slateMedia.postMessage({frame_id:frameId, removed:true}); } catch (_) {}
   });
-  window.addEventListener('message', function (event) {
-    if (event.data && event.data.type === 'slatePiPExit') {
-      for (const frame of document.querySelectorAll('iframe')) {
-        try { frame.contentWindow.postMessage(event.data, '*'); } catch (_) {}
-      }
-      if (event.data.frameId && event.data.frameId !== frameId) return;
-      try {
-        if (document.pictureInPictureElement && document.exitPictureInPicture)
-          document.exitPictureInPicture().catch(function () {});
-        for (const video of videos)
-          if (video.webkitPresentationMode === 'picture-in-picture')
-            video.webkitSetPresentationMode('inline');
-      } catch (_) {}
-      return;
-    }
-    if (!event.data || event.data.type !== 'slatePiPEnter') return;
+  function exitPiP(targetFrameId) {
     for (const frame of document.querySelectorAll('iframe')) {
-      try { frame.contentWindow.postMessage(event.data, '*'); } catch (_) {}
+      try { frame.contentWindow.postMessage({type:'slatePiPExit', frameId:targetFrameId}, '*'); } catch (_) {}
     }
-    if (event.data.frameId && event.data.frameId !== frameId) return;
+    if (targetFrameId && targetFrameId !== frameId) return;
+    try {
+      if (document.pictureInPictureElement && document.exitPictureInPicture)
+        document.exitPictureInPicture().catch(function () {});
+      for (const video of videos)
+        if (video.webkitPresentationMode === 'picture-in-picture')
+          video.webkitSetPresentationMode('inline');
+    } catch (_) {}
+  }
+  function triggerPiP(manual, targetFrameId) {
+    if (!targetFrameId || targetFrameId !== frameId) {
+      for (const frame of document.querySelectorAll('iframe')) {
+        try { frame.contentWindow.postMessage({type:'slatePiPEnter', manual:!!manual, frameId:targetFrameId}, '*'); } catch (_) {}
+      }
+    }
+    if (targetFrameId && targetFrameId !== frameId) return;
     let video = choose();
-    if (!video && event.data.manual) {
+    if (!video && manual) {
       let best = null, most = -1;
       for (const v of videos) {
         if (adCandidate(v)) continue;
@@ -180,16 +184,27 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
         video.webkitSetPresentationMode('picture-in-picture');
       else if (video.requestPictureInPicture) video.requestPictureInPicture().catch(function () {});
     } catch (_) {}
+  }
+  window.__slateTriggerPiP = triggerPiP;
+  window.__slateExitPiP = exitPiP;
+  window.addEventListener('message', function (event) {
+    if (event.data && event.data.type === 'slatePiPExit') {
+      exitPiP(event.data.frameId);
+      return;
+    }
+    if (!event.data || event.data.type !== 'slatePiPEnter') return;
+    triggerPiP(!!event.data.manual, event.data.frameId);
   });
   // Player replacements and in-stream ad markers need not emit a play/pause
   // event. Refresh frame state without letting another iframe close native PiP.
   if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(function () {
-      // Ordinary DOM changes on a media-free document require no scan. Do not
-      // delay playback/PiP events; only coalesce mutation bursts.
-      if ((!videos.length && !audios.length && !primary && !lastPip &&
-           !hadMedia) || pendingReport) return;
-      pendingReport = setTimeout(function () { pendingReport = 0; report(); }, 100);
+      // Ordinary DOM changes on a media-free or hidden document require no scan.
+      // Do not delay playback/PiP events; coalesce mutation bursts cleanly.
+      if (pendingReport) return;
+      if (document.hidden && !lastPip) return;
+      if (!videos.length && !audios.length && !primary && !lastPip && !hadMedia) return;
+      pendingReport = setTimeout(function () { pendingReport = 0; report(); }, 350);
     });
     const root = document.documentElement || document.body;
     if (root) observer.observe(root, {childList:true, subtree:true, attributes:true,
