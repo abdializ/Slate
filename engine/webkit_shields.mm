@@ -15,7 +15,7 @@
 
 namespace slate {
 
-static NSString* const kSlateContentRuleListIdentifier = @"SlateShieldsV17";
+static NSString* const kSlateContentRuleListIdentifier = @"SlateShieldsV18";
 
 static NSString* const kYahooAdDefuserSource = @R"JS(
 (function() {
@@ -103,11 +103,10 @@ static NSString* const kYahooAdDefuserSource = @R"JS(
       yahooTimer = setTimeout(function() {
         yahooTimer = 0;
         if (!document.hidden) cleanYahooAds();
-      }, 300);
+      }, 500);
     });
     obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
   } catch(e) {}
-  setInterval(function() { if (!document.hidden) cleanYahooAds(); }, 3000);
 })();
 )JS";
 
@@ -623,45 +622,57 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
 
   function scanMedia() {
     if (document.hidden) return;
-    triggerSkipButtons();
     const videos = document.getElementsByTagName('video');
+    if (!videos.length) return;
+    let anyActive = false;
     for (let i = 0; i < videos.length; i++) {
       const v = videos[i];
+      if (v && !v.paused && !v.ended) anyActive = true;
       handleStreamingAdVideo(v);
+    }
+    if (anyActive || isStreamingPlatform()) {
+      triggerSkipButtons();
     }
   }
 
-  // Debounced Skip Button MutationObserver
-  try {
-    let obsTimer = 0;
-    const obs = new MutationObserver(function() {
-      if (document.hidden || obsTimer) return;
-      obsTimer = setTimeout(function() {
-        obsTimer = 0;
-        scanMedia();
-      }, 400);
-    });
+  // Lazy, debounced Skip Button MutationObserver: only attaches once a <video> exists
+  // so document/SPA pages without video incur zero DOM-mutation overhead or idle wakeups.
+  let obsAttached = false;
+  function ensureVideoObserver() {
+    if (obsAttached) return;
+    const videos = document.getElementsByTagName('video');
+    if (!videos.length) return;
     const target = document.body || document.documentElement;
-    if (target) {
+    if (!target) return;
+    obsAttached = true;
+    try {
+      let obsTimer = 0;
+      const obs = new MutationObserver(function() {
+        if (document.hidden || obsTimer) return;
+        const vs = document.getElementsByTagName('video');
+        if (!vs.length) return;
+        obsTimer = setTimeout(function() {
+          obsTimer = 0;
+          scanMedia();
+        }, 800);
+      });
       obs.observe(target, { childList: true, subtree: true, attributes: true,
         attributeFilter: ["class", "data-testid", "aria-label", "hidden"] });
-    } else {
-      document.addEventListener('DOMContentLoaded', function() {
-        if (document.body) obs.observe(document.body, { childList: true, subtree: true, attributes: true,
-            attributeFilter: ["class", "data-testid", "aria-label", "hidden"] });
-      });
-    }
-  } catch(e) {}
+    } catch(e) {}
+  }
 
-  setInterval(scanMedia, 5000);
-  document.addEventListener('play', scanMedia, true);
-  document.addEventListener('loadedmetadata', scanMedia, true);
-  document.addEventListener('resize', scanMedia, true);
+  function onMediaSignal() {
+    ensureVideoObserver();
+    scanMedia();
+  }
+
+  document.addEventListener('play', onMediaSignal, true);
+  document.addEventListener('loadedmetadata', onMediaSignal, true);
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', scanMedia);
+    document.addEventListener('DOMContentLoaded', onMediaSignal, { once: true });
   } else {
-    scanMedia();
+    onMediaSignal();
   }
 })();
 )JS";
@@ -1146,6 +1157,18 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
       }];
     }
 
+    // High-DOM single-page apps & streaming platforms have dedicated fast rules (Groups 1, 6, 7)
+    // and never serve third-party Taboola/Outbrain/Connatix/DFP banners. Excluding them from broad
+    // substring attribute selectors eliminates WebCore ElementRuleCollector::collectMatchingRulesForListSlow
+    // overhead during rapid DOM updates (chat, feeds, video controls, editors).
+    NSArray* kHighDomCleanApps = @[
+      @"*disneyplus.com", @"*youtube.com", @"*twitch.tv", @"*x.com", @"*twitter.com",
+      @"*github.com", @"*docs.google.com", @"*mail.google.com", @"*drive.google.com",
+      @"*chatgpt.com", @"*openai.com", @"*claude.ai", @"*linkedin.com", @"*reddit.com",
+      @"*netflix.com", @"*spotify.com", @"*discord.com", @"*slack.com", @"*notion.so",
+      @"*figma.com", @"*apple.com", @"*icloud.com"
+    ];
+
     // Native WebKit Content Blocker cosmetic hiding rules (css-display-none)
     NSArray* cosmeticRuleGroups = @[
       // Group 1: Yahoo Mail & Yahoo Web: right rail ad pane, ad slots, and floating/docked video player
@@ -1156,40 +1179,39 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
         },
         @"action": @{
           @"type": @"css-display-none",
-          @"selector": @"#Slot300_250_1, #Slot300_250_2, #Slot300_600, [id^='Slot300_'], [data-test-id='right-rail-ad'], [data-test-id='right-rail-ad-container'], [data-test-id='right-rail-ad-frame'], [data-test-id='right-rail-slot'], [data-test-id='ad-slot'], [data-test-id='search-ad'], [data-test-id='message-ad'], div[class*='right-rail-ad'], div[class*='ad-rail'], div[class*='rightRailAd'], div[class*='ad-wrapper'], div[class*='ad_wrapper'], .slot-300-250, .slot-300-600, .uh-dmos-wrapper, .uh-dmos-overlay, [data-test-id='right-rail'] iframe, div[class*='video-dock'], div[class*='docked-player'], div[class*='docked-video'], div[class*='floating-video'], div[class*='floating-player'], div[class*='mini-player'], div[class*='sticky-player'], div[class*='ymail-video'], div[class*='news-video'], div[id*='video-dock'], div[id*='docked-player'], div[id*='docked-video'], div[id*='floating-video'], div[id*='floating-player'], div[id*='mini-player'], div[id*='sticky-player']"
+          @"selector": @"#Slot300_250_1, #Slot300_250_2, #Slot300_600, [id^='Slot300_'], [data-test-id='right-rail-ad'], [data-test-id='right-rail-ad-container'], [data-test-id='right-rail-ad-frame'], [data-test-id='right-rail-slot'], [data-test-id='ad-slot'], [data-test-id='search-ad'], [data-test-id='message-ad'], .slot-300-250, .slot-300-600, .uh-dmos-wrapper, .uh-dmos-overlay, [data-test-id='right-rail'] iframe, div[class*='right-rail-ad'], div[class*='rightRailAd'], div[class*='video-dock'], div[class*='docked-player'], div[class*='floating-video']"
         }
       },
-      // Generic player class names also occur on Disney's legitimate video surface.
-      // Keep these cosmetic guesses off its document; network protection stays on.
+      // Group 2: Outstream video ad networks (tag-scoped and excluded from clean SPAs)
       @{
-        @"trigger": @{ @"url-filter": @".*", @"unless-domain": @[ @"*disneyplus.com" ] },
+        @"trigger": @{ @"url-filter": @".*", @"unless-domain": kHighDomCleanApps },
         @"action": @{
           @"type": @"css-display-none",
-          @"selector": @"div[class*='video-dock'], div[class*='docked-player'], div[class*='docked-video'], div[class*='floating-video'], div[class*='floating-player'], div[class*='mini-player'], div[class*='sticky-player'], div[class*='outstream'], div[id*='outstream'], [class*='connatix'], [id*='connatix'], connatix-player, [class*='primis'], [id*='primis'], [class*='aniview'], [id*='aniview'], [class*='anyclip'], [id*='anyclip'], anyclip-widget, [class*='vrtcal'], [class*='playwire'], [class*='seedtag'], [class*='teads-inread'], [class*='teads'], [class*='outstream-ad'], [class*='outstream-player'], [class*='floating-ad'], [class*='sticky-ad'], div[class*='video-card'][class*='ad'], div[class*='video-card'][class*='sponsored'], div[class*='vpaid']"
+          @"selector": @"connatix-player, anyclip-widget, .teads-inread, .outstream-ad, .floating-ad, .sticky-ad, div[class*='connatix'], div[class*='primis'], div[class*='aniview'], div[class*='anyclip'], div[class*='playwire'], div[class*='seedtag'], div[class*='teads'], div[class*='outstream'], div[class*='vpaid']"
         }
       },
       // Group 3: Google Ads, DFP, AdSense, GPT containers and iframes
       @{
-        @"trigger": @{ @"url-filter": @".*" },
+        @"trigger": @{ @"url-filter": @".*", @"unless-domain": kHighDomCleanApps },
         @"action": @{
           @"type": @"css-display-none",
-          @"selector": @".adsbygoogle, [id^='google_ads_iframe'], [id^='google_ads_div'], [id^='div-gpt-ad'], [id^='gpt-ad'], [id^='gpt_unit'], [id^='dfp-ad'], [id^='dfp_ad'], iframe[id^='google_ads_'], iframe[id^='aswift_']"
+          @"selector": @".adsbygoogle, ins.adsbygoogle, div[id^='google_ads_iframe'], div[id^='google_ads_div'], div[id^='div-gpt-ad'], div[id^='gpt-ad'], div[id^='dfp-ad'], iframe[id^='google_ads_'], iframe[id^='aswift_']"
         }
       },
       // Group 4: Taboola, Outbrain, and Sponsored widgets
       @{
-        @"trigger": @{ @"url-filter": @".*" },
+        @"trigger": @{ @"url-filter": @".*", @"unless-domain": kHighDomCleanApps },
         @"action": @{
           @"type": @"css-display-none",
-          @"selector": @"div[id^='taboola-'], div[class*='taboola-'], .trc_related_container, .trc_rbox_div, div[class*='OUTBRAIN'], div[id^='outbrain'], div[class*='outbrain'], div[class*='sponsored-post'], div[class*='sponsored-content'], div[class*='sponsor-ad'], div[class*='promoted-item']"
+          @"selector": @".trc_related_container, .trc_rbox_div, .OUTBRAIN, div[id^='taboola-'], div[id^='outbrain'], div[class*='taboola-'], div[class*='outbrain']"
         }
       },
-      // A generic ad-wrapper can be an ancestor of Disney's shared main video.
+      // Group 5: Generic ad wrapper slots on publisher pages
       @{
-        @"trigger": @{ @"url-filter": @".*", @"unless-domain": @[ @"*disneyplus.com" ] },
+        @"trigger": @{ @"url-filter": @".*", @"unless-domain": kHighDomCleanApps },
         @"action": @{
           @"type": @"css-display-none",
-          @"selector": @"div[class*='ad-container'], div[class*='ad-wrapper'], div[class*='ad-slot'], div[class*='ad-banner'], div[class*='ad-placeholder'], div[class*='ads-container'], div[class*='ads-wrapper'], div[class*='ads-slot'], div[class*='ad_container'], div[class*='ad_wrapper'], div[class*='ad_slot'], div[class*='ad-sidebar'], div[class*='ad-unit'], div[class*='ad-placement'], [data-ad-container], [data-ad-slot], [data-ad-unit]"
+          @"selector": @"div[data-ad-container], div[data-ad-slot], div[data-ad-unit], div[class*='ad-container'], div[class*='ad-wrapper'], div[class*='ad-slot'], div[class*='ad-banner'], div[class*='ad-unit']"
         }
       },
       // Group 6: YouTube ad overlays and promo slots

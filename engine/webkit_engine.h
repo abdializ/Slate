@@ -23,6 +23,7 @@ std::unique_ptr<BrowserEngine> adopt_webkit_engine(void* native_view, void* exis
                                                    bool incognito=false);
 void PurgeIncognitoStorage();
 void PurgeWebKitMemoryCaches(bool aggressive = false);
+void* SharedWebKitProcessPool(bool incognito = false);
 
 } // namespace slate
 

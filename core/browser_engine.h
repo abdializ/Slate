@@ -39,6 +39,7 @@ class BrowserEngine {
   virtual void set_high_refresh_rate(bool fast) { (void)fast; }
   virtual void set_occluded(bool occluded) { (void)occluded; } // Drop compositor tiles; keep the renderer.
   virtual void set_app_active(bool active) { (void)active; } // Throttle 120Hz and muted autoplay when app is inactive.
+  virtual void set_media_suspended(bool suspended) { (void)suspended; } // Suspend silent media/GPU decode when hidden.
   virtual void trim_memory() {} // Re-release GPU tiles under pressure; does not unload.
   virtual void stop() {}
   virtual void fill_credentials(const std::string& username, const std::string& password) { (void)username; (void)password; }

@@ -48,6 +48,7 @@ struct EngineEvents {
   std::function<void(bool typing, double x, double y, double w, double h, bool has_rect)> focus_changed;
   std::function<void(bool on)> fullscreen_changed;
   std::function<void(std::string url, double screen_x, double screen_y)> peek_link_requested;
+  std::function<void(std::string url)> split_link_requested;
   std::function<bool(std::string target_url, std::string source_url)> should_peek_external_link;
   std::function<void(std::string op, std::string payload_json)> history_page_message;
 };

@@ -928,14 +928,45 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
   y = [self addSectionCaptionTo:doc y:y text:@"Link Peek"];
   SlateSettingsCard* peekCard = [self addCardTo:doc y:y height:111];
-  NSNumber* shiftPeekPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateShiftClickPeekEnabled"];
-  [self addSwitchRowToCard:peekCard y:0
-                     title:@"Shift-Click to Peek Links"
-                  subtitle:@"Preview links in a floating card (pinch open or press ⌘O to promote to a tab)"
-                        on:(!shiftPeekPref || shiftPeekPref.boolValue)
-                    action:@selector(toggleShiftClickPeekClicked:)];
+  {
+    CGFloat pcw = NSWidth(peekCard.bounds);
+    NSTextField* t = [NSTextField labelWithString:@"Click Shortcut to Peek Links"];
+    t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    t.frame = NSMakeRect(16, 10, pcw - 170, 17);
+    t.autoresizingMask = NSViewWidthSizable;
+    [peekCard addSubview:t];
+
+    NSTextField* s = [NSTextField labelWithString:@"Preview links in a floating card (pinch open or ⌘O to promote; ⌥⇧-click opens Split View)"];
+    s.font = [NSFont systemFontOfSize:11.5];
+    s.textColor = NSColor.secondaryLabelColor;
+    s.lineBreakMode = NSLineBreakByTruncatingTail;
+    s.frame = NSMakeRect(16, 29, pcw - 170, 15);
+    s.autoresizingMask = NSViewWidthSizable;
+    [peekCard addSubview:s];
+
+    NSPopUpButton* pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(pcw - 140, 14, 124, 26) pullsDown:NO];
+    pop.autoresizingMask = NSViewMinXMargin;
+    pop.controlSize = NSControlSizeSmall;
+    [pop addItemWithTitle:@"Shift + Click"]; pop.lastItem.tag = 1;
+    [pop addItemWithTitle:@"Option + Click"]; pop.lastItem.tag = 2;
+    [pop addItemWithTitle:@"Off"]; pop.lastItem.tag = 0;
+
+    NSString* peekMod = [NSUserDefaults.standardUserDefaults stringForKey:@"SlatePeekModifier"];
+    NSInteger selTag = 1;
+    if ([peekMod isEqualToString:@"alt"]) selTag = 2;
+    else if ([peekMod isEqualToString:@"off"]) selTag = 0;
+    else if (!peekMod.length) {
+      NSNumber* legacy = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateShiftClickPeekEnabled"];
+      if (legacy && !legacy.boolValue) selTag = 0;
+    }
+    [pop selectItemWithTag:selTag];
+    pop.target = self;
+    pop.action = @selector(peekModifierChanged:);
+    [peekCard addSubview:pop];
+  }
   [self addDividerToCard:peekCard y:55];
-  BOOL pinnedExternalPeek = [NSUserDefaults.standardUserDefaults boolForKey:@"SlatePeekPinnedExternalLinksEnabled"];
+  NSNumber* pinnedExternalPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlatePeekPinnedExternalLinksEnabled"];
+  BOOL pinnedExternalPeek = (!pinnedExternalPref || pinnedExternalPref.boolValue);
   [self addSwitchRowToCard:peekCard y:56
                      title:@"Peek External Links from Pinned Tabs"
                   subtitle:@"Open cross-site links clicked in pinned tabs inside Link Peek"
@@ -945,8 +976,17 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [self finishCanvas:doc scroll:scroll contentHeight:y + 111];
 }
 
+- (void)peekModifierChanged:(NSPopUpButton*)sender {
+  NSInteger tag = sender.selectedItem ? sender.selectedItem.tag : 1;
+  NSString* mode = (tag == 2) ? @"alt" : (tag == 0 ? @"off" : @"shift");
+  [NSUserDefaults.standardUserDefaults setObject:mode forKey:@"SlatePeekModifier"];
+  [NSUserDefaults.standardUserDefaults setBool:(tag != 0) forKey:@"SlateShiftClickPeekEnabled"];
+}
+
 - (void)toggleShiftClickPeekClicked:(NSSwitch*)sender {
-  [NSUserDefaults.standardUserDefaults setBool:(sender.state == NSControlStateValueOn) forKey:@"SlateShiftClickPeekEnabled"];
+  BOOL on = (sender.state == NSControlStateValueOn);
+  [NSUserDefaults.standardUserDefaults setBool:on forKey:@"SlateShiftClickPeekEnabled"];
+  [NSUserDefaults.standardUserDefaults setObject:(on ? @"shift" : @"off") forKey:@"SlatePeekModifier"];
 }
 
 - (void)togglePinnedExternalPeekClicked:(NSSwitch*)sender {

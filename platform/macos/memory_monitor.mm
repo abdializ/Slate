@@ -49,9 +49,9 @@ class MacMemoryMonitor final : public MemoryMonitor {
   } else { state_->known=false; }
   timer_=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
   if(timer_) {
-   // 60s cadence with 20s leeway lets macOS coalesce timer ticks for near-zero idle wakeups;
+   // 120s cadence with 45s leeway lets macOS coalesce timer ticks for App Nap and near-zero wakeups;
    // kernel DISPATCH_SOURCE_TYPE_MEMORYPRESSURE still reacts instantaneously to Warn/Critical.
-   dispatch_source_set_timer(timer_,dispatch_time(DISPATCH_TIME_NOW,0),60*NSEC_PER_SEC,20*NSEC_PER_SEC);
+   dispatch_source_set_timer(timer_,dispatch_time(DISPATCH_TIME_NOW,0),120*NSEC_PER_SEC,45*NSEC_PER_SEC);
    dispatch_source_set_event_handler(timer_, ^{ state->emit(); });
    dispatch_resume(timer_);
   }

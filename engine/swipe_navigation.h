@@ -20,7 +20,7 @@ NSString* SlateSwipeHeardScript(void);
 /// Script message handler name used by SlateSwipeWatchScript().
 extern NSString* const kSlateSwipeScrollMessageName;
 
-/// WKWebView subclass implementing Search/lovesea-style edge-disc back/forward swipe gestures,
+/// WKWebView subclass implementing edge-disc back/forward swipe gestures,
 /// hold-for-history-list scrubbing, mouse buttons 3/4, and Logi Options+ swipe events.
 @interface SlateSwipeWebView : WKWebView
 
@@ -38,9 +38,14 @@ extern NSString* const kSlateSwipeScrollMessageName;
 /// Optional callback invoked right before programmatic back/forward navigation triggers.
 @property(nonatomic, copy, nullable) dispatch_block_t onWillNavigate;
 
+/// Disables edge-disc swipe overlay while hosted inside Link Peek.
+@property(nonatomic, assign) BOOL peekMode;
+
 /// Most recent link URL captured on right-click (for inserting "Peek Link" in the context menu).
 @property(nonatomic, copy, nullable) NSString* contextLinkURL;
 @property(nonatomic, assign) NSTimeInterval contextLinkTime;
+@property(nonatomic, assign) NSPoint contextLinkScreenPoint;
+@property(nonatomic, assign) BOOL hasContextLinkScreenPoint;
 @property(nonatomic, copy, nullable) void (^onPeekContextLink)(NSString* url, NSPoint screenPoint);
 
 @end

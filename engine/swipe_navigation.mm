@@ -540,6 +540,10 @@ static constexpr CGFloat kSwipeListStep = 22.0;
     _went = NO;
     [self calmHorizontalRubberBanding];
   }
+  if (self.peekMode) {
+    [super scrollWheel:event];
+    return;
+  }
   if (_went && event.momentumPhase != NSEventPhaseNone) {
     return;
   }
@@ -817,7 +821,8 @@ static constexpr CGFloat kSwipeListStep = 22.0;
 - (void)slatePeekContextLinkClicked:(NSMenuItem*)sender {
   NSString* url = [sender.representedObject isKindOfClass:NSString.class] ? sender.representedObject : nil;
   if (url.length && self.onPeekContextLink) {
-    self.onPeekContextLink(url, [NSEvent mouseLocation]);
+    const NSPoint originPt = self.hasContextLinkScreenPoint ? self.contextLinkScreenPoint : [NSEvent mouseLocation];
+    self.onPeekContextLink(url, originPt);
   }
 }
 
@@ -825,11 +830,19 @@ static constexpr CGFloat kSwipeListStep = 22.0;
   [super willOpenMenu:menu withEvent:event];
   if (!self.onPeekContextLink || !self.contextLinkURL.length) return;
   const NSTimeInterval age = [NSDate timeIntervalSinceReferenceDate] - self.contextLinkTime;
-  if (age < 0.0 || age > 0.85) return;
+  if (age < 0.0 || age > 3.0) return;
   NSString* url = [self.contextLinkURL copy];
   NSURL* parsed = [NSURL URLWithString:url];
   NSString* scheme = parsed.scheme.lowercaseString;
   if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return;
+
+  if (event && event.window) {
+    self.contextLinkScreenPoint = [event.window convertPointToScreen:event.locationInWindow];
+    self.hasContextLinkScreenPoint = YES;
+  } else {
+    self.contextLinkScreenPoint = [NSEvent mouseLocation];
+    self.hasContextLinkScreenPoint = YES;
+  }
 
   NSMenuItem* peekItem = [[NSMenuItem alloc] initWithTitle:@"Peek Link"
                                                     action:@selector(slatePeekContextLinkClicked:)

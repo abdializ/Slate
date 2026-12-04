@@ -5,7 +5,9 @@
 #import "platform/macos/peek_overlay.h"
 #import "platform/macos/peek_mesh.h"
 #import "platform/macos/favicon_loader.h"
+#import "platform/macos/privacy_security.h"
 #import "engine/webkit_shields.h"
+#import "engine/swipe_navigation.h"
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <cmath>
@@ -716,22 +718,25 @@ struct SlatePeekMotion {
   }
 };
 
-static CGPathRef CreateRoundedRectPath(CGRect r, double topR, double bottomR) {
-  const double limit = std::min((double)r.size.width, (double)r.size.height) * 0.5;
+static CGPathRef CreateRoundedRectPath(CGRect r, double topR, double bottomR, double height, bool topDown) {
+  const CGRect rect = topDown ? r : CGRectMake(r.origin.x, height - CGRectGetMaxY(r), r.size.width, r.size.height);
+  const double limit = std::min((double)rect.size.width, (double)rect.size.height) * 0.5;
   const double t = std::min(std::max(topR, 0.0), limit);
   const double b = std::min(std::max(bottomR, 0.0), limit);
-  const CGFloat minX = CGRectGetMinX(r), maxX = CGRectGetMaxX(r);
-  const CGFloat minY = CGRectGetMinY(r), maxY = CGRectGetMaxY(r);
+  const CGFloat minX = CGRectGetMinX(rect), maxX = CGRectGetMaxX(rect);
+  const CGFloat upper = topDown ? CGRectGetMinY(rect) : CGRectGetMaxY(rect);
+  const CGFloat lower = topDown ? CGRectGetMaxY(rect) : CGRectGetMinY(rect);
+  const CGFloat towardLower = topDown ? 1.0 : -1.0;
   CGMutablePathRef path = CGPathCreateMutable();
-  CGPathMoveToPoint(path, nullptr, minX + t, minY);
-  CGPathAddLineToPoint(path, nullptr, maxX - t, minY);
-  CGPathAddQuadCurveToPoint(path, nullptr, maxX, minY, maxX, minY + t);
-  CGPathAddLineToPoint(path, nullptr, maxX, maxY - b);
-  CGPathAddQuadCurveToPoint(path, nullptr, maxX, maxY, maxX - b, maxY);
-  CGPathAddLineToPoint(path, nullptr, minX + b, maxY);
-  CGPathAddQuadCurveToPoint(path, nullptr, minX, maxY, minX, maxY - b);
-  CGPathAddLineToPoint(path, nullptr, minX, minY + t);
-  CGPathAddQuadCurveToPoint(path, nullptr, minX, minY, minX + t, minY);
+  CGPathMoveToPoint(path, nullptr, minX + t, upper);
+  CGPathAddLineToPoint(path, nullptr, maxX - t, upper);
+  CGPathAddQuadCurveToPoint(path, nullptr, maxX, upper, maxX, upper + towardLower * t);
+  CGPathAddLineToPoint(path, nullptr, maxX, lower - towardLower * b);
+  CGPathAddQuadCurveToPoint(path, nullptr, maxX, lower, maxX - b, lower);
+  CGPathAddLineToPoint(path, nullptr, minX + b, lower);
+  CGPathAddQuadCurveToPoint(path, nullptr, minX, lower, minX, lower - towardLower * b);
+  CGPathAddLineToPoint(path, nullptr, minX, upper + towardLower * t);
+  CGPathAddQuadCurveToPoint(path, nullptr, minX, upper, minX + t, upper);
   CGPathCloseSubpath(path);
   return path;
 }
@@ -822,11 +827,16 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 
 @interface SlatePeekScrimView : NSView
 @property (nonatomic, copy) dispatch_block_t onClick;
+@property (nonatomic, assign) BOOL hitsOnlyWhenShown;
 @end
 
 @implementation SlatePeekScrimView
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (NSView *)hitTest:(NSPoint)point {
+  if (self.hitsOnlyWhenShown && self.layer && self.layer.opacity < 0.01f) return nil;
+  return [super hitTest:point];
+}
 - (void)mouseDown:(NSEvent *)event {
   (void)event;
   if (self.onClick) self.onClick();
@@ -836,17 +846,45 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 // MARK: - Flipped Layer Container
 
 @interface SlatePeekLayerView : NSView
+@property (nonatomic, assign) BOOL hitsOnlyWhenShown;
+- (BOOL)isTopDownLayout;
 @end
 
 @implementation SlatePeekLayerView
 - (BOOL)isFlipped { return YES; }
+- (BOOL)isTopDownLayout {
+  NSView *child = self.subviews.firstObject;
+  CALayer *childLayer = child.layer;
+  if (child && childLayer) {
+    const CGFloat h = NSHeight(self.bounds);
+    const CGFloat asView = fabs(CGRectGetMinY(childLayer.frame) - NSMinY(child.frame));
+    const CGFloat asFlipped = fabs(CGRectGetMinY(childLayer.frame) - (h - NSMaxY(child.frame)));
+    return asView <= asFlipped;
+  }
+  return self.layer ? self.layer.isGeometryFlipped : YES;
+}
+- (NSView *)hitTest:(NSPoint)point {
+  if (self.hitsOnlyWhenShown) {
+    float opacity = 1.0f;
+    for (NSView *v = self; v && ![v isKindOfClass:[SlatePeekStage class]]; v = v.superview) {
+      if (v.layer) opacity *= v.layer.opacity;
+    }
+    if (opacity < 0.01f) return nil;
+  }
+  return [super hitTest:point];
+}
 @end
 
-@interface SlatePeekFlippedEffectView : NSVisualEffectView
+// Weak trampoline so WKUserContentController never retains SlatePeekStage.
+@interface SlatePeekScriptProxy : NSObject <WKScriptMessageHandler>
+@property (nonatomic, weak) id<WKScriptMessageHandler> target;
 @end
 
-@implementation SlatePeekFlippedEffectView
-- (BOOL)isFlipped { return YES; }
+@implementation SlatePeekScriptProxy
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+  [self.target userContentController:userContentController didReceiveScriptMessage:message];
+}
 @end
 
 // MARK: - DisplayLink Trampoline
@@ -871,7 +909,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 
 // MARK: - SlatePeekStage
 
-@interface SlatePeekStage () <WKNavigationDelegate, WKUIDelegate> {
+@interface SlatePeekStage () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler> {
   SlatePeekMotion _motion;
   SlatePeekFrame _lastFrame;
   BOOL _hasSourcePoint;
@@ -886,6 +924,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   double _magnifyTotal;
   BOOL _magnifyActive;
   BOOL _observingWebView;
+  BOOL _scriptHandlersAttached;
   NSPoint _routedPoint;
   NSTimeInterval _routedTimestamp;
   BOOL _hasRoutedEvent;
@@ -901,12 +940,13 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 @property (nonatomic, strong) SlatePeekLayerView *pageContainer;
 @property (nonatomic, strong) CAShapeLayer *pageMask;
 
-@property (nonatomic, strong) NSView *cardChromeView;
-@property (nonatomic, strong) NSVisualEffectView *barBackdrop;
+@property (nonatomic, strong) SlatePeekLayerView *cardChromeView;
+@property (nonatomic, strong) SlatePeekLayerView *headerBarView;
 @property (nonatomic, strong) NSView *barDivider;
 @property (nonatomic, strong) CALayer *progressLayer;
 @property (nonatomic, strong) SlatePeekIconButton *backBtn;
 @property (nonatomic, strong) SlatePeekIconButton *forwardBtn;
+@property (nonatomic, strong) SlatePeekIconButton *reloadBtn;
 @property (nonatomic, strong) NSImageView *faviconView;
 @property (nonatomic, strong) NSTextField *hostLabel;
 @property (nonatomic, strong) SlatePeekIconButton *linkCopyBtn;
@@ -914,6 +954,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 @property (nonatomic, strong) SlatePeekIconButton *expandBtn;
 @property (nonatomic, strong) SlatePeekIconButton *closeBtn;
 @property (nonatomic, strong, nullable) SlateFaviconRequest *faviconRequest;
+@property (nonatomic, strong, nullable) SlatePeekScriptProxy *scriptProxy;
 
 @property (nonatomic, strong, nullable) id displayLink;
 @property (nonatomic, strong, nullable) NSTimer *backupTimer;
@@ -933,6 +974,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 
     self.scrimView = [[SlatePeekScrimView alloc] initWithFrame:self.bounds];
     self.scrimView.wantsLayer = YES;
+    self.scrimView.hitsOnlyWhenShown = YES;
     __weak SlatePeekStage *weakSelf = self;
     self.scrimView.onClick = ^{
       [weakSelf dismissAnimated:YES];
@@ -945,6 +987,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 
     self.chromeContainer = [[SlatePeekLayerView alloc] initWithFrame:self.bounds];
     self.chromeContainer.wantsLayer = YES;
+    self.chromeContainer.hitsOnlyWhenShown = YES;
     [self.cardContainer addSubview:self.chromeContainer];
 
     self.pageContainer = [[SlatePeekLayerView alloc] initWithFrame:self.bounds];
@@ -963,6 +1006,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 - (void)dealloc {
   [self stopTicking];
   [self removeMonitors];
+  [self detachScriptHandlers];
   [self detachWebViewObserving];
 }
 
@@ -979,32 +1023,32 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   if (@available(macOS 11.0, *)) self.cardChromeView.layer.cornerCurve = kCACornerCurveContinuous;
   self.cardChromeView.layer.shadowColor = NSColor.blackColor.CGColor;
   self.cardChromeView.layer.shadowOpacity = 0.36f;
-  self.cardChromeView.layer.shadowRadius = 26.0;
-  self.cardChromeView.layer.shadowOffset = CGSizeMake(0.0, -10.0);
+  self.cardChromeView.layer.shadowRadius = 24.0;
+  self.cardChromeView.layer.shadowOffset = CGSizeMake(0.0, -8.0);
   [self.chromeContainer addSubview:self.cardChromeView];
 
-  self.barBackdrop = [[SlatePeekFlippedEffectView alloc] initWithFrame:NSZeroRect];
-  self.barBackdrop.material = NSVisualEffectMaterialHeaderView;
-  self.barBackdrop.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-  self.barBackdrop.state = NSVisualEffectStateActive;
-  self.barBackdrop.wantsLayer = YES;
-  self.barBackdrop.layer.cornerRadius = kCardCornerRadius;
-  if (@available(macOS 11.0, *)) self.barBackdrop.layer.cornerCurve = kCACornerCurveContinuous;
-  self.barBackdrop.layer.masksToBounds = YES;
-  [self.cardChromeView addSubview:self.barBackdrop];
+  // Mesh-safe native header bar (avoids NSVisualEffectView glitches under CAMeshTransform).
+  self.headerBarView = [[SlatePeekLayerView alloc] initWithFrame:NSZeroRect];
+  self.headerBarView.wantsLayer = YES;
+  self.headerBarView.layer.cornerRadius = kCardCornerRadius;
+  self.headerBarView.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+  if (@available(macOS 11.0, *)) self.headerBarView.layer.cornerCurve = kCACornerCurveContinuous;
+  self.headerBarView.layer.masksToBounds = YES;
+  [self.cardChromeView addSubview:self.headerBarView];
 
   self.barDivider = [[NSView alloc] initWithFrame:NSZeroRect];
   self.barDivider.wantsLayer = YES;
-  [self.barBackdrop addSubview:self.barDivider];
+  [self.headerBarView addSubview:self.barDivider];
 
   self.progressLayer = [CALayer layer];
   self.progressLayer.opacity = 0.0f;
-  [self.barBackdrop.layer addSublayer:self.progressLayer];
+  [self.headerBarView.layer addSublayer:self.progressLayer];
 
   self.backBtn = [[SlatePeekIconButton alloc] initWithSymbol:@"chevron.left" toolTip:@"Back (⌘[)" target:self action:@selector(goBack)];
   self.backBtn.enabled = NO;
   self.forwardBtn = [[SlatePeekIconButton alloc] initWithSymbol:@"chevron.right" toolTip:@"Forward (⌘])" target:self action:@selector(goForward)];
   self.forwardBtn.enabled = NO;
+  self.reloadBtn = [[SlatePeekIconButton alloc] initWithSymbol:@"arrow.clockwise" toolTip:@"Reload (⌘R)" target:self action:@selector(reloadPage)];
 
   self.faviconView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 14, 14)];
   self.faviconView.imageScaling = NSImageScaleProportionallyDown;
@@ -1021,35 +1065,41 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   self.expandBtn = [[SlatePeekIconButton alloc] initWithSymbol:@"arrow.up.left.and.arrow.down.right" toolTip:@"Open as Tab (⌘O)" target:self action:@selector(promoteToTab)];
   self.closeBtn = [[SlatePeekIconButton alloc] initWithSymbol:@"xmark" toolTip:@"Close Peek (Esc)" target:self action:@selector(closeClicked:)];
 
-  [self.barBackdrop addSubview:self.backBtn];
-  [self.barBackdrop addSubview:self.forwardBtn];
-  [self.barBackdrop addSubview:self.faviconView];
-  [self.barBackdrop addSubview:self.hostLabel];
-  [self.barBackdrop addSubview:self.linkCopyBtn];
-  [self.barBackdrop addSubview:self.splitBtn];
-  [self.barBackdrop addSubview:self.expandBtn];
-  [self.barBackdrop addSubview:self.closeBtn];
+  [self.headerBarView addSubview:self.backBtn];
+  [self.headerBarView addSubview:self.forwardBtn];
+  [self.headerBarView addSubview:self.reloadBtn];
+  [self.headerBarView addSubview:self.faviconView];
+  [self.headerBarView addSubview:self.hostLabel];
+  [self.headerBarView addSubview:self.linkCopyBtn];
+  [self.headerBarView addSubview:self.splitBtn];
+  [self.headerBarView addSubview:self.expandBtn];
+  [self.headerBarView addSubview:self.closeBtn];
 }
 
 - (void)updateChromeAppearance {
   const BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                       isEqualToString:NSAppearanceNameDarkAqua];
-  self.scrimView.layer.backgroundColor = [NSColor.blackColor colorWithAlphaComponent:dark ? 0.44 : 0.22].CGColor;
+  self.scrimView.layer.backgroundColor = [NSColor.blackColor colorWithAlphaComponent:dark ? 0.45 : 0.24].CGColor;
   self.scrimView.layer.cornerRadius = self.plateCornerRadius;
   if (@available(macOS 11.0, *)) self.scrimView.layer.cornerCurve = kCACornerCurveContinuous;
 
-  self.cardChromeView.layer.backgroundColor = (dark ? [NSColor colorWithCalibratedWhite:0.13 alpha:1.0]
-                                                    : [NSColor colorWithCalibratedWhite:0.97 alpha:1.0]).CGColor;
+  NSColor *cardBg = dark ? [NSColor colorWithCalibratedRed:0.12 green:0.12 blue:0.13 alpha:1.0]
+                         : [NSColor colorWithCalibratedRed:0.97 green:0.96 blue:0.95 alpha:1.0];
+  NSColor *barBg = dark ? [NSColor colorWithCalibratedRed:0.15 green:0.15 blue:0.165 alpha:1.0]
+                        : [NSColor colorWithCalibratedRed:0.955 green:0.95 blue:0.94 alpha:1.0];
+  self.cardChromeView.layer.backgroundColor = cardBg.CGColor;
   self.cardChromeView.layer.borderWidth = 0.75;
-  self.cardChromeView.layer.borderColor = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.16 : 0.12].CGColor;
+  self.cardChromeView.layer.borderColor = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.18 : 0.12].CGColor;
   self.cardChromeView.layer.shadowOpacity = dark ? 0.52f : 0.24f;
 
+  self.headerBarView.layer.backgroundColor = barBg.CGColor;
   self.barDivider.layer.backgroundColor = [NSColor.separatorColor colorWithAlphaComponent:dark ? 0.35 : 0.22].CGColor;
   NSColor *accent = self.chromeAccentColor ?: NSColor.controlAccentColor;
   self.progressLayer.backgroundColor = accent.CGColor;
 
   [self.backBtn syncLook];
   [self.forwardBtn syncLook];
+  [self.reloadBtn syncLook];
   [self.linkCopyBtn syncLook];
   [self.splitBtn syncLook];
   [self.expandBtn syncLook];
@@ -1058,13 +1108,14 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 
 - (void)layoutChromeForCardRect:(CGRect)cardRect {
   self.cardChromeView.frame = cardRect;
-  self.barBackdrop.frame = self.cardChromeView.bounds;
   const CGFloat w = CGRectGetWidth(cardRect);
-  self.barDivider.frame = NSMakeRect(0, kPeekBarHeight - 0.5, w, 0.5);
+  self.headerBarView.frame = NSMakeRect(0.0, 0.0, w, kPeekBarHeight);
+  self.barDivider.frame = NSMakeRect(0.0, kPeekBarHeight - 0.5, w, 0.5);
 
   const CGFloat btnY = round((kPeekBarHeight - 26.0) * 0.5);
   self.backBtn.frame = NSMakeRect(10.0, btnY, 26.0, 26.0);
   self.forwardBtn.frame = NSMakeRect(38.0, btnY, 26.0, 26.0);
+  self.reloadBtn.frame = NSMakeRect(66.0, btnY, 26.0, 26.0);
 
   CGFloat rx = w - 10.0 - 26.0;
   self.closeBtn.frame = NSMakeRect(rx, btnY, 26.0, 26.0); rx -= 30.0;
@@ -1072,7 +1123,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   self.splitBtn.frame = NSMakeRect(rx, btnY, 26.0, 26.0); rx -= 30.0;
   self.linkCopyBtn.frame = NSMakeRect(rx, btnY, 26.0, 26.0);
 
-  const CGFloat leftEdge = 72.0;
+  const CGFloat leftEdge = 100.0;
   const CGFloat rightEdge = rx - 10.0;
   const CGFloat labelRoom = MAX(40.0, rightEdge - leftEdge);
   self.faviconView.frame = NSMakeRect(leftEdge, round((kPeekBarHeight - 14.0) * 0.5), 14.0, 14.0);
@@ -1149,6 +1200,7 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   // Tear down any previous Peek cleanly before opening the replacement.
   [self stopTicking];
   [self clearMesh];
+  [self detachScriptHandlers];
   [self detachWebViewObserving];
   if (self.webView && self.webView != webView) {
     self.webView.navigationDelegate = nil;
@@ -1184,8 +1236,34 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   webView.frame = g.page;
   webView.navigationDelegate = self;
   webView.UIDelegate = self;
+  if ([webView isKindOfClass:[SlateSwipeWebView class]]) {
+    SlateSwipeWebView *swv = (SlateSwipeWebView *)webView;
+    swv.peekMode = YES;
+    __weak SlatePeekStage *weakSelf = self;
+    swv.onPeekContextLink = ^(NSString *peekUrl, NSPoint screenPt) {
+      (void)screenPt;
+      SlatePeekStage *s = weakSelf;
+      if (!s || !peekUrl.length) return;
+      NSURL *u = [NSURL URLWithString:peekUrl];
+      if (u) {
+        u = [SlatePrivacySecurity sanitizedURLForNavigation:u];
+        [s.webView loadRequest:[NSURLRequest requestWithURL:u]];
+      }
+    };
+  }
   [self.pageContainer addSubview:webView];
+  [self attachScriptHandlers];
   [self attachWebViewObserving];
+
+  // Start loading AFTER webView has exact tab-sized frame, delegates, and KVO attached
+  // so frame 1 lays out at exact tab width/height with zero reflow on promotion.
+  if (!webView.URL || [webView.URL.absoluteString isEqualToString:@"about:blank"]) {
+    NSURL *nsUrl = [NSURL URLWithString:url];
+    if (nsUrl) {
+      nsUrl = [SlatePrivacySecurity sanitizedURLForNavigation:nsUrl];
+      [webView loadRequest:[NSURLRequest requestWithURL:nsUrl]];
+    }
+  }
 
   const double now = CACurrentMediaTime();
   _motion.reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -1193,8 +1271,11 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   _motion.geometry = SlatePeekGeometry{};
   _motion.setGeometry(g, now);
   _motion.begin(now);
-  // Start entrance smoothly as soon as layout is ready (or after brief ready window).
-  _motion.markReady(now);
+  // Wait briefly (up to kReadyTimeout = 140ms) for didCommitNavigation / first paint,
+  // or start immediately if already committed.
+  if (webView.URL && ![webView.URL.absoluteString isEqualToString:@"about:blank"] && webView.estimatedProgress > 0.15) {
+    _motion.markReady(now);
+  }
 
   [self installMonitors];
   [self renderAt:now];
@@ -1230,12 +1311,8 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
 - (void)promoteToSplit {
   if (!self.isActive || self.splitFull) return;
   _promoteAsSplit = YES;
-  const double now = CACurrentMediaTime();
-  if (_motion.promote(now)) {
-    [self renderAt:now];
-    [self deliverIfFinished];
-    if (_motion.animating()) [self startTicking];
-  }
+  // Hand off directly into Split View without stretching to full tab width first.
+  [self handoffPromotedWebViewAsSplit:YES];
 }
 
 - (void)closeClicked:(id)sender {
@@ -1278,18 +1355,21 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
   self.hostLabel.toolTip = urlStr ?: @"";
 
   if (!self.sourceIncognito && u && u.scheme.length && u.host.length) {
-    NSURLComponents *comps = [[NSURLComponents alloc] init];
-    comps.scheme = u.scheme;
-    comps.host = u.host;
-    comps.port = u.port;
-    comps.path = @"/favicon.ico";
-    NSURL *iconURL = comps.URL;
-    if (iconURL) {
+    NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+    for (NSString *path in @[@"/apple-touch-icon.png", @"/favicon-32x32.png", @"/favicon.png", @"/favicon.ico"]) {
+      NSURLComponents *comps = [[NSURLComponents alloc] init];
+      comps.scheme = u.scheme;
+      comps.host = u.host;
+      comps.port = u.port;
+      comps.path = path;
+      if (comps.URL) [candidates addObject:comps.URL];
+    }
+    if (candidates.count) {
       [self.faviconRequest cancel];
       __weak SlatePeekStage *weakSelf = self;
-      self.faviconRequest = [[SlateFaviconLoader sharedLoader] loadURL:iconURL
-                                                               private:self.sourceIncognito
-                                                            completion:^(NSData *png) {
+      self.faviconRequest = [[SlateFaviconLoader sharedLoader] loadURLs:candidates
+                                                                private:self.sourceIncognito
+                                                             completion:^(NSData *png) {
         SlatePeekStage *s = weakSelf;
         if (!s || !png.length) return;
         NSImage *img = [[NSImage alloc] initWithData:png];
@@ -1298,6 +1378,63 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
         s.faviconView.contentTintColor = nil;
       }];
     }
+  }
+}
+
+- (void)attachScriptHandlers {
+  if (_scriptHandlersAttached || !self.webView) return;
+  if (@available(macOS 11.0, *)) {
+    WKUserContentController *ucc = self.webView.configuration.userContentController;
+    WKContentWorld *cw = [WKContentWorld defaultClientWorld];
+    SlatePeekScriptProxy *proxy = [[SlatePeekScriptProxy alloc] init];
+    proxy.target = self;
+    self.scriptProxy = proxy;
+    [ucc removeScriptMessageHandlerForName:@"slateLinkContext" contentWorld:cw];
+    [ucc removeScriptMessageHandlerForName:@"slatePeek" contentWorld:cw];
+    [ucc addScriptMessageHandler:proxy contentWorld:cw name:@"slateLinkContext"];
+    [ucc addScriptMessageHandler:proxy contentWorld:cw name:@"slatePeek"];
+    _scriptHandlersAttached = YES;
+  }
+}
+
+- (void)detachScriptHandlers {
+  if (!_scriptHandlersAttached || !self.webView) return;
+  _scriptHandlersAttached = NO;
+  if (@available(macOS 11.0, *)) {
+    WKUserContentController *ucc = self.webView.configuration.userContentController;
+    WKContentWorld *cw = [WKContentWorld defaultClientWorld];
+    [ucc removeScriptMessageHandlerForName:@"slateLinkContext" contentWorld:cw];
+    [ucc removeScriptMessageHandlerForName:@"slatePeek" contentWorld:cw];
+  }
+  self.scriptProxy.target = nil;
+  self.scriptProxy = nil;
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+  (void)userContentController;
+  if (message.webView != self.webView) return;
+  if ([message.name isEqualToString:@"slateLinkContext"]) {
+    if (![message.body isKindOfClass:NSString.class]) return;
+    NSString *href = (NSString *)message.body;
+    if (href.length > 8192) return;
+    if ([self.webView isKindOfClass:[SlateSwipeWebView class]]) {
+      SlateSwipeWebView *swv = (SlateSwipeWebView *)self.webView;
+      swv.contextLinkURL = href.length ? href : nil;
+      swv.contextLinkTime = [NSDate timeIntervalSinceReferenceDate];
+    }
+    return;
+  }
+  if ([message.name isEqualToString:@"slatePeek"]) {
+    if (![message.body isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *dict = (NSDictionary *)message.body;
+    NSString *urlStr = [dict[@"url"] isKindOfClass:NSString.class] ? dict[@"url"] : @"";
+    if (!urlStr.length || urlStr.length > 8192) return;
+    NSURL *u = [NSURL URLWithString:urlStr];
+    NSString *scheme = u.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return;
+    u = [SlatePrivacySecurity sanitizedURLForNavigation:u];
+    [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
   }
 }
 
@@ -1344,16 +1481,44 @@ static NSImage *PeekSymbol(NSString *name, CGFloat pt, NSFontWeight weight) {
     self.forwardBtn.enabled = self.webView.canGoForward;
   } else if ([keyPath isEqualToString:@"estimatedProgress"]) {
     const double p = self.webView.estimatedProgress;
-    const CGFloat w = NSWidth(self.barBackdrop.bounds);
+    const CGFloat w = NSWidth(self.headerBarView.bounds);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.progressLayer.frame = NSMakeRect(0.0, kPeekBarHeight - 2.0, w * (CGFloat)p, 2.0);
     self.progressLayer.opacity = (p > 0.02 && p < 0.995) ? 0.85f : 0.0f;
     [CATransaction commit];
+    if (_motion.phase == PeekPhase::Waiting && p >= 0.15) {
+      const double now = CACurrentMediaTime();
+      _motion.markReady(now);
+      [self renderAt:now];
+      [self startTicking];
+    }
   }
 }
 
 // MARK: - WKNavigationDelegate / WKUIDelegate (while peeking)
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+  (void)navigation;
+  if (webView != self.webView) return;
+  if (_motion.phase == PeekPhase::Waiting) {
+    const double now = CACurrentMediaTime();
+    _motion.markReady(now);
+    [self renderAt:now];
+    [self startTicking];
+  }
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+  (void)navigation;
+  if (webView != self.webView) return;
+  if (_motion.phase == PeekPhase::Waiting) {
+    const double now = CACurrentMediaTime();
+    _motion.markReady(now);
+    [self renderAt:now];
+    [self startTicking];
+  }
+}
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
@@ -1459,7 +1624,9 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   const CGFloat h = NSHeight(self.bounds);
   if (w <= 0.0 || h <= 0.0) return;
 
-  const BOOL topDown = self.pageContainer.layer.isGeometryFlipped;
+  const BOOL pageTopDown = [self.pageContainer isTopDownLayout];
+  const BOOL chromeTopDown = [self.chromeContainer isTopDownLayout];
+  const BOOL cardTopDown = [self.cardContainer isTopDownLayout];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
 
@@ -1475,28 +1642,27 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   };
 
   if (self.chromeContainer.layer) {
-    const BOOL chromeFlip = self.chromeContainer.layer.isGeometryFlipped;
-    self.chromeContainer.layer.sublayerTransform = f.card.layerTransform(anchorFor(self.chromeContainer.layer), h, chromeFlip);
+    self.chromeContainer.layer.sublayerTransform = f.card.layerTransform(anchorFor(self.chromeContainer.layer), h, chromeTopDown);
   }
   if (self.pageContainer.layer) {
-    self.pageContainer.layer.sublayerTransform = f.page.layerTransform(anchorFor(self.pageContainer.layer), h, topDown);
+    self.pageContainer.layer.sublayerTransform = f.page.layerTransform(anchorFor(self.pageContainer.layer), h, pageTopDown);
     self.pageMask.frame = self.pageContainer.layer.bounds;
     const double scale = std::max(f.page.s, 1e-6);
-    CGRect maskRect = _motion.geometry.page;
-    if (!topDown) {
-      maskRect.origin.y = h - CGRectGetMaxY(maskRect);
-    }
-    CGPathRef path = CreateRoundedRectPath(maskRect, f.topRadius / scale, f.bottomRadius / scale);
+    CGPathRef path = CreateRoundedRectPath(_motion.geometry.page, f.topRadius / scale, f.bottomRadius / scale, h, pageTopDown);
     self.pageMask.path = path;
     CGPathRelease(path);
   }
 
-  [self applyMeshForFrame:f topDown:topDown now:now];
+  [self applyMeshForFrame:f topDown:cardTopDown pageTopDown:pageTopDown chromeTopDown:chromeTopDown now:now];
   [CATransaction commit];
   _motion.commit(_lastFrame, now);
 }
 
-- (void)applyMeshForFrame:(const SlatePeekFrame &)f topDown:(BOOL)topDown now:(double)now {
+- (void)applyMeshForFrame:(const SlatePeekFrame &)f
+                  topDown:(BOOL)cardTopDown
+              pageTopDown:(BOOL)pageTopDown
+            chromeTopDown:(BOOL)chromeTopDown
+                      now:(double)now {
   CALayer *layer = self.cardContainer.layer;
   if (!layer) return;
   if (!f.warping() || _meshFailed) {
@@ -1510,9 +1676,9 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     const CGPoint a = f.from[i];
     const CGPoint b = f.to[i];
     pts[i].fromX = a.x / w;
-    pts[i].fromY = topDown ? (a.y / h) : (1.0 - a.y / h);
+    pts[i].fromY = cardTopDown ? (a.y / h) : (1.0 - a.y / h);
     pts[i].toX = b.x / w;
-    pts[i].toY = topDown ? (b.y / h) : (1.0 - b.y / h);
+    pts[i].toY = cardTopDown ? (b.y / h) : (1.0 - b.y / h);
   }
   NSString *err = [SlatePeekMesh applyToLayer:layer points:pts.data() rows:(NSUInteger)kMeshRows columns:(NSUInteger)kMeshCols];
   if (err) {
@@ -1525,12 +1691,12 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     if (self.pageContainer.layer) {
       const CGPoint anchor = CGPointMake(self.pageContainer.layer.bounds.origin.x + self.pageContainer.layer.anchorPoint.x * self.pageContainer.layer.bounds.size.width,
                                          self.pageContainer.layer.bounds.origin.y + self.pageContainer.layer.anchorPoint.y * self.pageContainer.layer.bounds.size.height);
-      self.pageContainer.layer.sublayerTransform = _lastFrame.page.layerTransform(anchor, h, topDown);
+      self.pageContainer.layer.sublayerTransform = _lastFrame.page.layerTransform(anchor, h, pageTopDown);
     }
     if (self.chromeContainer.layer) {
       const CGPoint anchor = CGPointMake(self.chromeContainer.layer.bounds.origin.x + self.chromeContainer.layer.anchorPoint.x * self.chromeContainer.layer.bounds.size.width,
                                          self.chromeContainer.layer.bounds.origin.y + self.chromeContainer.layer.anchorPoint.y * self.chromeContainer.layer.bounds.size.height);
-      self.chromeContainer.layer.sublayerTransform = _lastFrame.card.layerTransform(anchor, h, self.chromeContainer.layer.isGeometryFlipped);
+      self.chromeContainer.layer.sublayerTransform = _lastFrame.card.layerTransform(anchor, h, chromeTopDown);
     }
   } else {
     _meshShown = YES;
@@ -1543,6 +1709,38 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   _meshShown = NO;
 }
 
+- (void)handoffPromotedWebViewAsSplit:(BOOL)asSplit {
+  WKWebView *handedWeb = self.webView;
+  NSString *u = [self.webView.URL.absoluteString copy] ?: [self.currentURL copy] ?: @"about:blank";
+  NSString *t = [self.webView.title copy] ?: [self.currentTitle copy] ?: u;
+  _motion.cancel();
+  [self stopTicking];
+  [self removeMonitors];
+  [self clearMesh];
+  [self detachScriptHandlers];
+  [self detachWebViewObserving];
+  [self.faviconRequest cancel];
+  self.faviconRequest = nil;
+  if (handedWeb) {
+    handedWeb.navigationDelegate = nil;
+    handedWeb.UIDelegate = nil;
+  }
+  self.webView = nil;
+
+  // Keep Peek visible until onPromoteToTab reparents handedWeb into the new tab host
+  // in the same Core Animation transaction so there is zero flash of the source tab.
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (self.onPromoteToTab && handedWeb) {
+    self.onPromoteToTab(handedWeb, u, t, asSplit);
+  }
+  self.hidden = YES;
+  [CATransaction commit];
+
+  [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:NSHapticFeedbackPatternGeneric
+                                                     performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
+
 - (void)deliverIfFinished {
   const PeekOutcome result = _motion.takeOutcome();
   if (result == PeekOutcome::None) return;
@@ -1550,24 +1748,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   if (result == PeekOutcome::Closed) {
     [self finishTeardownCallingClosed:YES];
   } else if (result == PeekOutcome::Promoted) {
-    WKWebView *handedWeb = self.webView;
-    NSString *u = [self.webView.URL.absoluteString copy] ?: [self.currentURL copy] ?: @"about:blank";
-    NSString *t = [self.webView.title copy] ?: [self.currentTitle copy] ?: u;
-    const BOOL asSplit = _promoteAsSplit;
-    [self stopTicking];
-    [self removeMonitors];
-    [self detachWebViewObserving];
-    [self.faviconRequest cancel];
-    self.faviconRequest = nil;
-    if (handedWeb) {
-      handedWeb.navigationDelegate = nil;
-      handedWeb.UIDelegate = nil;
-    }
-    self.webView = nil;
-    self.hidden = YES;
-    if (self.onPromoteToTab && handedWeb) {
-      self.onPromoteToTab(handedWeb, u, t, asSplit);
-    }
+    [self handoffPromotedWebViewAsSplit:_promoteAsSplit];
   }
 }
 
@@ -1575,11 +1756,16 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   [self stopTicking];
   [self removeMonitors];
   [self clearMesh];
+  [self detachScriptHandlers];
   [self detachWebViewObserving];
   [self.faviconRequest cancel];
   self.faviconRequest = nil;
   if (self.webView) {
-    [self.webView evaluateJavaScript:@"document.querySelectorAll('video, audio').forEach(function(el){ el.pause(); });" completionHandler:nil];
+    if (@available(macOS 12.0, *)) {
+      [self.webView pauseAllMediaPlaybackWithCompletionHandler:nil];
+      [self.webView closeAllMediaPresentationsWithCompletionHandler:nil];
+    }
+    [self.webView stopLoading];
     self.webView.navigationDelegate = nil;
     self.webView.UIDelegate = nil;
     [self.webView removeFromSuperview];
@@ -1609,6 +1795,16 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   return _lastFrame.card.apply(_motion.geometry.card);
 }
 
+- (BOOL)ownsWindowPoint:(NSPoint)winPt {
+  NSWindow *win = self.window;
+  if (!win) return NO;
+  NSView *content = win.contentView;
+  NSView *root = content.superview ?: content;
+  if (!root) return NO;
+  NSView *hit = [root hitTest:[root convertPoint:winPt fromView:nil]];
+  return hit && (hit == self || [hit isDescendantOf:self]);
+}
+
 - (NSView *)hitTest:(NSPoint)point {
   if (self.hidden || self.alphaValue <= 0.0 || !self.superview) return nil;
   const NSPoint p = [self convertPoint:point fromView:self.superview];
@@ -1619,8 +1815,8 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   }
   const NSPoint winPt = [self convertPoint:p toView:nil];
   NSEvent *cur = NSApp.currentEvent;
-  if (_hasRoutedEvent && cur && cur.timestamp == _routedTimestamp &&
-      std::fabs(_routedPoint.x - winPt.x) < 1.0 && std::fabs(_routedPoint.y - winPt.y) < 1.0) {
+  if (_hasRoutedEvent && cur && std::fabs(cur.timestamp - _routedTimestamp) < 1e-3 &&
+      std::fabs(_routedPoint.x - winPt.x) < 1.5 && std::fabs(_routedPoint.y - winPt.y) < 1.5) {
     return [self.pageContainer hitTest:p] ?: self;
   }
   if (![self mapsInput]) return [super hitTest:point];
@@ -1711,9 +1907,9 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     case NSEventTypeLeftMouseDown:
     case NSEventTypeRightMouseDown:
     case NSEventTypeOtherMouseDown:
-      _pressInPage = insideShown;
-      _hasPressMapping = settledNow;
-      if (settledNow) _pressMapping = mapping;
+      _pressInPage = insideShown && [self ownsWindowPoint:winPt];
+      _hasPressMapping = _pressInPage && settledNow;
+      if (_hasPressMapping) _pressMapping = mapping;
       if (!_pressInPage) return nil;
       break;
     case NSEventTypeLeftMouseDragged:
@@ -1730,7 +1926,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       }
       break;
     default:
-      if (!insideShown) return nil;
+      if (!insideShown || ![self ownsWindowPoint:winPt]) return nil;
       break;
   }
 
@@ -1738,8 +1934,8 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   const NSPoint targetWinPt = [self convertPoint:unscaledLocal toView:nil];
   NSEvent *mapped = [self movedEvent:event toWindowPoint:targetWinPt inWindow:self.window];
   if (!mapped) return nil;
-  _routedPoint = targetWinPt;
-  _routedTimestamp = event.timestamp;
+  _routedPoint = mapped.window ? mapped.locationInWindow : targetWinPt;
+  _routedTimestamp = mapped.timestamp;
   _hasRoutedEvent = YES;
   return mapped;
 }
@@ -1754,7 +1950,16 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     self.inputMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
       SlatePeekStage *s = weakSelf;
       if (!s || !s.isActive || !s.window) return event;
-      if (event.window && event.window != s.window) return event;
+      NSWindow *targetWin = event.window;
+      if (!targetWin) {
+        for (NSWindow *w in NSApp.orderedWindows) {
+          if (w.isVisible && NSPointInRect(event.locationInWindow, w.frame)) {
+            targetWin = w;
+            break;
+          }
+        }
+      }
+      if (targetWin != s.window) return event;
       const NSPoint loc = event.window ? event.locationInWindow : [s.window convertPointFromScreen:event.locationInWindow];
       NSEvent *mapped = [s remapEvent:event atWindowPoint:loc];
       return mapped ?: event;
@@ -1770,6 +1975,11 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       const BOOL inside = CGRectContainsPoint([s shownCardRect], local) ||
                           (s->_motion.warpingEntrance() && CGRectContainsPoint(s->_motion.geometry.card, local));
       if (!s->_magnifyActive && !inside) return event;
+
+      // Swallow pre-gesture phases inside the card so WKWebView does not start native page zoom.
+      if (event.phase == NSEventPhaseMayBegin || event.phase == NSEventPhaseStationary) {
+        return nil;
+      }
 
       const double now = CACurrentMediaTime();
       if (event.phase == NSEventPhaseBegan) {
@@ -1792,7 +2002,8 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       if ((event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled) && s->_magnifyActive) {
         s->_magnifyActive = NO;
         s->_magnifyTotal += event.magnification;
-        s->_motion.gestureEnded(s->_magnifyTotal, event.phase == NSEventPhaseCancelled, now);
+        const int outcome = s->_motion.gestureEnded(s->_magnifyTotal, event.phase == NSEventPhaseCancelled, now);
+        if (outcome == 1) s->_promoteAsSplit = NO;
         [s renderAt:now];
         [s deliverIfFinished];
         if (s->_motion.animating()) [s startTicking];
