@@ -85,7 +85,7 @@ extern NSNotificationName const SlateExtensionsDidChangeNotification;
 - (void)removeExtensionId:(NSString*)identifier;
 - (void)openOptionsPageForExtensionId:(NSString*)identifier;
 - (void)openSidePanelForExtensionId:(NSString*)identifier path:(NSString* _Nullable)overridePath;
-- (void)handleShimMessage:(NSDictionary*)body fromWebView:(WKWebView*)webView;
+- (void)handleShimMessage:(NSDictionary*)body fromWebView:(WKWebView*)webView frameURL:(NSURL* _Nullable)frameURL;
 
 // Toolbar action invocation
 - (void)performActionForExtensionId:(NSString*)identifier anchorView:(NSView* _Nullable)anchorView;

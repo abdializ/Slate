@@ -844,6 +844,8 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSLayoutConstraint* chatPanelTrailingConstraint;
 @property(strong) NSMenuItem* chatPanelMenuItem;
 @property BOOL chatPanelOpen;
+@property BOOL chatPanelAnimating;
+@property NSUInteger chatPanelAnimGen;
 @property CGFloat chatPanelWidth;
 @property(strong) NSView* homeView;
 @property(strong) SlateHomeBoard* homeBoard;
@@ -6689,17 +6691,20 @@ static SlateThemePanel* s_sharedThemePanel = nil;
  const BOOL systemDark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua,NSAppearanceNameAqua]] isEqualToString:NSAppearanceNameDarkAqua];
  const BOOL isDark = (self.slateDelegate.themeMode == 1) ? NO : ((self.slateDelegate.themeMode == 2) ? YES : systemDark);
 
- NSColor* col = ChromeAccent(self.slateDelegate.accentId, self.slateDelegate.accentHex, isDark);
+ NSString* effId = [self.slateDelegate effectiveAccentId];
+ NSString* effHex = [self.slateDelegate effectiveAccentHex];
+ NSString* effHex2 = [self.slateDelegate effectiveAccentHex2];
+ NSColor* col = ChromeAccent(effId, effHex, isDark);
  _card.canvas.accentColor = col;
  _card.canvas.graniteIntensity = self.slateDelegate.graniteIntensity;
  _card.canvas.themeMode = self.slateDelegate.themeMode;
- if(self.slateDelegate.accentHex.length) {
-  [_card.canvas setPrimaryHex:self.slateDelegate.accentHex secondaryHex:self.slateDelegate.accentHex2 ?: @""];
+ if(effHex.length) {
+  [_card.canvas setPrimaryHex:effHex secondaryHex:effHex2 ?: @""];
  }
  [_card.canvas setNeedsDisplay:YES];
 
  NSString* currentSelHex = [_card.canvas selectedBubbleHex];
- _card.swatchRow.selectedHex = currentSelHex.length ? currentSelHex : (self.slateDelegate.accentHex.length ? self.slateDelegate.accentHex : HexFromColor(col));
+ _card.swatchRow.selectedHex = currentSelHex.length ? currentSelHex : (effHex.length ? effHex : HexFromColor(col));
 
  _card.wavySlider.value = self.slateDelegate.graniteIntensity;
  _card.granitePreview.intensity = self.slateDelegate.graniteIntensity;
@@ -8283,6 +8288,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   name:NSApplicationDidBecomeActiveNotification object:NSApp];
  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(downloadStarted:)
   name:SlateDownloadStartedNotification object:SlateDownloadManager.sharedManager];
+ [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(askChatGPTFromPage:)
+  name:SlateAskChatGPTFromPageNotification object:nil];
  self.titlebar=[[SlateDragRegion alloc] initWithFrame:NSZeroRect];
  self.titlebar.translatesAutoresizingMaskIntoConstraints=NO;
  self.titlebar.wantsLayer=YES;
@@ -8399,13 +8406,19 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.bookmarkButton.translatesAutoresizingMaskIntoConstraints=NO;
  self.bookmarkButton.toolTip=@"Bookmarks (⌘D to toggle, click for dropdown)";
  self.bookmarkButton.refusesFirstResponder=YES;
- NSImage* chatIcon=[NSImage imageWithSystemSymbolName:@"sparkles" accessibilityDescription:@"ChatGPT Side Panel"]
-  ?: [NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right" accessibilityDescription:@"ChatGPT Side Panel"];
+ NSImage* chatIcon=nil;
+ if(@available(macOS 11.0, *)) {
+  NSImageSymbolConfiguration* cfg=[NSImageSymbolConfiguration configurationWithPointSize:13.0 weight:NSFontWeightRegular];
+  chatIcon=[[NSImage imageWithSystemSymbolName:@"bubble.left" accessibilityDescription:@"Assistant"] imageWithSymbolConfiguration:cfg];
+ }
+ if(!chatIcon) {
+  chatIcon=[NSImage imageWithSystemSymbolName:@"message" accessibilityDescription:@"Assistant"];
+ }
  self.chatPanelButton=[NSButton buttonWithImage:chatIcon target:self action:@selector(toggleChatPanel:)];
  self.chatPanelButton.bezelStyle=NSBezelStyleInline; self.chatPanelButton.bordered=NO;
  self.chatPanelButton.imagePosition=NSImageOnly;
  self.chatPanelButton.translatesAutoresizingMaskIntoConstraints=NO;
- self.chatPanelButton.toolTip=@"ChatGPT Side Panel (⌘⇧A)";
+ self.chatPanelButton.toolTip=@"Assistant (⌘⇧A)";
  self.chatPanelButton.refusesFirstResponder=YES;
  NSNumber* savedChatW = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateChatPanelWidth"];
  self.chatPanelWidth = savedChatW ? MIN(MAX(savedChatW.doubleValue, 320.0), 620.0) : 400.0;
@@ -9108,11 +9121,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const CGFloat chatGap = 8.0;
  const CGFloat maxChatW = MAX(320.0, floor(NSWidth(self.window.contentView.bounds) * 0.45));
  const CGFloat effectiveChatW = MIN(MAX(self.chatPanelWidth, 320.0), MIN(620.0, maxChatW));
- self.plateTrailing.constant = self.chatPanelOpen ? -(inset + effectiveChatW + chatGap) : -inset;
+ if(!self.chatPanelAnimating) {
+  self.plateTrailing.constant = self.chatPanelOpen ? -(inset + effectiveChatW + chatGap) : -inset;
+ }
  self.plateBottom.constant = -inset;
  if(self.chatPanel) {
   self.chatPanelWidthConstraint.constant = effectiveChatW;
-  self.chatPanelTrailingConstraint.constant = -inset;
+  if(!self.chatPanelAnimating) {
+   self.chatPanelTrailingConstraint.constant = self.chatPanelOpen ? -inset : (effectiveChatW + inset + 12.0);
+  }
   self.chatPanel.plateCornerRadius = isFs ? 8.0 : kPlateRadius;
   [self.chatPanel updateChromeAppearance];
  }
@@ -9517,7 +9534,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  static BOOL lastDark = NO;
  const BOOL darkChanged = (isDark != lastDark);
  lastDark = isDark;
- const BOOL fillChanged=!self.window.backgroundColor || !ColorsEqual(self.window.backgroundColor, fill) || hex2Changed || homeChanged || incogChanged || stripChanged || fsChanged || darkChanged;
+ NSView* rootCheck = self.window.contentView;
+ const BOOL wantsGradient = (!home && effAccentHex2.length > 0 && ![effAccentHex2 isEqualToString:effAccentHex]);
+ const BOOL rootLayerDrifted = wantsGradient
+  ? (!self.chromeGradientLayer || self.chromeGradientLayer.hidden || self.chromeGradientLayer.superlayer != rootCheck.layer || rootCheck.layer.sublayers.firstObject != self.chromeGradientLayer)
+  : (!rootCheck.layer.backgroundColor || !CGColorEqualToColor(rootCheck.layer.backgroundColor, fill.CGColor));
+ const BOOL fillChanged=!self.window.backgroundColor || !ColorsEqual(self.window.backgroundColor, fill) || hex2Changed || homeChanged || incogChanged || stripChanged || fsChanged || darkChanged || rootLayerDrifted;
  self.barColor=bar;
  if(self.graniteIntensity<=0.005 || home) {
   self.graniteView.hidden=YES;
@@ -9587,6 +9609,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      self.chromeGradientLayer = [CAGradientLayer layer];
      self.chromeGradientLayer.startPoint = CGPointMake(0.0, 0.0);
      self.chromeGradientLayer.endPoint = CGPointMake(1.0, 1.0);
+     [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
+    } else if(self.chromeGradientLayer.superlayer != root.layer || root.layer.sublayers.firstObject != self.chromeGradientLayer) {
+     [self.chromeGradientLayer removeFromSuperlayer];
      [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
     }
     [CATransaction begin];
@@ -9714,6 +9739,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.shieldsButton.contentTintColor=ink;
  self.bookmarkButton.contentTintColor=ink;
  if(self.chatPanelButton) {
+  if(@available(macOS 11.0, *)) {
+   NSImageSymbolConfiguration* cfg=[NSImageSymbolConfiguration configurationWithPointSize:13.0 weight:NSFontWeightRegular];
+   NSString* sym = self.chatPanelOpen ? @"bubble.left.fill" : @"bubble.left";
+   self.chatPanelButton.image = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:@"Assistant"] imageWithSymbolConfiguration:cfg];
+  }
   NSColor* chatTint = self.chatPanelOpen
    ? ([SlateSpacesManager swatchColorForAccentId:[self effectiveAccentId] hex:[self effectiveAccentHex]] ?: NSColor.controlAccentColor)
    : ink;
@@ -9721,6 +9751,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  if(self.chatPanel) {
   self.chatPanel.barColor = self.barColor;
+  self.chatPanel.spaceSurfaceColor = self.window.backgroundColor;
   self.chatPanel.chromeAccentColor = [SlateSpacesManager swatchColorForAccentId:[self effectiveAccentId] hex:[self effectiveAccentHex]];
   [self.chatPanel updateChromeAppearance];
  }
@@ -10068,8 +10099,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [[SlateSettingsPanel sharedPanel] showForSlateDelegate:self selectedPage:@"appearance"];
 }
 - (void)customAccentChanged:(NSColorPanel*)panel {
+ if(!panel || !panel.isVisible) return;
+ if(!panel.isKeyWindow && [NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class]) return;
  self.accentId=@"custom";
  self.accentHex=HexFromColor(panel.color);
+ self.accentHex2=@"";
  [self syncCurrentSpaceAccentFromGlobal];
  [self persistUiPrefs];
  [self applyPlateChrome];
@@ -11705,7 +11739,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const TabId selected=model.selected();
  auto playing=[&](TabId identifier) {
   auto it=runtimes.find(identifier);
-  return it!=runtimes.end() && it->second.video_playing && it->second.user_started_media;
+  return it!=runtimes.end() && it->second.video_playing && it->second.user_started_media && !it->second.immersed;
  };
  if(playing(selected)) { [self requestAutoPiPForTab:selected origin:2]; return; }
  if(workspace.visible_for(selected)) {
@@ -11731,7 +11765,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self autoPiPForVisibleWorkspace];
  // Throttle 120Hz ProMotion wakeups and muted autoplay videos while Slate is in the background.
  for(auto& [tid, rt] : runtimes) {
-  if(rt.engine && !rt.pip_active && rt.auto_pip_origin == 0) {
+  if(rt.engine && !rt.pip_active && rt.auto_pip_origin == 0 && !rt.immersed) {
    rt.engine->set_app_active(false);
   }
  }
@@ -14576,6 +14610,16 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  if(self.sidebarFoot) [self.sidebarFoot updateDoors];
  [self updateSidebarSpacePill];
  const auto id=model.selected(); const auto* tab=model.find(id);
+ if(tab) {
+  SlateChatRecordBrowsingVisit(Text(tab->title), Text(tab->url), tab->incognito);
+ }
+ if(self.chatPanel) {
+  if(tab) {
+   [self.chatPanel updateActiveTabId:tab->id title:Text(tab->title) url:Text(tab->url) favicon:[self iconForTab:*tab] incognito:tab->incognito];
+  } else {
+   [self.chatPanel updateActiveTabId:0 title:@"" url:@"" favicon:nil incognito:NO];
+  }
+ }
  const BOOL tabChanged=self.displayedTab!=id;
  NSString* splitSig=[self currentSplitSignature];
  const BOOL splitChanged=self.displayedSplitLeft!=workspace.left || self.displayedSplitRight!=workspace.right ||
@@ -14832,16 +14876,42 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  }
  if(interacts && model.live(model.selected())) model.note_interaction(model.selected());
 }
+static BOOL SlateAnyWebFullscreenWindowVisible(NSWindow* mainWindow) {
+ for(NSWindow* win in NSApp.windows) {
+  if(!win.isVisible || win == mainWindow) continue;
+  NSString* cls = NSStringFromClass(win.class);
+  if([cls containsString:@"FullScreen"] || [cls containsString:@"Fullscreen"]) return YES;
+ }
+ return NO;
+}
+static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
+ if(!wv) return NO;
+ SEL fsStateSel = NSSelectorFromString(@"fullscreenState");
+ if([wv respondsToSelector:fsStateSel]) {
+  if(reinterpret_cast<NSInteger(*)(id, SEL)>(objc_msgSend)(wv, fsStateSel) != 0) return YES;
+ }
+ for(NSString* selName in @[@"_isInFullscreen", @"isInFullscreen", @"_hasFullScreenWindow"]) {
+  SEL s = NSSelectorFromString(selName);
+  if([wv respondsToSelector:s] && reinterpret_cast<BOOL(*)(id, SEL)>(objc_msgSend)(wv, s)) return YES;
+ }
+ return NO;
+}
 - (void)syncBrowserOcclusion {
+ const BOOL webFsWindowVisible = SlateAnyWebFullscreenWindowVisible(self.window);
  const BOOL windowVisible=self.window && !self.quitting && !self.window.miniaturized &&
-  (self.window.occlusionState & NSWindowOcclusionStateVisible)!=0;
+  ((self.window.occlusionState & NSWindowOcclusionStateVisible)!=0 || webFsWindowVisible);
  if(self.chatPanel) [self.chatPanel setWindowOccluded:!windowVisible];
  const TabId selected=model.selected();
  for(auto& [identifier,item]:runtimes) {
   if(!item.engine) continue;
+  WKWebView* itemWeb = nil;
+  for(NSView* sub in item.host.subviews) {
+   if([sub isKindOfClass:WKWebView.class]) { itemWeb = (WKWebView*)sub; break; }
+  }
+  const BOOL webInFullscreen = item.immersed || SlateWebViewHasNativeFullscreen(itemWeb);
   if(SlateDetachedTabWindow* detached=self.detachedTabs[@(identifier)]) {
-   const BOOL visible=identifier==detached.tabId && detached.window.visible && !detached.window.miniaturized &&
-    (detached.window.occlusionState&NSWindowOcclusionStateVisible)!=0;
+   const BOOL visible=webInFullscreen || (identifier==detached.tabId && detached.window.visible && !detached.window.miniaturized &&
+    (detached.window.occlusionState&NSWindowOcclusionStateVisible)!=0);
    item.engine->set_occluded(!visible);
    if(!visible && !item.audible && !item.pip_active) item.engine->set_media_suspended(YES);
    else if(visible) item.engine->set_media_suspended(NO);
@@ -14849,26 +14919,22 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   }
   BOOL onCall = NO;
   if(@available(macOS 12.0, *)) {
-   for(NSView* sub in item.host.subviews) {
-    if([sub isKindOfClass:WKWebView.class]) {
-     WKWebView* wv = (WKWebView*)sub;
-     if(wv.cameraCaptureState != WKMediaCaptureStateNone ||
-        wv.microphoneCaptureState != WKMediaCaptureStateNone) {
-      onCall = YES;
-      break;
-     }
-    }
+   if(itemWeb && (itemWeb.cameraCaptureState != WKMediaCaptureStateNone ||
+                  itemWeb.microphoneCaptureState != WKMediaCaptureStateNone)) {
+    onCall = YES;
    }
-  }
-  const BOOL keepMedia = item.pip_active || item.auto_pip_origin != 0 || item.audible || onCall;
-  if(item.pip_active || item.auto_pip_origin != 0) {
-   item.engine->set_occluded(NO);
-   item.engine->set_media_suspended(NO);
-   continue;
   }
   const auto* paneTab=model.find(identifier);
   const BOOL show=(workspace.visible_for(selected) ? workspace.contains(identifier) : identifier==selected) &&
    paneTab && paneTab->url!="about:blank";
+  const BOOL inFullscreen = webInFullscreen || (show && webFsWindowVisible);
+  const BOOL keepMedia = inFullscreen || item.pip_active || item.auto_pip_origin != 0 || item.audible || onCall;
+  if(inFullscreen || item.pip_active || item.auto_pip_origin != 0) {
+   if(item.host && item.host.hidden) item.host.hidden = NO;
+   item.engine->set_occluded(NO);
+   item.engine->set_media_suspended(NO);
+   continue;
+  }
   if(!windowVisible) {
    item.engine->set_occluded(YES);
    if(!keepMedia) {
@@ -15909,9 +15975,20 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   };
   events.fullscreen_changed=[weakSelf,identifier](bool on) {
    dispatch_async(dispatch_get_main_queue(), ^{
+    SlateDelegate* s = weakSelf;
     auto it=runtimes.find(identifier);
     if(it!=runtimes.end()) {
      it->second.immersed=on;
+     if(on) {
+      if(it->second.host && it->second.host.hidden) it->second.host.hidden = NO;
+      if(it->second.engine) {
+       it->second.engine->set_occluded(NO);
+       it->second.engine->set_media_suspended(NO);
+       it->second.engine->set_app_active(true);
+      }
+     } else if(s) {
+      [s syncBrowserOcclusion];
+     }
     }
    });
   };
@@ -16177,55 +16254,57 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
                       splitFull:splitFull];
 }
 - (void)extractContextFromTabId:(TabId)tabId
-                     completion:(void(^)(NSString* title, NSString* url, NSString* selection, NSString* bodyText))completion {
+                     completion:(void(^)(SlateChatPageContext* ctx))completion {
  if(!completion) return;
  const auto* tab = model.find(tabId);
- NSString* fallbackTitle = tab && !tab->title.empty() ? Text(tab->title) : @"";
- NSString* fallbackUrl = tab && !tab->url.empty() ? Text(tab->url) : @"";
  WKWebView* web = [self webViewForTab:tabId];
- if(!web || !fallbackUrl.length || [fallbackUrl isEqualToString:@"about:blank"]) {
-  completion(fallbackTitle, fallbackUrl, @"", @"");
+ NSString* liveTitle = web.title.length ? web.title : (tab && !tab->title.empty() ? Text(tab->title) : @"");
+ NSString* liveUrl = web.URL.absoluteString.length ? web.URL.absoluteString : (tab && !tab->url.empty() ? Text(tab->url) : @"");
+ const BOOL incognito = tab ? tab->incognito : NO;
+ if(!web || !liveUrl.length || [liveUrl isEqualToString:@"about:blank"]) {
+  completion(SlateChatBuildSanitizedContext(tabId, nil, liveTitle, liveUrl, incognito));
   return;
  }
- NSString* extractJs = @R"SLATEJS(
-  (function() {
-    try {
-      const title = document.title || '';
-      const url = location.href || '';
-      let selection = '';
-      try { selection = (window.getSelection() ? window.getSelection().toString() : '').trim(); } catch (_) {}
-      const root = document.querySelector('article') ||
-                   document.querySelector('main') ||
-                   document.querySelector('[role="main"]') ||
-                   document.body ||
-                   document.documentElement;
-      let raw = root ? (root.innerText || '') : '';
-      raw = raw.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-      if (raw.length > 12000) raw = raw.slice(0, 12000) + '\n…[truncated]';
-      return { title, url, selection, text: raw };
-    } catch (e) {
-      return { title: document.title || '', url: location.href || '', selection: '', text: '' };
-    }
-  })();
- )SLATEJS";
- auto finish = ^(id result, NSError* error) {
-  (void)error;
-  if([result isKindOfClass:NSDictionary.class]) {
-   NSDictionary* d = (NSDictionary*)result;
-   NSString* t = [d[@"title"] isKindOfClass:NSString.class] && [d[@"title"] length] ? d[@"title"] : fallbackTitle;
-   NSString* u = [d[@"url"] isKindOfClass:NSString.class] && [d[@"url"] length] ? d[@"url"] : fallbackUrl;
-   NSString* sel = [d[@"selection"] isKindOfClass:NSString.class] ? d[@"selection"] : @"";
-   NSString* txt = [d[@"text"] isKindOfClass:NSString.class] ? d[@"text"] : @"";
-   completion(t, u, sel, txt);
-  } else {
-   completion(fallbackTitle, fallbackUrl, @"", @"");
-  }
+ NSString* extractJs = SlateChatPageExtractionJS();
+ auto deliver = ^(id result) {
+  NSDictionary* dict = [result isKindOfClass:NSDictionary.class] ? (NSDictionary*)result : nil;
+  completion(SlateChatBuildSanitizedContext(tabId, dict, liveTitle, liveUrl, incognito));
  };
  if(@available(macOS 11.0, *)) {
-  [web evaluateJavaScript:extractJs inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld] completionHandler:finish];
+  [web callAsyncJavaScript:extractJs arguments:nil inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld] completionHandler:^(id result, NSError* error) {
+   if(!error && [result isKindOfClass:NSDictionary.class]) {
+    deliver(result);
+    return;
+   }
+   // Resilient sync fallback so page context never silently drops if async JS errors on a restricted page
+   NSString* fallbackJs = @"({ title: document.title || '', url: location.href || '', selection: (window.getSelection ? window.getSelection().toString() : ''), bodyMarkdown: (document.body ? (document.body.innerText || '').slice(0, 20000) : ''), viewportExcerpt: '', transcript: '', hasSensitiveFields: false })";
+   [web evaluateJavaScript:fallbackJs inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld] completionHandler:^(id fbRes, NSError* fbErr) {
+    (void)fbErr;
+    deliver(fbRes);
+   }];
+  }];
  } else {
-  [web evaluateJavaScript:extractJs completionHandler:finish];
+  [web evaluateJavaScript:extractJs completionHandler:^(id result, NSError* error) {
+   (void)error;
+   deliver(result);
+  }];
  }
+}
+- (void)askChatGPTFromPage:(NSNotification*)note {
+ (void)note;
+ if(self.quitting) return;
+ [self ensureChatPanel];
+ if(!self.chatPanel) return;
+ const BOOL wasOpen = self.chatPanelOpen;
+ if(!wasOpen) {
+  [self toggleChatPanel:nil];
+ }
+ const double delay = wasOpen ? 0.05 : 0.35;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  if(self.chatPanelOpen && self.chatPanel) {
+   [self.chatPanel attachActiveSelectionOrPage];
+  }
+ });
 }
 - (void)ensureChatPanel {
  if(self.chatPanel || !self.window || !self.window.contentView || !self.chromePlate) return;
@@ -16234,13 +16313,16 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  SlateChatPanel* panel = [[SlateChatPanel alloc] initWithFrame:NSMakeRect(0, 0, initialW, NSHeight(self.chromePlate.bounds))];
  panel.translatesAutoresizingMaskIntoConstraints = NO;
  panel.barColor = self.barColor;
+ panel.spaceSurfaceColor = self.window.backgroundColor;
  panel.chromeAccentColor = [SlateSpacesManager swatchColorForAccentId:[self effectiveAccentId] hex:[self effectiveAccentHex]];
  const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
  panel.plateCornerRadius = isFs ? 8.0 : kPlateRadius;
  [root addSubview:panel positioned:NSWindowAbove relativeTo:self.chromePlate];
 
+ const CGFloat initialInset = isFs ? 5.0 : kPlateInset;
  self.chatPanelWidthConstraint = [panel.widthAnchor constraintEqualToConstant:initialW];
- self.chatPanelTrailingConstraint = [panel.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-(isFs ? 5.0 : kPlateInset)];
+ self.chatPanelTrailingConstraint = [panel.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:(initialW + initialInset + 12.0)];
+ panel.alphaValue = 0.0;
  [NSLayoutConstraint activateConstraints:@[
   self.chatPanelWidthConstraint,
   self.chatPanelTrailingConstraint,
@@ -16278,18 +16360,15 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   SlateDelegate* s = weakSelf;
   if(s && url.length) [s openUrl:url incognito:NO];
  };
- panel.onExtractActivePage = ^(void(^completion)(NSString*, NSString*, NSString*, NSString*)) {
+ panel.onExtractActivePage = ^(void(^completion)(SlateChatPageContext*)) {
   SlateDelegate* s = weakSelf;
-  if(!s) { if(completion) completion(nil, nil, nil, nil); return; }
+  if(!s) { if(completion) completion(nil); return; }
   [s extractContextFromTabId:[s activeBrowserTab] completion:completion];
  };
- panel.onExtractTabById = ^(uint64_t tabId, void(^completion)(NSString*, NSString*, NSString*)) {
+ panel.onExtractTabById = ^(uint64_t tabId, void(^completion)(SlateChatPageContext*)) {
   SlateDelegate* s = weakSelf;
-  if(!s) { if(completion) completion(nil, nil, nil); return; }
-  [s extractContextFromTabId:tabId completion:^(NSString* title, NSString* url, NSString* sel, NSString* body) {
-   (void)sel;
-   if(completion) completion(title, url, body);
-  }];
+  if(!s) { if(completion) completion(nil); return; }
+  [s extractContextFromTabId:tabId completion:completion];
  };
  panel.openTabsProvider = ^NSArray<SlateChatTabInfo*>* {
   SlateDelegate* s = weakSelf;
@@ -16297,11 +16376,15 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   NSMutableArray<SlateChatTabInfo*>* list = [NSMutableArray array];
   const TabId activeId = [s activeBrowserTab];
   for(const auto& tab : model.tabs()) {
-   if(tab.url == "about:blank" || tab.url == "about:blank#popup") continue;
+   // Never expose private/incognito, internal, local-IP, banking, auth, or vault pages in shared tab lists.
+   if(tab.incognito || tab.url == "about:blank" || tab.url == "about:blank#popup") continue;
+   NSString* rawUrl = Text(tab.url);
+   if(!([rawUrl hasPrefix:@"http://"] || [rawUrl hasPrefix:@"https://"])) continue;
+   if(SlateChatIsSensitiveURL(rawUrl, nil)) continue;
    SlateChatTabInfo* info = [[SlateChatTabInfo alloc] init];
    info.tabId = tab.id;
-   info.title = !tab.title.empty() ? Text(tab.title) : Text(tab.url);
-   info.url = Text(tab.url);
+   info.title = !tab.title.empty() ? Text(tab.title) : SlateChatSanitizeURL(rawUrl);
+   info.url = SlateChatSanitizeURL(rawUrl);
    info.selected = (tab.id == activeId);
    info.inSplit = workspace.visible_for(activeId) && workspace.contains(tab.id);
    info.loaded = model.live(tab.id);
@@ -16330,34 +16413,105 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
    }
    NSData* tiff = [image TIFFRepresentation];
    NSBitmapImageRep* rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
-   NSData* png = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
-   if(completion) completion(png, title, url);
+   NSData* imgData = rep ? [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{ NSImageCompressionFactor: @0.82 }] : nil;
+   if(!imgData.length && rep) imgData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+   if(completion) completion(imgData, title, url);
   }];
  };
 
  self.chatPanel = panel;
+ if(const auto* curTab = model.find([self activeBrowserTab])) {
+  [panel updateActiveTabId:curTab->id title:Text(curTab->title) url:Text(curTab->url) favicon:[self iconForTab:*curTab] incognito:curTab->incognito];
+ }
+ [self applyPlateChrome];
  [panel updateChromeAppearance];
 }
 - (IBAction)toggleChatPanel:(id)sender {
  (void)sender;
  if(self.quitting) return;
  [self ensureChatPanel];
- if(!self.chatPanel) return;
+ if(!self.chatPanel || !self.window || !self.window.contentView) return;
+
  self.chatPanelOpen = !self.chatPanelOpen;
- self.chatPanelMenuItem.state = self.chatPanelOpen ? NSControlStateValueOn : NSControlStateValueOff;
- [self.chatPanel setPanelOpen:self.chatPanelOpen];
- [self applyTabLayout:YES];
- [self applyChromeInk];
- if(self.chatPanelOpen) {
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-   if(self.chatPanelOpen) [self.chatPanel focusComposer];
-  });
- } else {
-  const TabId active = [self activeBrowserTab];
-  if(auto it = runtimes.find(active); it != runtimes.end() && it->second.engine) {
-   it->second.engine->focus();
+ const BOOL opening = self.chatPanelOpen;
+ self.chatPanelMenuItem.state = opening ? NSControlStateValueOn : NSControlStateValueOff;
+ if(opening) {
+  if(const auto* curTab = model.find([self activeBrowserTab])) {
+   WKWebView* curWeb = [self webViewForTab:curTab->id];
+   NSString* curTitle = curWeb.title.length ? curWeb.title : Text(curTab->title);
+   NSString* curUrl = curWeb.URL.absoluteString.length ? curWeb.URL.absoluteString : Text(curTab->url);
+   [self.chatPanel updateActiveTabId:curTab->id title:curTitle url:curUrl favicon:[self iconForTab:*curTab] incognito:curTab->incognito];
   }
  }
+ [self applyPlateChrome];
+ [self applyChromeInk];
+
+ const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+ const CGFloat inset = isFs ? 5.0 : kPlateInset;
+ const CGFloat chatGap = 8.0;
+ const CGFloat maxChatW = MAX(320.0, floor(NSWidth(self.window.contentView.bounds) * 0.45));
+ const CGFloat effectiveChatW = MIN(MAX(self.chatPanelWidth > 0 ? self.chatPanelWidth : 400.0, 320.0), MIN(620.0, maxChatW));
+ const CGFloat offscreenTrailing = effectiveChatW + inset + 12.0;
+
+ self.chatPanel.plateCornerRadius = isFs ? 8.0 : kPlateRadius;
+ self.chatPanelWidthConstraint.constant = effectiveChatW;
+ [self.chatPanel updateChromeAppearance];
+
+ const BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+ const NSUInteger gen = ++self.chatPanelAnimGen;
+
+ if(reduceMotion) {
+  self.chatPanelAnimating = NO;
+  [self.chatPanel setPanelOpen:opening];
+  self.chatPanel.alphaValue = opening ? 1.0 : 0.0;
+  self.plateTrailing.constant = opening ? -(inset + effectiveChatW + chatGap) : -inset;
+  self.chatPanelTrailingConstraint.constant = opening ? -inset : offscreenTrailing;
+  [self.window.contentView layoutSubtreeIfNeeded];
+  if(opening) {
+   [self.chatPanel focusComposer];
+  } else {
+   const TabId active = [self activeBrowserTab];
+   if(auto it = runtimes.find(active); it != runtimes.end() && it->second.engine) it->second.engine->focus();
+  }
+  return;
+ }
+
+ self.chatPanelAnimating = YES;
+ if(opening && self.chatPanel.hidden) {
+  self.chatPanelTrailingConstraint.constant = offscreenTrailing;
+  self.chatPanel.alphaValue = 0.0;
+  [self.chatPanel setPanelOpen:YES];
+  [self.window.contentView layoutSubtreeIfNeeded];
+ } else if(opening) {
+  [self.chatPanel setPanelOpen:YES];
+ }
+
+ __weak SlateDelegate* weakSelf = self;
+ [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+  ctx.duration = opening ? 0.34 : 0.25;
+  ctx.timingFunction = opening
+   ? [CAMediaTimingFunction functionWithControlPoints:0.19f :1.0f :0.22f :1.0f]
+   : [CAMediaTimingFunction functionWithControlPoints:0.25f :0.92f :0.32f :1.0f];
+  ctx.allowsImplicitAnimation = YES;
+  self.plateTrailing.animator.constant = opening ? -(inset + effectiveChatW + chatGap) : -inset;
+  self.chatPanelTrailingConstraint.animator.constant = opening ? -inset : offscreenTrailing;
+  self.chatPanel.animator.alphaValue = opening ? 1.0 : 0.0;
+  [self.window.contentView layoutSubtreeIfNeeded];
+ } completionHandler:^{
+  SlateDelegate* s = weakSelf;
+  if(!s || s.chatPanelAnimGen != gen) return;
+  s.chatPanelAnimating = NO;
+  [s applyPlateChrome];
+  if(s.chatPanelOpen) {
+   [s.chatPanel focusComposer];
+  } else {
+   [s.chatPanel setPanelOpen:NO];
+   const TabId active = [s activeBrowserTab];
+   if(auto it = runtimes.find(active); it != runtimes.end() && it->second.engine) {
+    it->second.engine->focus();
+   }
+  }
+ }];
 }
 - (BOOL)loadCredentialsWhenRequested {
  if(credentials) return YES;
@@ -16613,6 +16767,9 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  for(NSString* key in [self.omniboxDrafts.allKeys copy]) if([key hasSuffix:suffix]) [self.omniboxDrafts removeObjectForKey:key];
  SlateDetachedTabWindow* detached=self.detachedTabs[@(identifier)];
  const auto closeReason=model.close_reason(identifier);
+ if(self.chatPanel && closeReason!=slate::CloseReason::Discard) {
+  [self.chatPanel discardSessionForTabId:identifier];
+ }
  if(detached && closeReason!=slate::CloseReason::Discard) {
   [self.detachedTabs removeObjectForKey:@(identifier)];
   [detached removeTab:identifier];

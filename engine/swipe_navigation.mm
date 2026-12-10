@@ -826,8 +826,32 @@ static constexpr CGFloat kSwipeListStep = 22.0;
   }
 }
 
+- (void)slateAskChatGPTClicked:(id)sender {
+  (void)sender;
+  [NSNotificationCenter.defaultCenter postNotificationName:@"SlateAskChatGPTFromPageNotification" object:self];
+}
+
 - (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)event {
   [super willOpenMenu:menu withEvent:event];
+
+  // Add "Ask ChatGPT" on regular web pages (excluding ChatGPT itself and internal pages).
+  NSURL* pageURL = self.URL;
+  NSString* pageScheme = pageURL.scheme.lowercaseString;
+  NSString* pageHost = pageURL.host.lowercaseString ?: @"";
+  if (([pageScheme isEqualToString:@"http"] || [pageScheme isEqualToString:@"https"]) &&
+      ![pageHost isEqualToString:@"chatgpt.com"] && ![pageHost hasSuffix:@".chatgpt.com"]) {
+    NSMenuItem* askItem = [[NSMenuItem alloc] initWithTitle:@"Ask Assistant"
+                                                     action:@selector(slateAskChatGPTClicked:)
+                                              keyEquivalent:@""];
+    askItem.target = self;
+    if (@available(macOS 11.0, *)) {
+      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightRegular];
+      askItem.image = [[NSImage imageWithSystemSymbolName:@"bubble.left" accessibilityDescription:@"Ask Assistant"] imageWithSymbolConfiguration:cfg];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItem:askItem];
+  }
+
   if (!self.onPeekContextLink || !self.contextLinkURL.length) return;
   const NSTimeInterval age = [NSDate timeIntervalSinceReferenceDate] - self.contextLinkTime;
   if (age < 0.0 || age > 3.0) return;

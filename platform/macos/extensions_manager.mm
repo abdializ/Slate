@@ -807,7 +807,15 @@ API_AVAILABLE(macos(15.4))
     if (completion) completion(nil, err);
     return;
   }
-  NSString* extId = preferredId.length ? preferredId.lowercaseString : NSUUID.UUID.UUIDString.lowercaseString;
+  NSString* rawId = preferredId.length ? preferredId.lowercaseString : NSUUID.UUID.UUIDString.lowercaseString;
+  NSMutableString* cleanId = [NSMutableString stringWithCapacity:MIN(rawId.length, (NSUInteger)64)];
+  for (NSUInteger i = 0; i < rawId.length && cleanId.length < 64; ++i) {
+    unichar c = [rawId characterAtIndex:i];
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+      [cleanId appendFormat:@"%C", c];
+    }
+  }
+  NSString* extId = cleanId.length ? cleanId : NSUUID.UUID.UUIDString.lowercaseString;
   // Replace existing installation with same Chrome Web Store ID cleanly.
   SlateExtensionRecord* existing = [self recordForId:extId];
   BOOL prevAllowPrivate = existing ? existing.allowInPrivate : NO;
@@ -822,6 +830,20 @@ API_AVAILABLE(macos(15.4))
   if (![fm copyItemAtPath:manifestDir toPath:destDir error:&copyErr]) {
     if (completion) completion(nil, copyErr);
     return;
+  }
+  // Security: Strip any symlinks inside the unpacked extension pointing outside destDir (Zip-Symlink protection)
+  NSString* resolvedRoot = [destDir stringByResolvingSymlinksInPath];
+  NSString* rootPrefix = [resolvedRoot hasSuffix:@"/"] ? resolvedRoot : [resolvedRoot stringByAppendingString:@"/"];
+  NSDirectoryEnumerator<NSString*>* symEnum = [fm enumeratorAtPath:destDir];
+  for (NSString* rel in symEnum) {
+    NSString* fullPath = [destDir stringByAppendingPathComponent:rel];
+    NSDictionary* attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+    if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+      NSString* targetResolved = [fullPath stringByResolvingSymlinksInPath];
+      if (![targetResolved hasPrefix:rootPrefix] && ![targetResolved isEqualToString:resolvedRoot]) {
+        [fm removeItemAtPath:fullPath error:nil];
+      }
+    }
   }
   NSString* sidePanelPath = [self normalizeManifestAtDirectory:destDir];
 
@@ -1113,21 +1135,35 @@ API_AVAILABLE(macos(15.4))
 - (void)userContentController:(WKUserContentController*)userContentController didReceiveScriptMessage:(WKScriptMessage*)message {
   (void)userContentController;
   if ([message.name isEqualToString:@"slateExtShim"] && [message.body isKindOfClass:[NSDictionary class]]) {
-    [self handleShimMessage:(NSDictionary*)message.body fromWebView:message.webView];
+    [self handleShimMessage:(NSDictionary*)message.body fromWebView:message.webView frameURL:message.frameInfo.request.URL];
   }
 }
 
-- (void)handleShimMessage:(NSDictionary*)body fromWebView:(WKWebView*)webView {
+- (void)handleShimMessage:(NSDictionary*)body fromWebView:(WKWebView*)webView frameURL:(NSURL* _Nullable)frameURL {
   NSString* reqId = [body[@"reqId"] isKindOfClass:[NSString class]] ? body[@"reqId"] : @"";
   NSString* op = [body[@"op"] isKindOfClass:[NSString class]] ? body[@"op"] : @"";
-  NSString* extOrigin = [body[@"extOrigin"] isKindOfClass:[NSString class]] ? body[@"extOrigin"] : @"";
   NSDictionary* params = [body[@"params"] isKindOfClass:[NSDictionary class]] ? body[@"params"] : @{};
-  SlateExtensionRecord* rec = [self recordForExtensionOrigin:extOrigin];
+
+  // Security: Only authenticated extension pages (never untrusted http/https/file web pages) may invoke the extension shim.
+  NSURL* trustedURL = frameURL ?: webView.URL;
+  NSString* callerScheme = trustedURL.scheme.lowercaseString ?: @"";
+  const BOOL isExtensionOrigin = [callerScheme isEqualToString:@"webkit-extension"] ||
+                                 [callerScheme isEqualToString:@"safari-web-extension"] ||
+                                 [callerScheme isEqualToString:@"chrome-extension"];
+  if (!isExtensionOrigin) return;
+
+  SlateExtensionRecord* rec = [self recordForExtensionOrigin:trustedURL.absoluteString];
+  if (!rec) {
+    [self replyShimToWebView:webView reqId:reqId result:nil error:@"Extension context not found"];
+    return;
+  }
 
   if ([op isEqualToString:@"offscreen.create"]) {
-    if (!rec) { [self replyShimToWebView:webView reqId:reqId result:nil error:@"Extension context not found"]; return; }
     NSString* relUrl = [params[@"url"] isKindOfClass:[NSString class]] ? params[@"url"] : @"";
-    if (!relUrl.length) { [self replyShimToWebView:webView reqId:reqId result:nil error:@"Missing offscreen url"]; return; }
+    if (!relUrl.length || [relUrl containsString:@".."] || [relUrl containsString:@"://"]) {
+      [self replyShimToWebView:webView reqId:reqId result:nil error:@"Invalid offscreen url"];
+      return;
+    }
     if (@available(macOS 15.4, *)) {
       WKWebExtensionContext* ctx = (WKWebExtensionContext*)rec.webExtensionContext;
       while ([relUrl hasPrefix:@"/"]) relUrl = [relUrl substringFromIndex:1];
@@ -1143,26 +1179,26 @@ API_AVAILABLE(macos(15.4))
       return;
     }
   } else if ([op isEqualToString:@"offscreen.close"]) {
-    if (rec && _offscreenWebViews[rec.identifier]) {
+    if (_offscreenWebViews[rec.identifier]) {
       [_offscreenWebViews[rec.identifier] loadHTMLString:@"" baseURL:nil];
       [_offscreenWebViews removeObjectForKey:rec.identifier];
     }
     [self replyShimToWebView:webView reqId:reqId result:@YES error:nil];
     return;
   } else if ([op isEqualToString:@"offscreen.has"]) {
-    BOOL has = (rec != nil) && (_offscreenWebViews[rec.identifier] != nil);
+    BOOL has = (_offscreenWebViews[rec.identifier] != nil);
     [self replyShimToWebView:webView reqId:reqId result:@(has) error:nil];
     return;
   } else if ([op isEqualToString:@"sidePanel.open"]) {
-    if (rec) {
-      NSString* path = [params[@"path"] isKindOfClass:[NSString class]] ? params[@"path"] : nil;
-      [self openSidePanelForExtensionId:rec.identifier path:path];
-    }
+    NSString* path = [params[@"path"] isKindOfClass:[NSString class]] ? params[@"path"] : nil;
+    if (path.length && ([path containsString:@".."] || [path containsString:@"://"])) path = nil;
+    [self openSidePanelForExtensionId:rec.identifier path:path];
     [self replyShimToWebView:webView reqId:reqId result:@YES error:nil];
     return;
   } else if ([op isEqualToString:@"sidePanel.setOptions"]) {
-    if (rec && [params[@"path"] isKindOfClass:[NSString class]] && [params[@"path"] length]) {
-      rec.sidePanelPath = params[@"path"];
+    NSString* path = [params[@"path"] isKindOfClass:[NSString class]] ? params[@"path"] : nil;
+    if (path.length && ![path containsString:@".."] && ![path containsString:@"://"]) {
+      rec.sidePanelPath = path;
       [self saveRegistry];
     }
     [self replyShimToWebView:webView reqId:reqId result:@YES error:nil];
@@ -1170,8 +1206,8 @@ API_AVAILABLE(macos(15.4))
   } else if ([op isEqualToString:@"identity.launchWebAuthFlow"]) {
     NSString* authUrlStr = [params[@"url"] isKindOfClass:[NSString class]] ? params[@"url"] : @"";
     NSURL* authURL = [NSURL URLWithString:authUrlStr];
-    if (!authURL) {
-      [self replyShimToWebView:webView reqId:reqId result:nil error:@"Invalid auth URL"];
+    if (!authURL || ![authURL.scheme.lowercaseString isEqualToString:@"https"]) {
+      [self replyShimToWebView:webView reqId:reqId result:nil error:@"Auth URL must use https://"];
       return;
     }
     __weak SlateExtensionsManager* weakSelf = self;

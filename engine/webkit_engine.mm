@@ -262,6 +262,31 @@ static NSString* SlatePeekAndContextScriptSource(NSString* initialMod) {
   })();)SLATEJS", initialMod ?: @"shift"];
 }
 
+static BOOL SlateWebViewIsInFullscreen(WKWebView* webView) {
+  if (!webView) return NO;
+  // macOS 16+ public WKWebView.fullscreenState (0 = NotInFullscreen; 1/2/3 = Entering/In/Exiting)
+  SEL fsStateSel = NSSelectorFromString(@"fullscreenState");
+  if ([webView respondsToSelector:fsStateSel]) {
+    NSInteger st = reinterpret_cast<NSInteger (*)(id, SEL)>(objc_msgSend)(webView, fsStateSel);
+    if (st != 0) return YES;
+  }
+  for (NSString* selName in @[@"_isInFullscreen", @"isInFullscreen", @"_hasFullScreenWindow"]) {
+    SEL s = NSSelectorFromString(selName);
+    if ([webView respondsToSelector:s]) {
+      if (reinterpret_cast<BOOL (*)(id, SEL)>(objc_msgSend)(webView, s)) return YES;
+    }
+  }
+  // WebKit's native element/video fullscreen spawns a WKFullScreenWindow on top of the browser window.
+  for (NSWindow* win in NSApp.windows) {
+    if (!win.isVisible) continue;
+    NSString* cls = NSStringFromClass(win.class);
+    if ([cls containsString:@"FullScreen"] || [cls containsString:@"Fullscreen"]) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
 @interface SlateWebNavigationDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler> {
   slate::PiPState pipState_;
 }
@@ -269,6 +294,7 @@ static NSString* SlatePeekAndContextScriptSource(NSString* initialMod) {
 @property (nonatomic, weak) WKWebView* webView;
 @property (nonatomic, strong) NSMutableDictionary<NSString*, NSDictionary*>* mediaFrames;
 @property (nonatomic, assign) BOOL incognito;
+@property (nonatomic, assign) BOOL inFullscreen;
 @property (nonatomic, assign) BOOL pageThemeReported;
 @property (nonatomic, strong) NSURL* imageMenuURL;
 @property (nonatomic, strong) SlateFaviconRequest* faviconRequest;
@@ -350,6 +376,10 @@ static NSString* SlatePeekAndContextScriptSource(NSString* initialMod) {
   ++self.navigationGeneration;
   [self.mediaFrames removeAllObjects];
   pipState_.clear_frames();
+  if (self.inFullscreen) {
+    self.inFullscreen = NO;
+    if (self.events && self.events->fullscreen_changed) self.events->fullscreen_changed(false);
+  }
   self.pageThemeReported = NO;
   if (self.events && self.events->theme_color_changed) self.events->theme_color_changed("");
   fprintf(stderr, "SLATE_NAV_START url=%s\n", webView.URL.absoluteString.UTF8String ?: "nil");
@@ -536,7 +566,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   // Security: Disallow remote web content from navigating to local file:// resources
   if (targetUrl.isFileURL) {
     if (!webView.URL.isFileURL && !(navigationAction.targetFrame.isMainFrame && [targetUrl isEqual:self.typedFileURL])) {
-      fprintf(stderr, "SLATE_BLOCKED_LOCAL_FILE_NAV url=%s\n", urlStr.UTF8String ?: "nil");
+      fprintf(stderr, "SLATE_BLOCKED_LOCAL_FILE_NAV\n");
       decisionHandler(WKNavigationActionPolicyCancel);
       return;
     }
@@ -582,8 +612,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       ![scheme isEqualToString:@"safari-web-extension"] &&
       ![scheme isEqualToString:@"chrome-extension"] &&
       !targetUrl.isFileURL) {
-    fprintf(stderr, "SLATE_BLOCKED_EXTERNAL_SCHEME scheme=%s url=%s\n",
-            scheme.UTF8String ?: "nil", urlStr.UTF8String ?: "nil");
+    fprintf(stderr, "SLATE_BLOCKED_EXTERNAL_SCHEME scheme=%s\n", scheme.UTF8String ?: "nil");
     decisionHandler(WKNavigationActionPolicyCancel);
     return;
   }
@@ -593,7 +622,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     if (slate::WebKitShields::Shared().IsEnabledForIncognito(self.incognito)) {
       NSString* reqHost = targetUrl.host.lowercaseString;
       if (slate::WebKitShields::Shared().IsAdOrTrackerHost(reqHost)) {
-        fprintf(stderr, "SLATE_BLOCKED_AD_SUBFRAME url=%s\n", urlStr.UTF8String ?: "nil");
+        fprintf(stderr, "SLATE_BLOCKED_AD_SUBFRAME host=%s\n", reqHost.UTF8String ?: "nil");
         decisionHandler(WKNavigationActionPolicyCancel);
         return;
       }
@@ -888,12 +917,25 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
   if ([message.name isEqualToString:@"slateExtShim"]) {
     if (message.webView != self.webView || ![message.body isKindOfClass:[NSDictionary class]]) return;
-    [[SlateExtensionsManager sharedManager] handleShimMessage:(NSDictionary*)message.body fromWebView:self.webView];
+    NSURL* frameURL = message.frameInfo.request.URL;
+    NSString* fScheme = frameURL.scheme.lowercaseString ?: @"";
+    if (![fScheme isEqualToString:@"webkit-extension"] &&
+        ![fScheme isEqualToString:@"safari-web-extension"] &&
+        ![fScheme isEqualToString:@"chrome-extension"]) {
+      return;
+    }
+    [[SlateExtensionsManager sharedManager] handleShimMessage:(NSDictionary*)message.body fromWebView:self.webView frameURL:frameURL];
     return;
   }
 
   if ([message.name isEqualToString:@"slateWebStore"]) {
-    if (message.webView != self.webView || ![message.body isKindOfClass:[NSDictionary class]]) return;
+    if (!message.frameInfo.isMainFrame || message.webView != self.webView || ![message.body isKindOfClass:[NSDictionary class]]) return;
+    NSURL* storeURL = message.frameInfo.request.URL;
+    NSString* storeHost = storeURL.host.lowercaseString ?: @"";
+    if (![storeURL.scheme.lowercaseString isEqualToString:@"https"] ||
+        (![storeHost isEqualToString:@"chromewebstore.google.com"] && ![storeHost isEqualToString:@"chrome.google.com"])) {
+      return;
+    }
     NSDictionary* dict = (NSDictionary*)message.body;
     NSString* op = [dict[@"op"] isKindOfClass:[NSString class]] ? dict[@"op"] : @"";
     NSString* extId = [dict[@"id"] isKindOfClass:[NSString class]] ? dict[@"id"] : @"";
@@ -1064,7 +1106,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     if(pipChanged && self.events && self.events->pip_changed) self.events->pip_changed(pipState_.active());
     if ([dict[@"removed"] boolValue]) [self.mediaFrames removeObjectForKey:frameId];
     else self.mediaFrames[frameId] = dict;
-    BOOL audible = NO, video = NO, hasVideo = NO, userStarted = NO;
+    BOOL audible = NO, video = NO, hasVideo = NO, userStarted = NO, anyFullscreen = NO;
     int width = 0, height = 0;
     double bestScore = -1;
     NSString* primaryFrame = @"";
@@ -1074,11 +1116,18 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       video |= [frame[@"video"] boolValue];
       hasVideo |= [frame[@"has_video"] boolValue];
       userStarted |= [frame[@"user_started"] boolValue];
+      anyFullscreen |= [frame[@"fullscreen"] boolValue];
       if ([frame[@"candidate_score"] doubleValue] > bestScore && [frame[@"video"] boolValue]) {
         bestScore = [frame[@"candidate_score"] doubleValue];
         primaryFrame = candidateId;
         width = [frame[@"width"] intValue];
         height = [frame[@"height"] intValue];
+      }
+    }
+    if (anyFullscreen != self.inFullscreen) {
+      self.inFullscreen = anyFullscreen;
+      if (self.events && self.events->fullscreen_changed) {
+        self.events->fullscreen_changed(anyFullscreen);
       }
     }
     if (self.events && self.events->media_ui_changed) {
@@ -1174,6 +1223,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       }
     } else if ([kind isEqualToString:@"fullscreen"]) {
       BOOL on = [body[@"on"] boolValue];
+      self.inFullscreen = on;
       if (self.events && self.events->fullscreen_changed) {
         self.events->fullscreen_changed(on);
       }
@@ -2413,6 +2463,9 @@ class WebKitEngine final : public BrowserEngine {
   }
 
   void set_occluded(bool occluded) override {
+    if (occluded && ((delegate_ && delegate_.inFullscreen) || SlateWebViewIsInFullscreen(web_view_))) {
+      occluded = false;
+    }
     if (occluded_ == occluded) return;
     occluded_ = occluded;
     if (!occluded_ && media_suspended_) {
@@ -2432,7 +2485,12 @@ class WebKitEngine final : public BrowserEngine {
   }
 
   void set_media_suspended(bool suspended) override {
-    if (media_suspended_ == suspended || !web_view_ || closed_) return;
+    if (!web_view_ || closed_) return;
+    // Never suspend media playback while the page/video is in native fullscreen.
+    if (suspended && ((delegate_ && delegate_.inFullscreen) || SlateWebViewIsInFullscreen(web_view_))) {
+      suspended = false;
+    }
+    if (media_suspended_ == suspended) return;
     if (@available(macOS 12.0, *)) {
       if (suspended &&
           (web_view_.cameraCaptureState != WKMediaCaptureStateNone ||
@@ -2447,6 +2505,9 @@ class WebKitEngine final : public BrowserEngine {
   }
 
   void set_app_active(bool active) override {
+    if (!active && ((delegate_ && delegate_.inFullscreen) || SlateWebViewIsInFullscreen(web_view_))) {
+      return;
+    }
     if (app_active_ == active) return;
     app_active_ = active;
     if (!web_view_ || closed_) return;
@@ -2457,7 +2518,7 @@ class WebKitEngine final : public BrowserEngine {
     if (@available(macOS 11.0, *)) {
       NSString* js = active
         ? @"(function(){try{if(typeof window.__slateSetAppFocused==='function'){window.__slateSetAppFocused(true);return;}var vs=document.getElementsByTagName('video');for(var i=0;i<vs.length;i++){var v=vs[i];if(v&&v.__slateAppPaused){v.__slateAppPaused=false;if(v.paused&&!v.ended){var p=v.play();if(p&&p.catch)p.catch(function(){});}}}}catch(e){}})();"
-        : @"(function(){try{if(typeof window.__slateSetAppFocused==='function'){window.__slateSetAppFocused(false);return;}var vs=document.getElementsByTagName('video');for(var i=0;i<vs.length;i++){var v=vs[i];if(!v||v.paused||v.ended)continue;if(document.pictureInPictureElement===v||v.webkitPresentationMode==='picture-in-picture')continue;if(v.muted||v.volume===0){v.__slateAppPaused=true;v.pause();}}}catch(e){}})();";
+        : @"(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement)return;if(typeof window.__slateSetAppFocused==='function'){window.__slateSetAppFocused(false);return;}var vs=document.getElementsByTagName('video');for(var i=0;i<vs.length;i++){var v=vs[i];if(!v||v.paused||v.ended)continue;if(document.pictureInPictureElement===v||v.webkitPresentationMode==='picture-in-picture'||v.webkitPresentationMode==='fullscreen'||v.webkitDisplayingFullscreen)continue;if(v.muted||v.volume===0){v.__slateAppPaused=true;v.pause();}}}catch(e){}})();";
       [web_view_ evaluateJavaScript:js
                            inFrame:nil
                     inContentWorld:[WKContentWorld defaultClientWorld]

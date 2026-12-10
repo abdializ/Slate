@@ -45,6 +45,8 @@
 - (void)applyPlateChrome;
 - (void)persistUiPrefs;
 - (void)rebuildAccentMenu;
+- (NSString*)effectiveAccentId;
+- (NSString*)effectiveAccentHex;
 - (void)refresh;
 - (void)switchSpaceToId:(NSString*)newSpaceId;
 - (void)askNewSpace:(id)sender;
@@ -273,6 +275,7 @@
 @property (nonatomic, strong) NSMutableArray<SlateSettingsRailButton*>* railButtons;
 @property (nonatomic, strong) NSMutableArray<SlateThemeSwatchButton*>* swatchButtons;
 @property (nonatomic, strong) NSTextField* activeAccentLabel;
+@property (nonatomic, assign) BOOL attachedToColorPanel;
 @property (nonatomic, strong) NSSegmentedControl* appearanceSegment;
 @property (nonatomic, strong) NSSegmentedControl* tabStyleSegment;
 @property (nonatomic, strong) NSSwitch* switch120Hz;
@@ -335,6 +338,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     _swatchButtons = [NSMutableArray array];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(extensionsDidChange:) name:SlateExtensionsDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(spacesDidChange:) name:SlateSpacesDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(colorPanelOrSelfWillClose:) name:NSWindowWillCloseNotification object:self];
     [self setupLayout];
   }
   return self;
@@ -501,12 +505,16 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 }
 
 - (void)updateSwatches {
-  NSString* currentAccent = self.slateDelegate.accentId ?: @"slate";
+  NSString* currentAccent = [self.slateDelegate effectiveAccentId] ?: self.slateDelegate.accentId ?: @"slate";
   NSString* activeName = @"Custom";
   for (SlateThemeSwatchButton* b in _swatchButtons) {
     BOOL match = [b.accentKey isEqualToString:currentAccent];
     [b setIsSelectedSwatch:match];
     if (match) activeName = b.accentTitle;
+  }
+  if ([currentAccent isEqualToString:@"custom"]) {
+    NSString* hex = [self.slateDelegate effectiveAccentHex];
+    activeName = hex.length ? [NSString stringWithFormat:@"Custom (%@)", hex] : @"Custom";
   }
   if (_activeAccentLabel) {
     _activeAccentLabel.stringValue = activeName;
@@ -795,8 +803,23 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [self.slateDelegate persistUiPrefs];
 }
 
+- (void)detachColorPanelTarget {
+  if (!_attachedToColorPanel || ![NSColorPanel sharedColorPanelExists]) return;
+  _attachedToColorPanel = NO;
+  NSColorPanel* panel = [NSColorPanel sharedColorPanel];
+  [panel setTarget:nil];
+  [panel setAction:nil];
+}
+
+- (void)colorPanelOrSelfWillClose:(NSNotification*)note {
+  if (note.object == self || ([NSColorPanel sharedColorPanelExists] && note.object == [NSColorPanel sharedColorPanel])) {
+    [self detachColorPanelTarget];
+  }
+}
+
 - (void)swatchClicked:(SlateThemeSwatchButton*)sender {
   if (!self.slateDelegate) return;
+  [self detachColorPanelTarget];
   self.slateDelegate.accentId = sender.accentKey;
   self.slateDelegate.accentHex = @"";
   self.slateDelegate.accentHex2 = @"";
@@ -813,21 +836,43 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 }
 
 - (void)chooseCustomColor:(id)sender {
+  (void)sender;
   NSColorPanel* panel = [NSColorPanel sharedColorPanel];
-  panel.target = self;
-  panel.action = @selector(customColorChanged:);
+  // Temporarily detach action while initializing panel color so opening it never clobbers the accent.
+  panel.target = nil;
+  panel.action = nil;
+  if (self.slateDelegate) {
+    NSColor* cur = [SlateSpacesManager swatchColorForAccentId:[self.slateDelegate effectiveAccentId]
+                                                          hex:[self.slateDelegate effectiveAccentHex]];
+    if (cur) panel.color = cur;
+  }
+  panel.continuous = YES;
+  [panel setTarget:self];
+  [panel setAction:@selector(customColorChanged:)];
+  _attachedToColorPanel = YES;
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowWillCloseNotification object:panel];
+  [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(colorPanelOrSelfWillClose:) name:NSWindowWillCloseNotification object:panel];
   [panel makeKeyAndOrderFront:nil];
 }
 
 - (void)customColorChanged:(NSColorPanel*)panel {
-  if (!self.slateDelegate) return;
+  if (!self.slateDelegate || !panel) return;
+  // Ignore programmatic setColor: pushes from NSTextView/updateFontPanel when the color panel isn't actively being used.
+  if (!panel.isVisible) {
+    [self detachColorPanelTarget];
+    return;
+  }
+  if (!panel.isKeyWindow && [NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class]) {
+    return;
+  }
   NSColor* col = [panel.color colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: panel.color;
   NSString* hex = [NSString stringWithFormat:@"#%02X%02X%02X",
-                   (int)(col.redComponent * 255),
-                   (int)(col.greenComponent * 255),
-                   (int)(col.blueComponent * 255)];
+                   (int)llround(col.redComponent * 255.0),
+                   (int)llround(col.greenComponent * 255.0),
+                   (int)llround(col.blueComponent * 255.0)];
   self.slateDelegate.accentId = @"custom";
   self.slateDelegate.accentHex = hex;
+  self.slateDelegate.accentHex2 = @"";
   if (![SlateSpacesManager sharedManager].spacesFollowAppearance) {
     SlateSpace* cur = [[SlateSpacesManager sharedManager] currentSpace];
     if (cur) {

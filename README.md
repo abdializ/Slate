@@ -48,7 +48,7 @@ See [resource lifecycle and safety](docs/RESOURCE_SAFETY.md) for the current imp
 
 ## Everyday browsing
 
-Slate includes horizontal and vertical tabs, persistent split groups, [Spaces](docs/SPACES.md), [Tab Groups](docs/TAB_GROUPS.md), [Link Peek](docs/PEEK.md), an enhanced [Omnibox](docs/OMNIBOX.md) (instant calculator/unit converter, `!bangs`, site search, and Switch to Tab), dedicated [History](docs/HISTORY.md) (`slate://history`, `⌘Y`) with granular single/batch/time-range deletion, instant native Picture-in-Picture, bookmarks, downloads, and local content blocking (including WebKit-hardened Twitch stream ad blocking). WebKit tabs automatically throttle background refresh rate and muted autoplay feeds to reduce idle energy use, lock viewport scroll edges cleanly against loose overscroll, and resolve raster PNG favicons via multi-candidate fallback loading.
+Slate includes horizontal and vertical tabs, persistent split groups, [Spaces](docs/SPACES.md), [Tab Groups](docs/TAB_GROUPS.md), [Link Peek](docs/PEEK.md), native [Slate AI](docs/SLATE_AI.md) (`⌘⇧A`, zero-WebView drawer with live page/transcript context, Mac file/PDF/screenshot uploads, document export, and local memory), an enhanced [Omnibox](docs/OMNIBOX.md) (instant calculator/unit converter, `!bangs`, site search, and Switch to Tab), dedicated [History](docs/HISTORY.md) (`slate://history`, `⌘Y`) with granular single/batch/time-range deletion, instant native Picture-in-Picture, bookmarks, downloads, and local content blocking (including WebKit-hardened Twitch stream ad blocking). WebKit tabs automatically throttle background refresh rate and muted autoplay feeds to reduce idle energy use, lock viewport scroll edges cleanly against loose overscroll, and resolve raster PNG favicons via multi-candidate fallback loading.
 
 ## Build
 
@@ -91,7 +91,7 @@ The verification command runner is disabled by default. Regression runs use fres
 
 This repository contains application source, public filter lists, and synthetic test fixtures. It excludes personal browser data, cookies, saved passwords, API keys, signing certificates, local build artifacts, and historical development logs. Security features and their tests remain part of the application.
 
-The browser stores personal browsing data locally at runtime. Keep local browser profiles and signing material outside Git. See [security architecture](docs/SECURITY.md), [password storage](docs/PASSWORDS.md), [Apple Passwords and passkeys](docs/APPLE_PASSWORDS.md), and [ad-block architecture](docs/ADBLOCK_MEDIA_ARCHITECTURE.md) for implementation details.
+The browser stores personal browsing data locally at runtime. Keep local browser profiles and signing material outside Git. See [security architecture](docs/SECURITY.md), [Slate AI](docs/SLATE_AI.md), [password storage](docs/PASSWORDS.md), [Apple Passwords and passkeys](docs/APPLE_PASSWORDS.md), and [ad-block architecture](docs/ADBLOCK_MEDIA_ARCHITECTURE.md) for implementation details.
 
 ## Source layout
 

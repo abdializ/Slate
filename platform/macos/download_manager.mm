@@ -641,8 +641,8 @@ static BOOL IsUnfinished(SlateDownloadItem* item) {
  (void)download; (void)response;
  NSString* scheme = request.URL.scheme.lowercaseString;
  BOOL allow = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
- fprintf(stderr, "SLATE_DOWNLOAD_REDIRECT allow=%d url=%s\n",
-         allow ? 1 : 0, request.URL.absoluteString.UTF8String ?: "nil");
+ fprintf(stderr, "SLATE_DOWNLOAD_REDIRECT allow=%d host=%s://%s\n",
+         allow ? 1 : 0, scheme.UTF8String ?: "nil", request.URL.host.UTF8String ?: "nil");
  decisionHandler(allow ? WKDownloadRedirectPolicyAllow : WKDownloadRedirectPolicyCancel);
 }
 

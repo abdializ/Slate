@@ -82,13 +82,10 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
       }
     }
     let anyPip = !!document.pictureInPictureElement;
-    if (!anyPip) {
-      for (const v of videos) {
-        if (v.webkitPresentationMode === 'picture-in-picture') {
-          anyPip = true;
-          break;
-        }
-      }
+    let anyFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    for (const v of videos) {
+      if (v.webkitPresentationMode === 'picture-in-picture') anyPip = true;
+      if (v.webkitPresentationMode === 'fullscreen' || v.webkitDisplayingFullscreen) anyFullscreen = true;
     }
     const data = {
       frame_id: frameId,
@@ -99,7 +96,8 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
       candidate_score: video ? candidateScore(video) : -1,
       width: video ? video.videoWidth : 0,
       height: video ? video.videoHeight : 0,
-      pip: anyPip
+      pip: anyPip,
+      fullscreen: anyFullscreen
     };
     const key = JSON.stringify(data);
     if (key === last) return;
@@ -134,7 +132,8 @@ inline constexpr char kMediaMonitorJs[] = R"JS(
     report();
   }, true);
   for (const name of ['pause', 'ended', 'volumechange', 'loadedmetadata',
-                      'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged'])
+                      'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged',
+                      'fullscreenchange', 'webkitfullscreenchange', 'webkitbeginfullscreen', 'webkitendfullscreen'])
     document.addEventListener(name, report, true);
   window.addEventListener('pagehide', function () {
     if (pendingReport) { clearTimeout(pendingReport); pendingReport = 0; }

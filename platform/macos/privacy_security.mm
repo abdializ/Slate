@@ -136,11 +136,10 @@ static NSString* const kProxyKeychainAccount = @"incognito-proxy-password";
       nw_proxy_config_set_username_and_password(config, user.UTF8String, pass.UTF8String);
     }
     nw_proxy_config_set_failover_allowed(config, ![self incognitoProxyFailClosed]);
-    // Keep localhost/.local direct so local dev servers still resolve.
+    // Keep strictly loopback direct; do NOT exclude .local so mDNS/LAN probes cannot bypass Incognito VPN/Tor.
     nw_proxy_config_add_excluded_domain(config, "localhost");
     nw_proxy_config_add_excluded_domain(config, "127.0.0.1");
     nw_proxy_config_add_excluded_domain(config, "::1");
-    nw_proxy_config_add_excluded_domain(config, "local");
 
     store.proxyConfigurations = @[config];
   }
