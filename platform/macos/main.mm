@@ -5435,7 +5435,9 @@ static const void* kSlateArdiaLightsKey = &kSlateArdiaLightsKey;
 static const void* kSlateLightsCenterKey = &kSlateLightsCenterKey;
 static const void* kSlateLightsTuckedKey = &kSlateLightsTuckedKey;
 static const void* kSlateLightsAnimatingKey = &kSlateLightsAnimatingKey;
+static const void* kSlateLightsAnimGenKey = &kSlateLightsAnimGenKey;
 static const void* kSlateSharingTuckedKey = &kSlateSharingTuckedKey;
+static uint64_t gSlateLightsAnimGen = 0;
 static CFTimeInterval gSlateLaunchStartTime = 0;
 
 static constexpr NSPoint kArdiaLightsSidebarCenter = {25.0, 24.0};     // ARC_LIGHTS_CENTER
@@ -5620,12 +5622,29 @@ static void SlateSetArdiaTrafficLightsCenter(NSWindow* window, NSPoint target, N
  const NSPoint prev = SlateLightsTargetCenter(window);
  const CGFloat dx = target.x - prev.x;
  const CGFloat dy = target.y - prev.y;
+ NSArray<NSButton*>* buttons = SlateNativeTrafficButtons(window);
  if(fabs(dx) < 0.25 && fabs(dy) < 0.25) {
-  SlateTuckTrafficLightsIfOutside(window);
+  if(!SlateLightsAreOutsideWindow(window) && objc_getAssociatedObject(window, kSlateLightsAnimatingKey)) {
+   const uint64_t gen = ++gSlateLightsAnimGen;
+   objc_setAssociatedObject(window, kSlateLightsAnimGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   objc_setAssociatedObject(window, kSlateLightsAnimatingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   [CATransaction begin];
+   [CATransaction setDisableActions:YES];
+   for(NSButton* b in buttons) {
+    b.wantsLayer = YES;
+    [b.layer removeAnimationForKey:@"slateLightsSlide"];
+    b.layer.affineTransform = CGAffineTransformIdentity;
+   }
+   SlateRetileTrafficLights(window);
+   [CATransaction commit];
+  } else {
+   SlateTuckTrafficLightsIfOutside(window);
+  }
   return;
  }
 
- NSArray<NSButton*>* buttons = SlateNativeTrafficButtons(window);
+ const uint64_t gen = ++gSlateLightsAnimGen;
+ objc_setAssociatedObject(window, kSlateLightsAnimGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
  const BOOL animate = (duration > 0.001 && !ArdiaReduceMotion() && buttons.count > 0);
  objc_setAssociatedObject(window, kSlateLightsCenterKey, [NSValue valueWithPoint:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
@@ -5666,16 +5685,16 @@ static void SlateSetArdiaTrafficLightsCenter(NSWindow* window, NSPoint target, N
   [CATransaction commit];
  } else {
   // Moving OFF-SCREEN: keep visible during the GPU slide to (dx, -dy), then retile & tuck on completion.
-  NSObject* token = [[NSObject alloc] init];
-  objc_setAssociatedObject(window, kSlateLightsAnimatingKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  objc_setAssociatedObject(window, kSlateLightsAnimatingKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   __weak NSWindow* weakWin = window;
-  __weak NSObject* weakToken = token;
   [CATransaction begin];
   [CATransaction setAnimationDuration:duration];
   [CATransaction setAnimationTimingFunction:timing ?: ArdiaCurveEnter()];
   [CATransaction setCompletionBlock:^{
    NSWindow* w = weakWin;
-   if(!w || !weakToken) return;
+   if(!w) return;
+   NSNumber* curGen = objc_getAssociatedObject(w, kSlateLightsAnimGenKey);
+   if(!curGen || curGen.unsignedLongLongValue != gen) return;
    objc_setAssociatedObject(w, kSlateLightsAnimatingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
    [CATransaction begin];
    [CATransaction setDisableActions:YES];
@@ -9409,11 +9428,18 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  if(ArdiaReduceMotion()) {
   self.sidebarLeading.constant = 6.0;
+  [self syncTrafficLightsAnimated:0.0 timing:nil];
+  [self layoutTrafficLights];
   [self.window.contentView layoutSubtreeIfNeeded];
   return;
  }
- // Ardia PEEK_IN_MS (150ms, easeOutCubic) — slide native traffic lights in lockstep with peeking sidebar
+ // Slide native traffic lights in lockstep with peeking sidebar and sync header clearance before animating.
  [self syncTrafficLightsAnimated:kArdiaPeekInDuration timing:ArdiaCurveEnter()];
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ [self layoutTrafficLights];
+ [self.window.contentView layoutSubtreeIfNeeded];
+ [CATransaction commit];
  [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
   context.duration = kArdiaPeekInDuration;
   context.allowsImplicitAnimation = YES;
@@ -9971,15 +9997,24 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   }
  }
  if(self.sidebarHeaderHeight) {
-  CGFloat safeHeight=(self.verticalTabs && [self sidebarLayoutWidth]>0 && bottomFromTop>0)
-    ? ceil(bottomFromTop+14) : kSidebarHeaderHeight;
-  safeHeight=MAX(kSidebarHeaderHeight,safeHeight);
-  if(fabs(self.sidebarHeaderHeight.constant-safeHeight)>0.5) self.sidebarHeaderHeight.constant=safeHeight;
+  if(self.verticalTabs && bottomFromTop > 0) {
+   CGFloat safeHeight = MAX(kSidebarHeaderHeight, ceil(bottomFromTop + 14.0));
+   if(fabs(self.sidebarHeaderHeight.constant - safeHeight) > 0.5) self.sidebarHeaderHeight.constant = safeHeight;
+  } else if(!self.verticalTabs) {
+   if(fabs(self.sidebarHeaderHeight.constant - kSidebarHeaderHeight) > 0.5) self.sidebarHeaderHeight.constant = kSidebarHeaderHeight;
+  }
  }
  if(self.sidebarSpacePillLeading && self.verticalTabs && ![self sidebarIconRail]) {
-  const BOOL lightsInHeader = !SlateLightsAreOutsideWindow(self.window) && rightEdge > 0;
-  const CGFloat pillLead = lightsInHeader ? MAX(74.0, ceil(rightEdge) + 8.0) : 10.0;
-  if(fabs(self.sidebarSpacePillLeading.constant - pillLead) > 0.5) self.sidebarSpacePillLeading.constant = pillLead;
+  const BOOL lightsInHeader = (fullScreen || !SlateLightsAreOutsideWindow(self.window)) && rightEdge > 0;
+  if(lightsInHeader) {
+   const CGFloat sidebarTargetX = (self.tabsCollapsed && self.sidebarPeeking) ? 6.0 : 0.0;
+   const CGFloat rightInSidebar = MAX(0.0, rightEdge - sidebarTargetX);
+   const CGFloat pillLead = MAX(76.0, ceil(rightInSidebar) + 8.0);
+   if(fabs(self.sidebarSpacePillLeading.constant - pillLead) > 0.5) self.sidebarSpacePillLeading.constant = pillLead;
+  } else if(self.sidebarSpacePillLeading.constant < 84.0) {
+   // Keep Space pill clear of the traffic lights zone while tucked so hiding/peeking never overlaps them.
+   self.sidebarSpacePillLeading.constant = 84.0;
+  }
  }
 }
 - (TabId)activeBrowserTab {

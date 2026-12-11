@@ -3601,6 +3601,61 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
 }
 @end
 
+@interface SlateChatEditPill : NSButton
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, assign) BOOL darkSurface;
+@property (nonatomic, strong) NSTrackingArea *hoverArea;
+- (instancetype)initWithTarget:(id)target action:(SEL)action;
+- (void)syncLook;
+@end
+
+@implementation SlateChatEditPill
+- (instancetype)initWithTarget:(id)target action:(SEL)action {
+  if (self = [super initWithFrame:NSMakeRect(0, 0, 50, 20)]) {
+    self.bordered = NO;
+    self.bezelStyle = NSBezelStyleRegularSquare;
+    self.imagePosition = NSImageLeft;
+    self.imageHugsTitle = YES;
+    self.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    self.target = target;
+    self.action = action;
+    self.refusesFirstResponder = YES;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 6.5;
+    if (@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.toolTip = @"Edit message";
+    [self syncLook];
+  }
+  return self;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
+  self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                                  owner:self
+                                               userInfo:nil];
+  [self addTrackingArea:self.hoverArea];
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self syncLook]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self syncLook]; }
+- (void)syncLook {
+  NSColor *base = self.darkSurface ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *fg = [base colorWithAlphaComponent:self.hovered ? 0.88 : 0.50];
+  self.image = ChatSymbol(@"pencil", 10.0, NSFontWeightMedium);
+  self.contentTintColor = fg;
+  self.attributedTitle = [[NSAttributedString alloc] initWithString:@" Edit" attributes:@{
+    NSFontAttributeName: self.font,
+    NSForegroundColorAttributeName: fg
+  }];
+  self.layer.backgroundColor = self.hovered
+    ? [base colorWithAlphaComponent:self.darkSurface ? 0.09 : 0.06].CGColor
+    : NSColor.clearColor.CGColor;
+}
+@end
+
 // MARK: - Native Message Row View
 
 @interface SlateChatMessageView : SlateChatFlippedView <NSTextViewDelegate>
@@ -3612,13 +3667,26 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
 @property (nonatomic, strong) NSView *thinkingDot;
 @property (nonatomic, strong) SlateChatCopyPill *clipboardBtn;
 @property (nonatomic, strong) SlateChatExportPill *exportBtn;
+@property (nonatomic, strong) SlateChatEditPill *editBtn;
+@property (nonatomic, strong) SlateChatFlippedView *editContainer;
+@property (nonatomic, strong) NSScrollView *editScroll;
+@property (nonatomic, strong) SlateChatComposerTextView *editTextView;
+@property (nonatomic, strong) NSButton *editCancelBtn;
+@property (nonatomic, strong) NSButton *editSaveBtn;
+@property (nonatomic, assign) BOOL editing;
+@property (nonatomic, assign) BOOL rowHovered;
+@property (nonatomic, strong, nullable) NSTrackingArea *rowTrack;
 @property (nonatomic, strong) NSMutableArray<SlateChatDocCard *> *docCards;
 @property (nonatomic, copy, nullable) NSString *cachedDocSource;
 @property (nonatomic, assign) BOOL cachedDocStreaming;
 @property (nonatomic, copy, nullable) void (^onOpenURL)(NSString *url);
 @property (nonatomic, copy, nullable) void (^onCopy)(NSString *text);
 @property (nonatomic, copy, nullable) void (^onExportDocument)(NSString *content, NSString *filename, NSString *formatExt);
+@property (nonatomic, copy, nullable) void (^onEditLayoutChanged)(void);
+@property (nonatomic, copy, nullable) void (^onEditSubmit)(SlateChatMessage *msg, NSString *newText);
 - (CGFloat)layoutForWidth:(CGFloat)width dark:(BOOL)dark accent:(NSColor *)accent;
+- (void)beginInlineEdit;
+- (void)cancelInlineEdit;
 @end
 
 @implementation SlateChatMessageView
@@ -3635,13 +3703,13 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
     self.badgeLabel.hidden = YES;
     [self addSubview:self.badgeLabel];
 
-    if ([msg.role isEqualToString:@"user"]) {
+    const BOOL isUserMsg = [msg.role isEqualToString:@"user"];
+    if (isUserMsg) {
       self.imageThumb = [[SlateChatMessageThumb alloc] initWithFrame:NSZeroRect];
       self.imageThumb.hidden = YES;
       [self addSubview:self.imageThumb];
     }
 
-    const BOOL isUserMsg = [msg.role isEqualToString:@"user"];
     self.bubbleView = [[SlateChatFlippedView alloc] initWithFrame:NSZeroRect];
     self.bubbleView.wantsLayer = YES;
     self.bubbleView.layer.masksToBounds = NO;
@@ -3666,6 +3734,78 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
     self.bodyView.delegate = self;
     [self.bubbleView addSubview:self.bodyView];
 
+    if (isUserMsg) {
+      self.editBtn = [[SlateChatEditPill alloc] initWithTarget:self action:@selector(editButtonClicked:)];
+      self.editBtn.alphaValue = 0.0;
+      [self addSubview:self.editBtn];
+
+      __weak SlateChatMessageView *weakSelf = self;
+      self.editContainer = [[SlateChatFlippedView alloc] initWithFrame:NSZeroRect];
+      self.editContainer.wantsLayer = YES;
+      self.editContainer.layer.cornerRadius = 13.0;
+      self.editContainer.layer.borderWidth = 1.0;
+      if (@available(macOS 11.0, *)) self.editContainer.layer.cornerCurve = kCACornerCurveContinuous;
+      self.editContainer.hidden = YES;
+
+      self.editScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+      self.editScroll.drawsBackground = NO;
+      self.editScroll.borderType = NSNoBorder;
+      self.editScroll.hasVerticalScroller = YES;
+      self.editScroll.hasHorizontalScroller = NO;
+      self.editScroll.autohidesScrollers = YES;
+      self.editScroll.scrollerStyle = NSScrollerStyleOverlay;
+
+      self.editTextView = [[SlateChatComposerTextView alloc] initWithFrame:NSMakeRect(0, 0, 240, 32)];
+      self.editTextView.drawsBackground = NO;
+      self.editTextView.editable = YES;
+      self.editTextView.selectable = YES;
+      self.editTextView.richText = NO;
+      self.editTextView.usesFontPanel = NO;
+      self.editTextView.allowsUndo = YES;
+      self.editTextView.automaticQuoteSubstitutionEnabled = NO;
+      self.editTextView.automaticDashSubstitutionEnabled = NO;
+      if (@available(macOS 15.0, *)) self.editTextView.writingToolsBehavior = NSWritingToolsBehaviorNone;
+      self.editTextView.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+      self.editTextView.textContainerInset = NSMakeSize(6.0, 6.0);
+      self.editTextView.minSize = NSMakeSize(0.0, 30.0);
+      self.editTextView.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+      self.editTextView.verticallyResizable = YES;
+      self.editTextView.horizontallyResizable = NO;
+      self.editTextView.textContainer.widthTracksTextView = YES;
+      self.editTextView.onSubmit = ^{ [weakSelf submitInlineEdit]; };
+      self.editTextView.onCancel = ^{ [weakSelf cancelInlineEdit]; };
+      self.editTextView.onTextChanged = ^{
+        SlateChatMessageView *s = weakSelf;
+        if (s && s.editing && s.onEditLayoutChanged) s.onEditLayoutChanged();
+      };
+      self.editScroll.documentView = self.editTextView;
+      [self.editContainer addSubview:self.editScroll];
+
+      self.editCancelBtn = [[NSButton alloc] initWithFrame:NSZeroRect];
+      self.editCancelBtn.bordered = NO;
+      self.editCancelBtn.bezelStyle = NSBezelStyleRegularSquare;
+      self.editCancelBtn.target = self;
+      self.editCancelBtn.action = @selector(cancelEditClicked:);
+      self.editCancelBtn.refusesFirstResponder = YES;
+      self.editCancelBtn.wantsLayer = YES;
+      self.editCancelBtn.layer.cornerRadius = 7.5;
+      if (@available(macOS 11.0, *)) self.editCancelBtn.layer.cornerCurve = kCACornerCurveContinuous;
+      [self.editContainer addSubview:self.editCancelBtn];
+
+      self.editSaveBtn = [[NSButton alloc] initWithFrame:NSZeroRect];
+      self.editSaveBtn.bordered = NO;
+      self.editSaveBtn.bezelStyle = NSBezelStyleRegularSquare;
+      self.editSaveBtn.target = self;
+      self.editSaveBtn.action = @selector(saveEditClicked:);
+      self.editSaveBtn.refusesFirstResponder = YES;
+      self.editSaveBtn.wantsLayer = YES;
+      self.editSaveBtn.layer.cornerRadius = 7.5;
+      if (@available(macOS 11.0, *)) self.editSaveBtn.layer.cornerCurve = kCACornerCurveContinuous;
+      [self.editContainer addSubview:self.editSaveBtn];
+
+      [self addSubview:self.editContainer];
+    }
+
     if ([msg.role isEqualToString:@"assistant"]) {
       self.thinkingDot = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 7, 7)];
       self.thinkingDot.wantsLayer = YES;
@@ -3681,6 +3821,61 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
     }
   }
   return self;
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (self.rowTrack) [self removeTrackingArea:self.rowTrack];
+  if ([self.message.role isEqualToString:@"user"]) {
+    self.rowTrack = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                 options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                                   owner:self
+                                                userInfo:nil];
+    [self addTrackingArea:self.rowTrack];
+  }
+}
+- (void)mouseEntered:(NSEvent *)event {
+  (void)event;
+  self.rowHovered = YES;
+  if (self.editBtn && !self.editing) {
+    self.editBtn.animator.alphaValue = 1.0;
+  }
+}
+- (void)mouseExited:(NSEvent *)event {
+  (void)event;
+  self.rowHovered = NO;
+  if (self.editBtn && !self.editing) {
+    self.editBtn.animator.alphaValue = 0.0;
+  }
+}
+- (void)editButtonClicked:(id)sender { (void)sender; [self beginInlineEdit]; }
+- (void)cancelEditClicked:(id)sender { (void)sender; [self cancelInlineEdit]; }
+- (void)saveEditClicked:(id)sender { (void)sender; [self submitInlineEdit]; }
+- (void)beginInlineEdit {
+  if (![self.message.role isEqualToString:@"user"] || self.editing) return;
+  self.editing = YES;
+  self.editTextView.string = self.message.displayText ?: @"";
+  if (self.onEditLayoutChanged) self.onEditLayoutChanged();
+  if (self.window) {
+    [self.window makeFirstResponder:self.editTextView];
+    NSUInteger len = self.editTextView.string.length;
+    [self.editTextView setSelectedRange:NSMakeRange(len, 0)];
+  }
+}
+- (void)cancelInlineEdit {
+  if (!self.editing) return;
+  self.editing = NO;
+  if (self.onEditLayoutChanged) self.onEditLayoutChanged();
+}
+- (void)submitInlineEdit {
+  if (!self.editing) return;
+  NSString *trimmed = [self.editTextView.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (!trimmed.length) return;
+  self.editing = NO;
+  if (self.onEditSubmit) {
+    self.onEditSubmit(self.message, trimmed);
+  } else if (self.onEditLayoutChanged) {
+    self.onEditLayoutChanged();
+  }
 }
 - (NSString *)cleanExportableBody {
   NSString *prose = nil;
@@ -3868,11 +4063,77 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
       }
     }
 
+    if (self.editing && self.editContainer) {
+      self.bubbleView.hidden = YES;
+      self.editBtn.hidden = YES;
+      self.editContainer.hidden = NO;
+
+      const CGFloat boxW = MAX(180.0, width - sidePad * 2.0);
+      const CGFloat innerW = MAX(100.0, boxW - 16.0);
+      self.editContainer.layer.backgroundColor = dark
+        ? [NSColor colorWithWhite:0.0 alpha:0.26].CGColor
+        : [NSColor colorWithWhite:1.0 alpha:0.95].CGColor;
+      self.editContainer.layer.borderColor = [tint colorWithAlphaComponent:dark ? 0.56 : 0.48].CGColor;
+
+      self.editTextView.textColor = [baseInk colorWithAlphaComponent:0.95];
+      self.editTextView.insertionPointColor = tint;
+      self.editTextView.typingAttributes = @{
+        NSFontAttributeName: self.editTextView.font,
+        NSForegroundColorAttributeName: [baseInk colorWithAlphaComponent:0.95]
+      };
+      self.editTextView.textContainer.containerSize = NSMakeSize(innerW - 12.0, CGFLOAT_MAX);
+      [self.editTextView.layoutManager ensureLayoutForTextContainer:self.editTextView.textContainer];
+      NSRect usedEdit = [self.editTextView.layoutManager usedRectForTextContainer:self.editTextView.textContainer];
+      const CGFloat contentH = MAX(34.0, ceil(usedEdit.size.height) + 14.0);
+      const CGFloat textH = MIN(132.0, contentH);
+
+      self.editScroll.frame = NSMakeRect(8.0, 6.0, innerW, textH);
+      self.editTextView.frame = NSMakeRect(0.0, 0.0, innerW, contentH);
+
+      const CGFloat btnY = 6.0 + textH + 6.0;
+      const CGFloat saveW = 74.0;
+      const CGFloat cancelW = 62.0;
+      const BOOL accentDark = ColorIsDarkSurface(tint, YES);
+      NSColor *saveFg = accentDark ? NSColor.whiteColor : [NSColor colorWithCalibratedWhite:0.08 alpha:0.94];
+
+      self.editSaveBtn.layer.backgroundColor = tint.CGColor;
+      self.editSaveBtn.attributedTitle = [[NSAttributedString alloc] initWithString:@"Resend" attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: saveFg
+      }];
+      self.editSaveBtn.frame = NSMakeRect(boxW - 8.0 - saveW, btnY, saveW, 24.0);
+
+      self.editCancelBtn.layer.backgroundColor = [baseInk colorWithAlphaComponent:dark ? 0.08 : 0.055].CGColor;
+      self.editCancelBtn.attributedTitle = [[NSAttributedString alloc] initWithString:@"Cancel" attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [baseInk colorWithAlphaComponent:0.74]
+      }];
+      self.editCancelBtn.frame = NSMakeRect(NSMinX(self.editSaveBtn.frame) - 6.0 - cancelW, btnY, cancelW, 24.0);
+
+      const CGFloat boxH = btnY + 24.0 + 8.0;
+      self.editContainer.frame = NSMakeRect(sidePad, topY, boxW, boxH);
+      self.frame = NSMakeRect(0.0, 0.0, width, topY + boxH + 10.0);
+      return NSHeight(self.frame);
+    }
+
+    self.bubbleView.hidden = NO;
+    if (self.editContainer) self.editContainer.hidden = YES;
+
     const CGFloat bubbleW = MIN(maxBubbleW, finalTextW + padX * 2.0);
     const CGFloat bubbleH = finalTextH + padY * 2.0;
     self.bodyView.frame = NSMakeRect(padX, padY, finalTextW, finalTextH);
     self.bubbleView.frame = NSMakeRect(width - sidePad - bubbleW, topY, bubbleW, bubbleH);
-    self.frame = NSMakeRect(0.0, 0.0, width, topY + bubbleH + 10.0);
+
+    CGFloat rowBottom = topY + bubbleH;
+    if (self.editBtn) {
+      self.editBtn.darkSurface = dark;
+      [self.editBtn syncLook];
+      self.editBtn.hidden = NO;
+      self.editBtn.alphaValue = self.rowHovered ? 1.0 : 0.0;
+      self.editBtn.frame = NSMakeRect(width - sidePad - 54.0, rowBottom + 3.0, 54.0, 20.0);
+      rowBottom += 23.0;
+    }
+    self.frame = NSMakeRect(0.0, 0.0, width, rowBottom + 4.0);
     return NSHeight(self.frame);
   }
 
@@ -5807,6 +6068,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 @property (nonatomic, assign) NSInteger codexTurnReqId;
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *codexModels;
 @property (nonatomic, strong, nullable) SlateChatMessage *codexPendingUserMsg;
+@property (nonatomic, copy, nullable) NSString *codexReplayPriorContext;
 
 @property (nonatomic, strong, nullable) NSURLSessionDataTask *activeHttpTask;
 @property (nonatomic, strong, nullable) NSMutableData *sseLineBuffer;
@@ -6995,6 +7257,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   [self.messages removeAllObjects];
   [self.pendingAttachments removeAllObjects];
   self.codexThreadId = nil;
+  self.codexReplayPriorContext = nil;
   self.lastAttachedFingerprint = nil;
   self.dismissedTabId = 0;
   self.dismissedPageURL = nil;
@@ -7052,6 +7315,22 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
       (void)saved;
       if (label.length) [s showStatus:label];
     });
+  };
+  __weak SlateChatMessageView *weakMV = mv;
+  mv.onEditLayoutChanged = ^{
+    SlateChatPanel *s = weakSelf;
+    SlateChatMessageView *current = weakMV;
+    if (!s) return;
+    if (current && current.editing) {
+      for (SlateChatMessageView *other in s.messageViews) {
+        if (other != current && other.editing) other.editing = NO;
+      }
+    }
+    [s layoutTranscriptMessages];
+  };
+  mv.onEditSubmit = ^(SlateChatMessage *editedMsg, NSString *newText) {
+    SlateChatPanel *s = weakSelf;
+    if (s) [s editUserMessage:editedMsg newText:newText];
   };
   [self.transcriptView addSubview:mv];
   [self.messageViews addObject:mv];
@@ -7916,9 +8195,92 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   }
 }
 
+- (void)editUserMessage:(SlateChatMessage *)userMsg newText:(NSString *)newText {
+  NSString *trimmed = [newText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (!userMsg || !trimmed.length) return;
+
+  if (_isGenerating) {
+    if (self.streamingSession && self.streamingSession != self.activeSession) {
+      [self showStatus:@"Finishing reply on other tab…"];
+      [self layoutTranscriptMessages];
+      return;
+    }
+    [self stopGeneration];
+  }
+
+  SlateChatTabSession *targetSession = self.activeSession ?: [self sessionForTabId:_activeTabId];
+  if (!targetSession) return;
+  NSUInteger idx = [targetSession.messages indexOfObjectIdenticalTo:userMsg];
+  if (idx == NSNotFound) return;
+
+  // Update the edited message in place (preserving its original page/file/image attachments)
+  // and rewind any messages after it so the conversation continues cleanly from the edited turn.
+  userMsg.displayText = trimmed;
+  if (idx + 1 < targetSession.messages.count) {
+    [targetSession.messages removeObjectsInRange:NSMakeRange(idx + 1, targetSession.messages.count - (idx + 1))];
+  }
+
+  // Reset Codex thread so the server-side thread does not retain the mistyped turn.
+  targetSession.codexThreadId = nil;
+  if (targetSession == self.activeSession) self.codexThreadId = nil;
+
+  if (_provider == SlateAIProviderCodexSubscription && idx > 0) {
+    NSMutableString *recap = [NSMutableString stringWithString:
+      @"<prior_conversation>\n"
+      @"The user edited an earlier message. Prior turns before the edited message:\n"];
+    const NSUInteger kMaxRecapChars = 6000;
+    for (NSUInteger i = 0; i < idx; ++i) {
+      SlateChatMessage *pm = targetSession.messages[i];
+      if (pm.isError) continue;
+      NSString *body = [pm.displayText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      if (!body.length) continue;
+      if (body.length > 1200) {
+        body = [[body substringToIndex:1200] stringByAppendingString:@"…"];
+      }
+      NSString *speaker = [pm.role isEqualToString:@"user"] ? @"User" : @"Assistant";
+      NSString *line = [NSString stringWithFormat:@"%@: %@\n", speaker, body];
+      if (recap.length + line.length > kMaxRecapChars) break;
+      [recap appendString:line];
+    }
+    [recap appendString:@"</prior_conversation>"];
+    self.codexReplayPriorContext = recap;
+  } else {
+    self.codexReplayPriorContext = nil;
+  }
+
+  SlateChatMessage *asstMsg = [[SlateChatMessage alloc] init];
+  asstMsg.role = @"assistant";
+  asstMsg.displayText = @"";
+  asstMsg.streaming = YES;
+  [targetSession.messages addObject:asstMsg];
+
+  self.streamingSession = targetSession;
+  self.streamingAssistantMessage = asstMsg;
+  _isGenerating = YES;
+
+  if (targetSession == self.activeSession) {
+    [self rebuildAllMessageViews];
+    self.streamingAssistantView = self.messageViews.lastObject;
+    [self updateSendButtonLook];
+    [self setNeedsLayout:YES];
+    [self layoutSubtreeIfNeeded];
+    [self scrollToBottom];
+  } else {
+    self.streamingAssistantView = nil;
+    [self updateSendButtonLook];
+  }
+
+  if (_provider == SlateAIProviderCodexSubscription) {
+    [self runCodexTurnForUserMessage:userMsg];
+  } else {
+    [self runHTTPStreamTurnForUserMessage:userMsg];
+  }
+}
+
 - (void)finishStreamingWithError:(nullable NSString *)errorText {
   _isGenerating = NO;
   self.codexPendingUserMsg = nil;
+  self.codexReplayPriorContext = nil;
   self.codexTurnId = nil;
   SlateChatTabSession *doneSession = self.streamingSession;
   SlateChatMessage *m = self.streamingAssistantMessage;
@@ -7967,6 +8329,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     }];
   }
   self.codexPendingUserMsg = nil;
+  self.codexReplayPriorContext = nil;
   self.codexTurnId = nil;
   if (self.activeHttpTask) {
     [self.activeHttpTask cancel];
@@ -8114,6 +8477,10 @@ static NSData *CompactImageDataForTransport(NSData *data) {
   self.codexPendingUserMsg = nil;
 
   NSMutableString *promptText = [NSMutableString string];
+  if (self.codexReplayPriorContext.length) {
+    [promptText appendFormat:@"%@\n\n", self.codexReplayPriorContext];
+    self.codexReplayPriorContext = nil;
+  }
   if (userMsg.contextPayload.length) {
     [promptText appendFormat:@"%@\n\n", userMsg.contextPayload];
   }
