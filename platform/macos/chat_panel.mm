@@ -2573,6 +2573,7 @@ void SlateChatClearBrowsingMemory(void) {
   return self;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
@@ -2655,6 +2656,7 @@ void SlateChatClearBrowsingMemory(void) {
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (NSView *)hitTest:(NSPoint)point {
   if (self.hidden || self.alphaValue <= 0.01) return nil;
   return NSPointInRect(point, self.frame) ? self : nil;
@@ -2945,6 +2947,7 @@ void SlateChatClearBrowsingMemory(void) {
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (NSView *)hitTest:(NSPoint)point {
   if (self.hidden || self.alphaValue <= 0.01) return nil;
   return NSPointInRect(point, self.frame) ? self : nil;
@@ -3007,6 +3010,7 @@ void SlateChatClearBrowsingMemory(void) {
   return self;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
@@ -3074,6 +3078,7 @@ void SlateChatClearBrowsingMemory(void) {
   return self;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
@@ -3122,6 +3127,7 @@ void SlateChatClearBrowsingMemory(void) {
     self.modelLabel = @"ChatGPT";
     self.target = target;
     self.action = action;
+    [self sendActionOn:NSEventMaskLeftMouseDown];
     self.refusesFirstResponder = YES;
     self.wantsLayer = YES;
     self.layer.cornerRadius = 8.0;
@@ -3131,6 +3137,7 @@ void SlateChatClearBrowsingMemory(void) {
   return self;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
@@ -3373,6 +3380,7 @@ void SlateChatClearBrowsingMemory(void) {
 
 @implementation SlateChatComposerCard
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)mouseDown:(NSEvent *)event {
   [super mouseDown:event];
   if (self.onBackgroundClick) self.onBackgroundClick();
@@ -3389,6 +3397,7 @@ void SlateChatClearBrowsingMemory(void) {
 
 @implementation SlateChatComposerTextView
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder {
   BOOL ok = [super becomeFirstResponder];
@@ -3519,6 +3528,7 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
   return self;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)mouseDown:(NSEvent *)event {
   NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
   if (!NSPointInRect(pt, self.dismissBtn.frame) && self.previewImage) {
@@ -3573,6 +3583,7 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
   return self;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)setImage:(nullable NSImage *)image dark:(BOOL)dark {
   self.previewImage = image;
   self.imgCanvas.layer.contents = image;
@@ -4629,7 +4640,7 @@ static void ShowScreenshotPreviewPopover(NSImage *image, NSView *anchorView) {
 
 @end
 
-// MARK: - Grandma-Friendly Guided Setup & Sign-In Sheet (Zero Jargon, Live Verification)
+// MARK: - Minimalist Native macOS Setup & Sign-In Sheet (Zero Clutter, Grouped List Craft)
 
 typedef NS_ENUM(NSInteger, SlateSetupStep) {
   SlateSetupStepChoose = 0,
@@ -4639,87 +4650,72 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   SlateSetupStepReady = 4
 };
 
-@interface SlateChatSetupChoiceCard : SlateChatFlippedView
+@interface SlateChatSetupRowButton : SlateChatFlippedView
 @property (nonatomic, assign) BOOL hovered;
 @property (nonatomic, assign) BOOL darkSurface;
-@property (nonatomic, strong) NSColor *accentColor;
-@property (nonatomic, strong) NSView *iconWell;
+@property (nonatomic, assign) BOOL statusGreen;
 @property (nonatomic, strong) NSImageView *iconView;
 @property (nonatomic, strong) NSTextField *titleLbl;
-@property (nonatomic, strong) NSTextField *subLbl;
-@property (nonatomic, strong) NSTextField *badgeLbl;
+@property (nonatomic, strong) NSTextField *metaLbl;
+@property (nonatomic, strong) NSView *statusDot;
 @property (nonatomic, strong) NSImageView *chevronView;
-@property (nonatomic, assign) BOOL badgeGreen;
 @property (nonatomic, copy, nullable) dispatch_block_t onClick;
 - (instancetype)initWithTitle:(NSString *)title
-                     subtitle:(NSString *)subtitle
+                         meta:(NSString *)meta
                        symbol:(NSString *)symbol
-                        badge:(nullable NSString *)badge
-                   badgeGreen:(BOOL)badgeGreen
-                         dark:(BOOL)dark
-                       accent:(NSColor *)accent;
-- (void)setBadgeText:(nullable NSString *)badge green:(BOOL)green;
+                  statusGreen:(BOOL)statusGreen
+                         dark:(BOOL)dark;
+- (void)setMetaText:(NSString *)meta green:(BOOL)green;
 - (void)syncLook;
 @end
 
-@implementation SlateChatSetupChoiceCard {
+@implementation SlateChatSetupRowButton {
   NSTrackingArea *_track;
 }
 - (instancetype)initWithTitle:(NSString *)title
-                     subtitle:(NSString *)subtitle
+                         meta:(NSString *)meta
                        symbol:(NSString *)symbol
-                        badge:(nullable NSString *)badge
-                   badgeGreen:(BOOL)badgeGreen
-                         dark:(BOOL)dark
-                       accent:(NSColor *)accent {
-  if (self = [super initWithFrame:NSMakeRect(0, 0, 412, 58)]) {
+                  statusGreen:(BOOL)statusGreen
+                         dark:(BOOL)dark {
+  if (self = [super initWithFrame:NSMakeRect(0, 0, 352, 46)]) {
     self.darkSurface = dark;
-    self.accentColor = accent ?: NSColor.controlAccentColor;
-    self.badgeGreen = badgeGreen;
+    self.statusGreen = statusGreen;
     self.wantsLayer = YES;
-    self.layer.cornerRadius = 13.0;
-    self.layer.borderWidth = 0.75;
-    if (@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
 
-    self.iconWell = [[NSView alloc] initWithFrame:NSMakeRect(12.0, 11.0, 36.0, 36.0)];
-    self.iconWell.wantsLayer = YES;
-    self.iconWell.layer.cornerRadius = 18.0;
-    [self addSubview:self.iconWell];
-
-    self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(9.0, 9.0, 18.0, 18.0)];
-    self.iconView.image = ChatSymbol(symbol ?: @"sparkles", 15.0, NSFontWeightMedium);
-    [self.iconWell addSubview:self.iconView];
+    self.iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+    self.iconView.image = ChatSymbol(symbol ?: @"circle", 13.5, NSFontWeightMedium);
+    self.iconView.imageScaling = NSImageScaleProportionallyDown;
+    [self addSubview:self.iconView];
 
     self.titleLbl = [NSTextField labelWithString:title ?: @""];
-    self.titleLbl.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+    self.titleLbl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
     self.titleLbl.lineBreakMode = NSLineBreakByTruncatingTail;
     [self addSubview:self.titleLbl];
 
-    self.badgeLbl = [NSTextField labelWithString:badge ?: @""];
-    self.badgeLbl.font = [NSFont systemFontOfSize:10.0 weight:NSFontWeightSemibold];
-    self.badgeLbl.alignment = NSTextAlignmentCenter;
-    self.badgeLbl.wantsLayer = YES;
-    self.badgeLbl.layer.cornerRadius = 8.0;
-    self.badgeLbl.hidden = (badge.length == 0);
-    [self addSubview:self.badgeLbl];
+    self.statusDot = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 6, 6)];
+    self.statusDot.wantsLayer = YES;
+    self.statusDot.layer.cornerRadius = 3.0;
+    self.statusDot.hidden = !statusGreen;
+    [self addSubview:self.statusDot];
 
-    self.subLbl = [NSTextField labelWithString:subtitle ?: @""];
-    self.subLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
-    self.subLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-    [self addSubview:self.subLbl];
+    self.metaLbl = [NSTextField labelWithString:meta ?: @""];
+    self.metaLbl.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    self.metaLbl.alignment = NSTextAlignmentRight;
+    self.metaLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self addSubview:self.metaLbl];
 
     self.chevronView = [[NSImageView alloc] initWithFrame:NSZeroRect];
-    self.chevronView.image = ChatSymbol(@"chevron.right", 11.5, NSFontWeightSemibold);
+    self.chevronView.image = ChatSymbol(@"chevron.right", 10.5, NSFontWeightSemibold);
     [self addSubview:self.chevronView];
 
     [self syncLook];
   }
   return self;
 }
-- (void)setBadgeText:(nullable NSString *)badge green:(BOOL)green {
-  self.badgeGreen = green;
-  self.badgeLbl.stringValue = badge ?: @"";
-  self.badgeLbl.hidden = (badge.length == 0);
+- (void)setMetaText:(NSString *)meta green:(BOOL)green {
+  self.statusGreen = green;
+  self.metaLbl.stringValue = meta ?: @"";
+  self.statusDot.hidden = !green;
   [self syncLook];
   [self setNeedsLayout:YES];
 }
@@ -4735,6 +4731,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 - (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self syncLook]; }
 - (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self syncLook]; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)mouseUp:(NSEvent *)event {
   NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
   if (NSPointInRect(pt, self.bounds) && self.onClick) self.onClick();
@@ -4743,50 +4740,114 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   [super layout];
   const CGFloat w = NSWidth(self.bounds);
   const CGFloat h = NSHeight(self.bounds);
-  self.iconWell.frame = NSMakeRect(12.0, round((h - 36.0) * 0.5), 36.0, 36.0);
-  self.chevronView.frame = NSMakeRect(w - 26.0, round((h - 14.0) * 0.5), 14.0, 14.0);
-  const CGFloat textX = 58.0;
-  const CGFloat rightLimit = w - 34.0;
-  [self.titleLbl sizeToFit];
-  const CGFloat titleW = MIN(rightLimit - textX, ceil(NSWidth(self.titleLbl.frame)));
-  self.titleLbl.frame = NSMakeRect(textX, 11.0, titleW, 18.0);
-  if (!self.badgeLbl.hidden) {
-    [self.badgeLbl sizeToFit];
-    const CGFloat bw = ceil(NSWidth(self.badgeLbl.frame)) + 12.0;
-    const CGFloat bx = NSMaxX(self.titleLbl.frame) + 7.0;
-    if (bx + bw <= rightLimit) {
-      self.badgeLbl.frame = NSMakeRect(bx, 12.0, bw, 16.0);
-    } else {
-      self.badgeLbl.frame = NSMakeRect(rightLimit - bw, 12.0, bw, 16.0);
-    }
+  self.iconView.frame = NSMakeRect(14.0, round((h - 16.0) * 0.5), 16.0, 16.0);
+  self.chevronView.frame = NSMakeRect(w - 22.0, round((h - 12.0) * 0.5), 10.0, 12.0);
+  [self.metaLbl sizeToFit];
+  const CGFloat metaW = MIN(132.0, ceil(NSWidth(self.metaLbl.frame)));
+  const CGFloat metaX = NSMinX(self.chevronView.frame) - 8.0 - metaW;
+  self.metaLbl.frame = NSMakeRect(metaX, round((h - 16.0) * 0.5), metaW, 16.0);
+  if (!self.statusDot.hidden) {
+    self.statusDot.frame = NSMakeRect(metaX - 11.0, round((h - 6.0) * 0.5), 6.0, 6.0);
   }
-  self.subLbl.frame = NSMakeRect(textX, 31.0, MAX(40.0, rightLimit - textX), 16.0);
+  const CGFloat titleX = 40.0;
+  const CGFloat titleRight = (self.statusDot.hidden ? metaX : NSMinX(self.statusDot.frame)) - 10.0;
+  self.titleLbl.frame = NSMakeRect(titleX, round((h - 17.0) * 0.5), MAX(60.0, titleRight - titleX), 17.0);
 }
 - (void)syncLook {
-  NSColor *baseInk = self.darkSurface ? NSColor.whiteColor : NSColor.blackColor;
-  NSColor *accent = self.accentColor ?: NSColor.controlAccentColor;
-  self.layer.backgroundColor = [baseInk colorWithAlphaComponent:self.hovered
-    ? (self.darkSurface ? 0.085 : 0.055)
-    : (self.darkSurface ? 0.042 : 0.026)].CGColor;
-  self.layer.borderColor = self.hovered
-    ? [accent colorWithAlphaComponent:self.darkSurface ? 0.48 : 0.38].CGColor
-    : [baseInk colorWithAlphaComponent:self.darkSurface ? 0.10 : 0.085].CGColor;
-  self.iconWell.layer.backgroundColor = [accent colorWithAlphaComponent:self.darkSurface ? 0.18 : 0.12].CGColor;
-  self.iconView.contentTintColor = accent;
-  self.titleLbl.textColor = [baseInk colorWithAlphaComponent:0.94];
-  self.subLbl.textColor = [baseInk colorWithAlphaComponent:0.52];
-  self.chevronView.contentTintColor = [baseInk colorWithAlphaComponent:self.hovered ? 0.72 : 0.34];
-  if (self.badgeGreen) {
-    NSColor *g = [NSColor colorWithSRGBRed:0.16 green:0.68 blue:0.38 alpha:1.0];
-    self.badgeLbl.layer.backgroundColor = [g colorWithAlphaComponent:self.darkSurface ? 0.22 : 0.14].CGColor;
-    self.badgeLbl.textColor = self.darkSurface ? [NSColor colorWithSRGBRed:0.42 green:0.88 blue:0.58 alpha:1.0]
-                                               : [NSColor colorWithSRGBRed:0.10 green:0.50 blue:0.26 alpha:1.0];
+  NSColor *ink = self.darkSurface ? NSColor.whiteColor : NSColor.blackColor;
+  self.layer.backgroundColor = self.hovered
+    ? [ink colorWithAlphaComponent:self.darkSurface ? 0.065 : 0.045].CGColor
+    : NSColor.clearColor.CGColor;
+  self.iconView.contentTintColor = [ink colorWithAlphaComponent:self.hovered ? 0.88 : 0.60];
+  self.titleLbl.textColor = [ink colorWithAlphaComponent:0.94];
+  self.chevronView.contentTintColor = [ink colorWithAlphaComponent:self.hovered ? 0.55 : 0.26];
+  if (self.statusGreen) {
+    NSColor *g = self.darkSurface ? [NSColor colorWithSRGBRed:0.34 green:0.82 blue:0.52 alpha:1.0]
+                                  : [NSColor colorWithSRGBRed:0.12 green:0.54 blue:0.28 alpha:1.0];
+    self.statusDot.layer.backgroundColor = g.CGColor;
+    self.metaLbl.textColor = g;
   } else {
-    self.badgeLbl.layer.backgroundColor = [accent colorWithAlphaComponent:self.darkSurface ? 0.20 : 0.13].CGColor;
-    self.badgeLbl.textColor = self.darkSurface
-      ? ([accent blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor] ?: accent)
-      : ([accent blendedColorWithFraction:0.18 ofColor:NSColor.blackColor] ?: accent);
+    self.metaLbl.textColor = [ink colorWithAlphaComponent:0.42];
   }
+}
+@end
+
+@interface SlateChatSetupActionButton : NSButton
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, assign) BOOL darkSurface;
+@property (nonatomic, assign) BOOL primary;
+@property (nonatomic, copy) NSString *labelText;
+@property (nonatomic, copy, nullable) NSString *symbolName;
+- (instancetype)initWithTitle:(NSString *)title symbol:(nullable NSString *)symbol primary:(BOOL)primary dark:(BOOL)dark target:(id)target action:(SEL)action;
+- (void)syncLook;
+@end
+
+@implementation SlateChatSetupActionButton {
+  NSTrackingArea *_track;
+}
+- (instancetype)initWithTitle:(NSString *)title symbol:(nullable NSString *)symbol primary:(BOOL)primary dark:(BOOL)dark target:(id)target action:(SEL)action {
+  if (self = [super initWithFrame:NSZeroRect]) {
+    self.labelText = title ?: @"";
+    self.symbolName = symbol;
+    self.primary = primary;
+    self.darkSurface = dark;
+    self.bordered = NO;
+    self.bezelStyle = NSBezelStyleRegularSquare;
+    self.imageHugsTitle = YES;
+    self.target = target;
+    self.action = action;
+    self.refusesFirstResponder = YES;
+    self.wantsLayer = YES;
+    if (@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+    [self syncLook];
+  }
+  return self;
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (_track) [self removeTrackingArea:_track];
+  _track = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                          owner:self
+                                       userInfo:nil];
+  [self addTrackingArea:_track];
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self syncLook]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self syncLook]; }
+- (void)layout {
+  [super layout];
+  self.layer.cornerRadius = 9.0;
+}
+- (void)syncLook {
+  NSColor *ink = self.darkSurface ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *fg = nil;
+  if (self.primary) {
+    // Crisp high-contrast monochrome Apple/Linear button: white on dark, charcoal on light
+    NSColor *bg = self.darkSurface
+      ? [NSColor colorWithCalibratedWhite:(self.hovered ? 0.90 : 0.96) alpha:(self.enabled ? 1.0 : 0.45)]
+      : [NSColor colorWithCalibratedWhite:(self.hovered ? 0.20 : 0.12) alpha:(self.enabled ? 1.0 : 0.45)];
+    fg = self.darkSurface ? [NSColor colorWithCalibratedWhite:0.08 alpha:1.0] : NSColor.whiteColor;
+    self.layer.backgroundColor = bg.CGColor;
+    self.layer.borderWidth = 0.0;
+  } else {
+    fg = [ink colorWithAlphaComponent:self.enabled ? (self.hovered ? 0.92 : 0.76) : 0.32];
+    self.layer.backgroundColor = [ink colorWithAlphaComponent:self.hovered ? (self.darkSurface ? 0.11 : 0.075) : (self.darkSurface ? 0.06 : 0.04)].CGColor;
+    self.layer.borderWidth = 0.5;
+    self.layer.borderColor = [ink colorWithAlphaComponent:self.darkSurface ? 0.12 : 0.10].CGColor;
+  }
+  if (self.symbolName.length) {
+    self.image = ChatSymbol(self.symbolName, 11.0, NSFontWeightMedium);
+    self.contentTintColor = fg;
+    self.imagePosition = NSImageLeft;
+  } else {
+    self.image = nil;
+    self.imagePosition = NSNoImage;
+  }
+  NSString *txt = self.symbolName.length ? [@" " stringByAppendingString:(self.labelText ?: @"")] : (self.labelText ?: @"");
+  self.attributedTitle = [[NSAttributedString alloc] initWithString:txt attributes:@{
+    NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:(self.primary ? NSFontWeightSemibold : NSFontWeightMedium)],
+    NSForegroundColorAttributeName: fg
+  }];
 }
 @end
 
@@ -4802,16 +4863,15 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 @property (nonatomic, assign) BOOL verifying;
 @property (nonatomic, strong) SlateChatFlippedView *rootView;
 @property (nonatomic, strong) SlateChatFlippedView *bodyHost;
-@property (nonatomic, strong) SlateChatIconButton *backBtn;
-@property (nonatomic, strong) NSArray<NSView *> *stepDots;
-@property (nonatomic, strong, nullable) SlateChatSetupChoiceCard *chatGPTCard;
+@property (nonatomic, strong) NSButton *backBtn;
+@property (nonatomic, strong, nullable) SlateChatSetupRowButton *chatGPTRow;
 @property (nonatomic, strong, nullable) NSSecureTextField *apiKeyField;
 @property (nonatomic, strong, nullable) NSTextField *localURLField;
 @property (nonatomic, strong, nullable) NSTextField *localModelField;
 @property (nonatomic, strong, nullable) NSTextField *statusBanner;
-@property (nonatomic, strong, nullable) SlateChatMemoryPillButton *primaryActionBtn;
-@property (nonatomic, strong, nullable) SlateChatMemoryPillButton *pasteKeyBtn;
-@property (nonatomic, strong, nullable) SlateChatMemoryPillButton *helperCmdBtn;
+@property (nonatomic, strong, nullable) SlateChatSetupActionButton *primaryActionBtn;
+@property (nonatomic, strong, nullable) SlateChatSetupActionButton *pasteKeyBtn;
+@property (nonatomic, strong, nullable) SlateChatSetupActionButton *helperCmdBtn;
 @property (nonatomic, strong, nullable) NSURLSession *probeSession;
 @property (nonatomic, strong, nullable) NSTimer *codexPollTimer;
 @property (nonatomic, copy, nullable) NSString *codexWSURL;
@@ -4840,8 +4900,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     cfg.timeoutIntervalForResource = 12.0;
     self.probeSession = [NSURLSession sessionWithConfiguration:cfg];
 
-    const CGFloat W = 468.0;
-    const CGFloat H = 532.0;
+    const CGFloat W = 408.0;
+    const CGFloat H = 382.0;
     SlateChatMemorySheetWindow *win = [[SlateChatMemorySheetWindow alloc]
       initWithContentRect:NSMakeRect(0, 0, W, H)
                 styleMask:NSWindowStyleMaskBorderless
@@ -4859,58 +4919,46 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     __weak SlateChatSetupSheetController *weakSelf = self;
     win.onEscape = ^{ [weakSelf closeWithoutSaving:nil]; };
 
-    NSColor *baseInk = dark ? NSColor.whiteColor : NSColor.blackColor;
-    NSColor *surfaceBase = dark
-      ? [NSColor colorWithCalibratedRed:0.115 green:0.120 blue:0.130 alpha:1.0]
-      : [NSColor colorWithCalibratedRed:0.980 green:0.980 blue:0.976 alpha:1.0];
-    if (spaceSurface) {
-      surfaceBase = [surfaceBase blendedColorWithFraction:(dark ? 0.07 : 0.03) ofColor:spaceSurface] ?: surfaceBase;
-    }
+    NSColor *ink = dark ? NSColor.whiteColor : NSColor.blackColor;
+    NSColor *surface = dark
+      ? [NSColor colorWithCalibratedRed:0.118 green:0.120 blue:0.125 alpha:1.0]
+      : [NSColor colorWithCalibratedRed:0.985 green:0.985 blue:0.982 alpha:1.0];
 
     self.rootView = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(0, 0, W, H)];
     self.rootView.wantsLayer = YES;
-    self.rootView.layer.backgroundColor = surfaceBase.CGColor;
-    self.rootView.layer.cornerRadius = 20.0;
+    self.rootView.layer.backgroundColor = surface.CGColor;
+    self.rootView.layer.cornerRadius = 16.0;
     self.rootView.layer.masksToBounds = YES;
     self.rootView.layer.borderWidth = 0.75;
-    self.rootView.layer.borderColor = [baseInk colorWithAlphaComponent:dark ? 0.14 : 0.10].CGColor;
+    self.rootView.layer.borderColor = [ink colorWithAlphaComponent:dark ? 0.14 : 0.10].CGColor;
     if (@available(macOS 11.0, *)) self.rootView.layer.cornerCurve = kCACornerCurveContinuous;
     win.contentView = self.rootView;
 
-    // Minimalist Top Nav: [←]     ● ○ ○     [×]
-    self.backBtn = [[SlateChatIconButton alloc] initWithSymbol:@"chevron.left"
-                                                          size:12.5
-                                                       toolTip:@"Back"
-                                                        target:self
-                                                        action:@selector(backClicked:)];
-    self.backBtn.darkSurface = dark;
-    [self.backBtn syncLook];
-    self.backBtn.frame = NSMakeRect(16.0, 16.0, 28.0, 28.0);
+    // Quiet native back button (visible on step 2 only)
+    self.backBtn = [NSButton buttonWithTitle:@" Back" target:self action:@selector(backClicked:)];
+    self.backBtn.bordered = NO;
+    self.backBtn.image = ChatSymbol(@"chevron.left", 10.5, NSFontWeightSemibold);
+    self.backBtn.imagePosition = NSImageLeft;
+    self.backBtn.contentTintColor = [ink colorWithAlphaComponent:0.56];
+    self.backBtn.attributedTitle = [[NSAttributedString alloc] initWithString:@" Back" attributes:@{
+      NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium],
+      NSForegroundColorAttributeName: [ink colorWithAlphaComponent:0.56]
+    }];
+    self.backBtn.frame = NSMakeRect(16.0, 16.0, 62.0, 24.0);
     [self.rootView addSubview:self.backBtn];
 
     SlateChatIconButton *closeBtn = [[SlateChatIconButton alloc] initWithSymbol:@"xmark"
-                                                                           size:11.5
+                                                                           size:11.0
                                                                         toolTip:@"Close (Esc)"
                                                                          target:self
                                                                          action:@selector(closeWithoutSaving:)];
     closeBtn.darkSurface = dark;
     [closeBtn syncLook];
-    closeBtn.frame = NSMakeRect(W - 16.0 - 28.0, 16.0, 28.0, 28.0);
+    closeBtn.frame = NSMakeRect(W - 14.0 - 26.0, 14.0, 26.0, 26.0);
     [self.rootView addSubview:closeBtn];
 
-    NSMutableArray<NSView *> *dots = [NSMutableArray array];
-    const CGFloat dotStartX = round((W - (3 * 7.0 + 2 * 7.0)) * 0.5);
-    for (NSUInteger i = 0; i < 3; ++i) {
-      NSView *d = [[NSView alloc] initWithFrame:NSMakeRect(dotStartX + i * 14.0, 26.5, 7.0, 7.0)];
-      d.wantsLayer = YES;
-      d.layer.cornerRadius = 3.5;
-      [self.rootView addSubview:d];
-      [dots addObject:d];
-    }
-    self.stepDots = dots;
-
-    self.bodyHost = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(0.0, 50.0, W, H - 50.0)];
-    [self.rootView addSubview:self.bodyHost];
+    self.bodyHost = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, W, H)];
+    [self.rootView addSubview:self.bodyHost positioned:NSWindowBelow relativeTo:self.backBtn];
 
     if (initialProvider >= 0) {
       SlateAIProvider p = (SlateAIProvider)initialProvider;
@@ -4946,44 +4994,11 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   return @"Slate AI";
 }
 
-- (void)updateStepDots {
-  NSColor *baseInk = self.dark ? NSColor.whiteColor : NSColor.blackColor;
-  NSUInteger activeIdx = (self.step == SlateSetupStepChoose) ? 0
-    : ((self.step == SlateSetupStepReady) ? 2 : 1);
-  for (NSUInteger i = 0; i < self.stepDots.count; ++i) {
-    NSView *d = self.stepDots[i];
-    if (i == activeIdx) {
-      d.layer.backgroundColor = self.accentColor.CGColor;
-    } else if (i < activeIdx) {
-      d.layer.backgroundColor = [self.accentColor colorWithAlphaComponent:0.45].CGColor;
-    } else {
-      d.layer.backgroundColor = [baseInk colorWithAlphaComponent:self.dark ? 0.18 : 0.14].CGColor;
-    }
-  }
-  self.backBtn.hidden = (self.step == SlateSetupStepChoose || self.step == SlateSetupStepReady);
-}
-
-- (NSView *)makeStepBadge:(NSString *)numStr {
-  NSView *badge = [[NSView alloc] initWithFrame:NSMakeRect(14.0, 14.0, 22.0, 22.0)];
-  badge.wantsLayer = YES;
-  badge.layer.cornerRadius = 11.0;
-  badge.layer.backgroundColor = [self.accentColor colorWithAlphaComponent:self.dark ? 0.22 : 0.14].CGColor;
-  NSTextField *lbl = [NSTextField labelWithString:numStr];
-  lbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightBold];
-  lbl.alignment = NSTextAlignmentCenter;
-  lbl.textColor = self.dark
-    ? ([self.accentColor blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor] ?: self.accentColor)
-    : ([self.accentColor blendedColorWithFraction:0.18 ofColor:NSColor.blackColor] ?: self.accentColor);
-  lbl.frame = NSMakeRect(0.0, 3.0, 22.0, 16.0);
-  [badge addSubview:lbl];
-  return badge;
-}
-
 - (void)showStep:(SlateSetupStep)newStep {
   [self stopCodexPoll];
   self.step = newStep;
   self.verifying = NO;
-  self.chatGPTCard = nil;
+  self.chatGPTRow = nil;
   self.apiKeyField = nil;
   self.localURLField = nil;
   self.localModelField = nil;
@@ -4993,7 +5008,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   self.helperCmdBtn = nil;
 
   for (NSView *sub in [self.bodyHost.subviews copy]) [sub removeFromSuperview];
-  [self updateStepDots];
+  self.backBtn.hidden = (newStep == SlateSetupStepChoose || newStep == SlateSetupStepReady);
 
   switch (newStep) {
     case SlateSetupStepChoose: [self renderChooseStep]; break;
@@ -5007,443 +5022,280 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 - (void)renderChooseStep {
   const CGFloat W = NSWidth(self.bodyHost.bounds);
   const CGFloat H = NSHeight(self.bodyHost.bounds);
-  const CGFloat pad = 26.0;
+  const CGFloat pad = 22.0;
   const CGFloat innerW = W - pad * 2.0;
-  NSColor *baseInk = self.dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *ink = self.dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *groupBg = self.dark ? [NSColor colorWithWhite:1.0 alpha:0.036] : [NSColor colorWithWhite:0.0 alpha:0.024];
+  NSColor *hairline = [ink colorWithAlphaComponent:self.dark ? 0.095 : 0.08];
 
-  NSView *heroWell = [[NSView alloc] initWithFrame:NSMakeRect(round((W - 44.0) * 0.5), 4.0, 44.0, 44.0)];
-  heroWell.wantsLayer = YES;
-  heroWell.layer.cornerRadius = 22.0;
-  heroWell.layer.backgroundColor = [self.accentColor colorWithAlphaComponent:self.dark ? 0.20 : 0.12].CGColor;
-  NSImageView *heroImg = [[NSImageView alloc] initWithFrame:NSMakeRect(11.0, 11.0, 22.0, 22.0)];
-  heroImg.image = ChatSymbol(@"sparkles", 18.0, NSFontWeightMedium);
-  heroImg.contentTintColor = self.accentColor;
-  [heroWell addSubview:heroImg];
-  [self.bodyHost addSubview:heroWell];
-
-  NSTextField *title = [NSTextField labelWithString:@"Set up Slate AI"];
-  title.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold];
-  title.alignment = NSTextAlignmentCenter;
-  title.textColor = [baseInk colorWithAlphaComponent:0.95];
-  title.frame = NSMakeRect(pad, 56.0, innerW, 24.0);
+  NSTextField *title = [NSTextField labelWithString:@"Connect an assistant"];
+  title.font = [NSFont systemFontOfSize:16.5 weight:NSFontWeightSemibold];
+  title.textColor = [ink colorWithAlphaComponent:0.94];
+  title.frame = NSMakeRect(pad, 20.0, innerW - 32.0, 21.0);
   [self.bodyHost addSubview:title];
 
-  NSTextField *sub = [NSTextField labelWithString:@"Choose the AI account you'd like to use. You can switch anytime."];
-  sub.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
-  sub.alignment = NSTextAlignmentCenter;
-  sub.textColor = [baseInk colorWithAlphaComponent:0.54];
-  sub.frame = NSMakeRect(pad, 83.0, innerW, 18.0);
+  NSTextField *sub = [NSTextField labelWithString:@"Choose an account below. You can switch anytime."];
+  sub.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+  sub.textColor = [ink colorWithAlphaComponent:0.48];
+  sub.frame = NSMakeRect(pad, 44.0, innerW - 12.0, 16.0);
   [self.bodyHost addSubview:sub];
 
+  // Single unified macOS grouped list (5 clean rows, inset hairlines, zero neon/sparkles clutter)
+  const CGFloat rowH = 48.0;
+  const CGFloat listH = rowH * 5.0;
+  SlateChatFlippedView *listBox = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, 76.0, innerW, listH)];
+  listBox.wantsLayer = YES;
+  listBox.layer.cornerRadius = 12.0;
+  listBox.layer.masksToBounds = YES;
+  listBox.layer.backgroundColor = groupBg.CGColor;
+  listBox.layer.borderWidth = 0.5;
+  listBox.layer.borderColor = hairline.CGColor;
+  if (@available(macOS 11.0, *)) listBox.layer.cornerCurve = kCACornerCurveContinuous;
+  [self.bodyHost addSubview:listBox];
+
   __weak SlateChatSetupSheetController *weakSelf = self;
-  CGFloat y = 116.0;
-
-  // 1. ChatGPT Subscription
-  SlateChatSetupChoiceCard *gptCard = [[SlateChatSetupChoiceCard alloc]
-    initWithTitle:@"ChatGPT Account"
-         subtitle:@"Use your existing ChatGPT Plus or Pro plan"
-           symbol:@"bubble.left.fill"
-            badge:self.codexConnected ? @"Connected ✓" : nil
-       badgeGreen:self.codexConnected
-             dark:self.dark
-           accent:self.accentColor];
-  gptCard.frame = NSMakeRect(pad, y, innerW, 58.0);
-  gptCard.onClick = ^{
-    SlateChatSetupSheetController *s = weakSelf;
-    if (!s) return;
-    s.chosenProvider = SlateAIProviderCodexSubscription;
-    [s showStep:SlateSetupStepChatGPT];
+  auto addRow = ^SlateChatSetupRowButton *(NSUInteger idx, NSString *name, NSString *meta, NSString *sym, BOOL green, SlateAIProvider prov, SlateSetupStep dest) {
+    const CGFloat ry = idx * rowH;
+    if (idx > 0) {
+      NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(40.0, ry, innerW - 40.0, 0.5)];
+      div.wantsLayer = YES;
+      div.layer.backgroundColor = hairline.CGColor;
+      [listBox addSubview:div];
+    }
+    SlateChatSetupRowButton *r = [[SlateChatSetupRowButton alloc] initWithTitle:name meta:meta symbol:sym statusGreen:green dark:self.dark];
+    r.frame = NSMakeRect(0.0, ry, innerW, rowH);
+    r.onClick = ^{
+      SlateChatSetupSheetController *s = weakSelf;
+      if (!s) return;
+      s.chosenProvider = prov;
+      [s showStep:dest];
+    };
+    [listBox addSubview:r];
+    return r;
   };
-  self.chatGPTCard = gptCard;
-  [self.bodyHost addSubview:gptCard];
-  y += 66.0;
 
-  // 2. Google Gemini (Free & Easiest)
-  const BOOL hasGemini = KeychainReadKey(SlateAIProviderGemini).length > 0;
-  SlateChatSetupChoiceCard *gemCard = [[SlateChatSetupChoiceCard alloc]
-    initWithTitle:@"Google Gemini"
-         subtitle:@"Free to start with your Google account · 1-minute setup"
-           symbol:@"sparkles"
-            badge:hasGemini ? @"Saved ✓" : @"Easiest · Free"
-       badgeGreen:hasGemini
-             dark:self.dark
-           accent:self.accentColor];
-  gemCard.frame = NSMakeRect(pad, y, innerW, 58.0);
-  gemCard.onClick = ^{
-    SlateChatSetupSheetController *s = weakSelf;
-    if (!s) return;
-    s.chosenProvider = SlateAIProviderGemini;
-    [s showStep:SlateSetupStepAPIKey];
-  };
-  [self.bodyHost addSubview:gemCard];
-  y += 66.0;
+  self.chatGPTRow = addRow(0, @"ChatGPT", self.codexConnected ? @"Connected" : @"Plus or Pro", @"bubble.left", self.codexConnected, SlateAIProviderCodexSubscription, SlateSetupStepChatGPT);
+  const BOOL hasGem = KeychainReadKey(SlateAIProviderGemini).length > 0;
+  addRow(1, @"Google Gemini", hasGem ? @"Saved" : @"Free with Google", @"globe", hasGem, SlateAIProviderGemini, SlateSetupStepAPIKey);
+  const BOOL hasOAI = KeychainReadKey(SlateAIProviderOpenAI).length > 0;
+  addRow(2, @"OpenAI", hasOAI ? @"Saved" : @"API key", @"key", hasOAI, SlateAIProviderOpenAI, SlateSetupStepAPIKey);
+  const BOOL hasCla = KeychainReadKey(SlateAIProviderAnthropic).length > 0;
+  addRow(3, @"Claude", hasCla ? @"Saved" : @"API key", @"text.alignleft", hasCla, SlateAIProviderAnthropic, SlateSetupStepAPIKey);
+  addRow(4, @"Ollama", @"Offline on Mac", @"desktopcomputer", NO, SlateAIProviderCustom, SlateSetupStepLocal);
 
-  // 3. OpenAI API
-  const BOOL hasOpenAI = KeychainReadKey(SlateAIProviderOpenAI).length > 0;
-  SlateChatSetupChoiceCard *oaiCard = [[SlateChatSetupChoiceCard alloc]
-    initWithTitle:@"OpenAI"
-         subtitle:@"Fast & reliable with your OpenAI key"
-           symbol:@"bolt.fill"
-            badge:hasOpenAI ? @"Saved ✓" : nil
-       badgeGreen:hasOpenAI
-             dark:self.dark
-           accent:self.accentColor];
-  oaiCard.frame = NSMakeRect(pad, y, innerW, 58.0);
-  oaiCard.onClick = ^{
-    SlateChatSetupSheetController *s = weakSelf;
-    if (!s) return;
-    s.chosenProvider = SlateAIProviderOpenAI;
-    [s showStep:SlateSetupStepAPIKey];
-  };
-  [self.bodyHost addSubview:oaiCard];
-  y += 66.0;
+  // Quiet single-line Keychain footer
+  NSImageView *lockIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(pad + 2.0, H - 30.0, 11.0, 12.0)];
+  lockIcon.image = ChatSymbol(@"lock.fill", 9.5, NSFontWeightMedium);
+  lockIcon.contentTintColor = [ink colorWithAlphaComponent:0.34];
+  [self.bodyHost addSubview:lockIcon];
 
-  // 4. Anthropic Claude
-  const BOOL hasClaude = KeychainReadKey(SlateAIProviderAnthropic).length > 0;
-  SlateChatSetupChoiceCard *antCard = [[SlateChatSetupChoiceCard alloc]
-    initWithTitle:@"Claude"
-         subtitle:@"Thoughtful writing & reading with an Anthropic key"
-           symbol:@"text.quote"
-            badge:hasClaude ? @"Saved ✓" : nil
-       badgeGreen:hasClaude
-             dark:self.dark
-           accent:self.accentColor];
-  antCard.frame = NSMakeRect(pad, y, innerW, 58.0);
-  antCard.onClick = ^{
-    SlateChatSetupSheetController *s = weakSelf;
-    if (!s) return;
-    s.chosenProvider = SlateAIProviderAnthropic;
-    [s showStep:SlateSetupStepAPIKey];
-  };
-  [self.bodyHost addSubview:antCard];
-  y += 72.0;
-
-  // Quiet link for Offline Local AI (Ollama)
-  NSButton *localLink = [NSButton buttonWithTitle:@"Or use a free offline AI on this Mac (Ollama) ›"
-                                           target:self
-                                           action:@selector(chooseLocalClicked:)];
-  localLink.bordered = NO;
-  localLink.attributedTitle = [[NSAttributedString alloc] initWithString:localLink.title attributes:@{
-    NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
-    NSForegroundColorAttributeName: [baseInk colorWithAlphaComponent:0.56]
-  }];
-  localLink.frame = NSMakeRect(pad, y, innerW, 20.0);
-  [self.bodyHost addSubview:localLink];
-
-  NSTextField *lockFoot = [NSTextField labelWithString:@"Keys are stored privately in Apple Keychain on this Mac."];
-  lockFoot.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
-  lockFoot.alignment = NSTextAlignmentCenter;
-  lockFoot.textColor = [baseInk colorWithAlphaComponent:0.38];
-  lockFoot.frame = NSMakeRect(pad, H - 28.0, innerW, 14.0);
+  NSTextField *lockFoot = [NSTextField labelWithString:@"Keys stay private in Apple Keychain on this Mac."];
+  lockFoot.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+  lockFoot.textColor = [ink colorWithAlphaComponent:0.40];
+  lockFoot.frame = NSMakeRect(pad + 18.0, H - 31.0, innerW - 18.0, 14.0);
   [self.bodyHost addSubview:lockFoot];
 }
 
 - (void)renderAPIKeyStep {
   const CGFloat W = NSWidth(self.bodyHost.bounds);
   const CGFloat H = NSHeight(self.bodyHost.bounds);
-  const CGFloat pad = 26.0;
+  const CGFloat pad = 22.0;
   const CGFloat innerW = W - pad * 2.0;
-  NSColor *baseInk = self.dark ? NSColor.whiteColor : NSColor.blackColor;
-  NSColor *cardBg = self.dark ? [NSColor colorWithWhite:1.0 alpha:0.042] : [NSColor colorWithWhite:0.0 alpha:0.026];
-  NSColor *editorBg = self.dark ? [NSColor colorWithWhite:0.0 alpha:0.24] : [NSColor colorWithWhite:1.0 alpha:0.95];
-  NSColor *hairline = [baseInk colorWithAlphaComponent:self.dark ? 0.10 : 0.085];
+  NSColor *ink = self.dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *fieldBg = self.dark ? [NSColor colorWithWhite:0.0 alpha:0.26] : [NSColor colorWithWhite:1.0 alpha:0.96];
+  NSColor *hairline = [ink colorWithAlphaComponent:self.dark ? 0.12 : 0.10];
 
   NSString *name = [self friendlyProviderName:self.chosenProvider];
-  NSString *step1Desc = @"Sign in, click 'Create API key', then copy the key.";
-  NSString *openTitle = @"Open Website ↗";
-  NSString *placeholder = @"Paste your key here…";
+  NSString *guide = @"1. Open the website below, sign in, and copy your key.\n2. Paste it here — you only need to do this once.";
+  NSString *openTitle = @"Open Website";
+  NSString *placeholder = @"Paste key…";
   if (self.chosenProvider == SlateAIProviderGemini) {
-    step1Desc = @"Sign in with your Google account, tap 'Create API key', and copy it.";
+    guide = @"1. Open Google AI Studio, sign in with Google, and tap Create API key.\n2. Copy the key and paste it below.";
     openTitle = @"Open Google AI Studio";
-    placeholder = @"Starts with AIza…";
+    placeholder = @"AIza…";
   } else if (self.chosenProvider == SlateAIProviderOpenAI) {
-    step1Desc = @"Sign in to OpenAI, click 'Create new secret key', and copy it.";
+    guide = @"1. Open OpenAI API Keys, sign in, and tap Create new secret key.\n2. Copy the key and paste it below.";
     openTitle = @"Open OpenAI Keys";
-    placeholder = @"Starts with sk-…";
+    placeholder = @"sk-…";
   } else if (self.chosenProvider == SlateAIProviderAnthropic) {
-    step1Desc = @"Sign in to Claude Console, click 'Create Key', and copy it.";
+    guide = @"1. Open Claude Console, sign in, and tap Create Key.\n2. Copy the key and paste it below.";
     openTitle = @"Open Claude Console";
-    placeholder = @"Starts with sk-ant-…";
+    placeholder = @"sk-ant-…";
   }
 
-  NSTextField *title = [NSTextField labelWithString:[NSString stringWithFormat:@"Connect %@", name]];
-  title.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold];
-  title.alignment = NSTextAlignmentCenter;
-  title.textColor = [baseInk colorWithAlphaComponent:0.95];
-  title.frame = NSMakeRect(pad, 6.0, innerW, 24.0);
+  NSTextField *title = [NSTextField labelWithString:name];
+  title.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightSemibold];
+  title.textColor = [ink colorWithAlphaComponent:0.94];
+  title.frame = NSMakeRect(pad, 52.0, innerW, 22.0);
   [self.bodyHost addSubview:title];
 
-  NSTextField *sub = [NSTextField labelWithString:@"Two quick steps — you only ever need to do this once."];
-  sub.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
-  sub.alignment = NSTextAlignmentCenter;
-  sub.textColor = [baseInk colorWithAlphaComponent:0.54];
-  sub.frame = NSMakeRect(pad, 33.0, innerW, 18.0);
-  [self.bodyHost addSubview:sub];
+  NSTextField *guideLbl = [NSTextField wrappingLabelWithString:guide];
+  guideLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+  guideLbl.textColor = [ink colorWithAlphaComponent:0.56];
+  guideLbl.frame = NSMakeRect(pad, 80.0, innerW, 44.0);
+  [self.bodyHost addSubview:guideLbl];
 
-  // Step 1 Card: Get Key
-  CGFloat y = 68.0;
-  SlateChatFlippedView *c1 = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, y, innerW, 112.0)];
-  c1.wantsLayer = YES;
-  c1.layer.cornerRadius = 14.0;
-  c1.layer.backgroundColor = cardBg.CGColor;
-  c1.layer.borderWidth = 0.5;
-  c1.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) c1.layer.cornerCurve = kCACornerCurveContinuous;
-  [c1 addSubview:[self makeStepBadge:@"1"]];
+  SlateChatSetupActionButton *openBtn = [[SlateChatSetupActionButton alloc] initWithTitle:openTitle
+                                                                                   symbol:@"arrow.up.right"
+                                                                                  primary:NO
+                                                                                     dark:self.dark
+                                                                                   target:self
+                                                                                   action:@selector(openProviderKeyPageClicked:)];
+  openBtn.frame = NSMakeRect(pad, 134.0, 178.0, 30.0);
+  [self.bodyHost addSubview:openBtn];
 
-  NSTextField *c1Title = [NSTextField labelWithString:(self.chosenProvider == SlateAIProviderGemini ? @"Get your free key" : @"Copy your secret key")];
-  c1Title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
-  c1Title.textColor = [baseInk colorWithAlphaComponent:0.92];
-  c1Title.frame = NSMakeRect(46.0, 15.0, innerW - 60.0, 18.0);
-  [c1 addSubview:c1Title];
+  // Clean borderless field with inline Paste button
+  NSTextField *keyCap = [NSTextField labelWithString:@"Secret key"];
+  keyCap.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+  keyCap.textColor = [ink colorWithAlphaComponent:0.52];
+  keyCap.frame = NSMakeRect(pad, 184.0, innerW, 15.0);
+  [self.bodyHost addSubview:keyCap];
 
-  NSTextField *c1Sub = [NSTextField wrappingLabelWithString:step1Desc];
-  c1Sub.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
-  c1Sub.textColor = [baseInk colorWithAlphaComponent:0.56];
-  c1Sub.frame = NSMakeRect(46.0, 36.0, innerW - 60.0, 32.0);
-  [c1 addSubview:c1Sub];
-
-  SlateChatMemoryPillButton *openKeyBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:openTitle
-                                                                                    symbol:@"arrow.up.right"
-                                                                                    target:self
-                                                                                    action:@selector(openProviderKeyPageClicked:)];
-  openKeyBtn.darkSurface = self.dark;
-  openKeyBtn.accentColor = self.accentColor;
-  openKeyBtn.accentTinted = YES;
-  openKeyBtn.frame = NSMakeRect(46.0, 72.0, 188.0, 26.0);
-  [openKeyBtn syncLook];
-  [c1 addSubview:openKeyBtn];
-  [self.bodyHost addSubview:c1];
-  y += 126.0;
-
-  // Step 2 Card: Paste Key
-  SlateChatFlippedView *c2 = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, y, innerW, 118.0)];
-  c2.wantsLayer = YES;
-  c2.layer.cornerRadius = 14.0;
-  c2.layer.backgroundColor = cardBg.CGColor;
-  c2.layer.borderWidth = 0.5;
-  c2.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) c2.layer.cornerCurve = kCACornerCurveContinuous;
-  [c2 addSubview:[self makeStepBadge:@"2"]];
-
-  NSTextField *c2Title = [NSTextField labelWithString:@"Paste your key below"];
-  c2Title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
-  c2Title.textColor = [baseInk colorWithAlphaComponent:0.92];
-  c2Title.frame = NSMakeRect(46.0, 15.0, innerW - 60.0, 18.0);
-  [c2 addSubview:c2Title];
-
-  NSView *fieldBox = [[NSView alloc] initWithFrame:NSMakeRect(46.0, 42.0, innerW - 60.0 - 78.0, 34.0)];
+  NSView *fieldBox = [[NSView alloc] initWithFrame:NSMakeRect(pad, 204.0, innerW, 38.0)];
   fieldBox.wantsLayer = YES;
   fieldBox.layer.cornerRadius = 10.0;
-  fieldBox.layer.backgroundColor = editorBg.CGColor;
+  fieldBox.layer.backgroundColor = fieldBg.CGColor;
   fieldBox.layer.borderWidth = 0.75;
   fieldBox.layer.borderColor = hairline.CGColor;
   if (@available(macOS 11.0, *)) fieldBox.layer.cornerCurve = kCACornerCurveContinuous;
-  [c2 addSubview:fieldBox];
+  [self.bodyHost addSubview:fieldBox];
 
-  self.apiKeyField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(10.0, 7.0, NSWidth(fieldBox.bounds) - 20.0, 20.0)];
+  self.apiKeyField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(12.0, 9.0, innerW - 84.0, 20.0)];
   self.apiKeyField.bordered = NO;
   self.apiKeyField.bezeled = NO;
   self.apiKeyField.drawsBackground = NO;
   self.apiKeyField.focusRingType = NSFocusRingTypeNone;
   self.apiKeyField.font = [NSFont systemFontOfSize:13.0];
-  self.apiKeyField.textColor = [baseInk colorWithAlphaComponent:0.92];
+  self.apiKeyField.textColor = [ink colorWithAlphaComponent:0.94];
   self.apiKeyField.placeholderString = placeholder;
   self.apiKeyField.stringValue = KeychainReadKey(self.chosenProvider);
   [fieldBox addSubview:self.apiKeyField];
 
-  self.pasteKeyBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Paste"
-                                                               symbol:@"doc.on.clipboard"
-                                                               target:self
-                                                               action:@selector(pasteAPIKeyClicked:)];
-  self.pasteKeyBtn.darkSurface = self.dark;
-  self.pasteKeyBtn.accentColor = self.accentColor;
-  self.pasteKeyBtn.frame = NSMakeRect(NSMaxX(fieldBox.frame) + 8.0, 43.0, 70.0, 32.0);
-  [self.pasteKeyBtn syncLook];
-  [c2 addSubview:self.pasteKeyBtn];
+  self.pasteKeyBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Paste"
+                                                                symbol:nil
+                                                               primary:NO
+                                                                  dark:self.dark
+                                                                target:self
+                                                                action:@selector(pasteAPIKeyClicked:)];
+  self.pasteKeyBtn.frame = NSMakeRect(innerW - 64.0, 5.0, 58.0, 28.0);
+  [fieldBox addSubview:self.pasteKeyBtn];
 
-  NSTextField *lockHint = [NSTextField labelWithString:@"Saved privately in Apple Keychain on this Mac."];
-  lockHint.font = [NSFont systemFontOfSize:11.0];
-  lockHint.textColor = [baseInk colorWithAlphaComponent:0.44];
-  lockHint.frame = NSMakeRect(46.0, 86.0, innerW - 60.0, 16.0);
-  [c2 addSubview:lockHint];
-  [self.bodyHost addSubview:c2];
-  y += 130.0;
-
-  self.statusBanner = [NSTextField wrappingLabelWithString:@""];
-  self.statusBanner.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-  self.statusBanner.alignment = NSTextAlignmentCenter;
-  self.statusBanner.textColor = [baseInk colorWithAlphaComponent:0.65];
-  self.statusBanner.frame = NSMakeRect(pad, y, innerW, 38.0);
+  self.statusBanner = [NSTextField wrappingLabelWithString:@"Stored privately in Apple Keychain."];
+  self.statusBanner.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  self.statusBanner.textColor = [ink colorWithAlphaComponent:0.44];
+  self.statusBanner.frame = NSMakeRect(pad, 250.0, innerW, 36.0);
   [self.bodyHost addSubview:self.statusBanner];
 
-  // Primary Action Pill
-  self.primaryActionBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Verify & Connect"
-                                                                    symbol:nil
-                                                                    target:self
-                                                                    action:@selector(verifyAPIKeyClicked:)];
-  self.primaryActionBtn.darkSurface = self.dark;
-  self.primaryActionBtn.accentColor = self.accentColor;
-  self.primaryActionBtn.primaryStyle = YES;
+  self.primaryActionBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Connect"
+                                                                     symbol:nil
+                                                                    primary:YES
+                                                                       dark:self.dark
+                                                                     target:self
+                                                                     action:@selector(verifyAPIKeyClicked:)];
   self.primaryActionBtn.keyEquivalent = @"\r";
-  self.primaryActionBtn.frame = NSMakeRect(round((W - 196.0) * 0.5), H - 56.0, 196.0, 36.0);
-  [self.primaryActionBtn syncLook];
+  self.primaryActionBtn.frame = NSMakeRect(W - pad - 108.0, H - 22.0 - 34.0, 108.0, 34.0);
   [self.bodyHost addSubview:self.primaryActionBtn];
 }
 
 - (void)renderChatGPTStep {
   const CGFloat W = NSWidth(self.bodyHost.bounds);
   const CGFloat H = NSHeight(self.bodyHost.bounds);
-  const CGFloat pad = 26.0;
+  const CGFloat pad = 22.0;
   const CGFloat innerW = W - pad * 2.0;
-  NSColor *baseInk = self.dark ? NSColor.whiteColor : NSColor.blackColor;
-  NSColor *cardBg = self.dark ? [NSColor colorWithWhite:1.0 alpha:0.042] : [NSColor colorWithWhite:0.0 alpha:0.026];
-  NSColor *hairline = [baseInk colorWithAlphaComponent:self.dark ? 0.10 : 0.085];
+  NSColor *ink = self.dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *fieldBg = self.dark ? [NSColor colorWithWhite:0.0 alpha:0.26] : [NSColor colorWithWhite:0.0 alpha:0.035];
+  NSColor *hairline = [ink colorWithAlphaComponent:self.dark ? 0.12 : 0.10];
 
-  NSTextField *title = [NSTextField labelWithString:@"Connect ChatGPT Account"];
-  title.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold];
-  title.alignment = NSTextAlignmentCenter;
-  title.textColor = [baseInk colorWithAlphaComponent:0.95];
-  title.frame = NSMakeRect(pad, 6.0, innerW, 24.0);
+  NSTextField *title = [NSTextField labelWithString:@"ChatGPT"];
+  title.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightSemibold];
+  title.textColor = [ink colorWithAlphaComponent:0.94];
+  title.frame = NSMakeRect(pad, 52.0, innerW, 22.0);
   [self.bodyHost addSubview:title];
 
-  NSTextField *sub = [NSTextField labelWithString:@"Uses your ChatGPT Plus or Pro plan through OpenAI's official Mac helper."];
-  sub.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
-  sub.alignment = NSTextAlignmentCenter;
-  sub.textColor = [baseInk colorWithAlphaComponent:0.54];
-  sub.frame = NSMakeRect(pad, 33.0, innerW, 18.0);
-  [self.bodyHost addSubview:sub];
-
   if (self.codexConnected) {
-    NSView *okCard = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, 84.0, innerW, 126.0)];
-    okCard.wantsLayer = YES;
-    okCard.layer.cornerRadius = 15.0;
-    NSColor *g = [NSColor colorWithSRGBRed:0.16 green:0.68 blue:0.38 alpha:1.0];
-    okCard.layer.backgroundColor = [g colorWithAlphaComponent:self.dark ? 0.14 : 0.09].CGColor;
-    okCard.layer.borderWidth = 0.75;
-    okCard.layer.borderColor = [g colorWithAlphaComponent:0.32].CGColor;
-    if (@available(macOS 11.0, *)) okCard.layer.cornerCurve = kCACornerCurveContinuous;
+    NSColor *g = self.dark ? [NSColor colorWithSRGBRed:0.34 green:0.82 blue:0.52 alpha:1.0]
+                           : [NSColor colorWithSRGBRed:0.12 green:0.54 blue:0.28 alpha:1.0];
+    NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(pad, 92.0, 8.0, 8.0)];
+    dot.wantsLayer = YES;
+    dot.layer.cornerRadius = 4.0;
+    dot.layer.backgroundColor = g.CGColor;
+    [self.bodyHost addSubview:dot];
 
-    NSImageView *chk = [[NSImageView alloc] initWithFrame:NSMakeRect(round((innerW - 34.0) * 0.5), 18.0, 34.0, 34.0)];
-    chk.image = ChatSymbol(@"checkmark.circle.fill", 28.0, NSFontWeightMedium);
-    chk.contentTintColor = g;
-    [okCard addSubview:chk];
+    NSTextField *okLbl = [NSTextField wrappingLabelWithString:@"Connected to your ChatGPT Plus / Pro account and ready to use across every tab."];
+    okLbl.font = [NSFont systemFontOfSize:13.0];
+    okLbl.textColor = [ink colorWithAlphaComponent:0.78];
+    okLbl.frame = NSMakeRect(pad + 16.0, 86.0, innerW - 16.0, 44.0);
+    [self.bodyHost addSubview:okLbl];
 
-    NSTextField *okTitle = [NSTextField labelWithString:@"ChatGPT is connected!"];
-    okTitle.font = [NSFont systemFontOfSize:15.0 weight:NSFontWeightSemibold];
-    okTitle.alignment = NSTextAlignmentCenter;
-    okTitle.textColor = [baseInk colorWithAlphaComponent:0.94];
-    okTitle.frame = NSMakeRect(16.0, 60.0, innerW - 32.0, 20.0);
-    [okCard addSubview:okTitle];
-
-    NSTextField *okSub = [NSTextField labelWithString:@"Your subscription is ready to use across every tab in Slate."];
-    okSub.font = [NSFont systemFontOfSize:12.0];
-    okSub.alignment = NSTextAlignmentCenter;
-    okSub.textColor = [baseInk colorWithAlphaComponent:0.56];
-    okSub.frame = NSMakeRect(16.0, 84.0, innerW - 32.0, 18.0);
-    [okCard addSubview:okSub];
-    [self.bodyHost addSubview:okCard];
-
-    self.primaryActionBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Continue"
-                                                                      symbol:nil
-                                                                      target:self
-                                                                      action:@selector(chatGPTConfirmConnectedClicked:)];
-    self.primaryActionBtn.darkSurface = self.dark;
-    self.primaryActionBtn.accentColor = self.accentColor;
-    self.primaryActionBtn.primaryStyle = YES;
+    self.primaryActionBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Continue"
+                                                                       symbol:nil
+                                                                      primary:YES
+                                                                         dark:self.dark
+                                                                       target:self
+                                                                       action:@selector(chatGPTConfirmConnectedClicked:)];
     self.primaryActionBtn.keyEquivalent = @"\r";
-    self.primaryActionBtn.frame = NSMakeRect(round((W - 180.0) * 0.5), H - 56.0, 180.0, 36.0);
-    [self.primaryActionBtn syncLook];
+    self.primaryActionBtn.frame = NSMakeRect(W - pad - 108.0, H - 22.0 - 34.0, 108.0, 34.0);
     [self.bodyHost addSubview:self.primaryActionBtn];
     return;
   }
 
-  CGFloat y = 66.0;
-  // Step 1 Card: Copy 1-line helper command
-  SlateChatFlippedView *c1 = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, y, innerW, 134.0)];
-  c1.wantsLayer = YES;
-  c1.layer.cornerRadius = 14.0;
-  c1.layer.backgroundColor = cardBg.CGColor;
-  c1.layer.borderWidth = 0.5;
-  c1.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) c1.layer.cornerCurve = kCACornerCurveContinuous;
-  [c1 addSubview:[self makeStepBadge:@"1"]];
+  NSTextField *guide = [NSTextField wrappingLabelWithString:@"To use your ChatGPT subscription, start OpenAI's local helper once in Terminal:\n\n1. Click Copy below.\n2. Open Terminal (⌘Space → Terminal), press ⌘V, then Return."];
+  guide.font = [NSFont systemFontOfSize:12.5];
+  guide.textColor = [ink colorWithAlphaComponent:0.60];
+  guide.frame = NSMakeRect(pad, 82.0, innerW, 74.0);
+  [self.bodyHost addSubview:guide];
 
-  NSTextField *c1Title = [NSTextField labelWithString:@"Start the ChatGPT helper on this Mac"];
-  c1Title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
-  c1Title.textColor = [baseInk colorWithAlphaComponent:0.92];
-  c1Title.frame = NSMakeRect(46.0, 15.0, innerW - 60.0, 18.0);
-  [c1 addSubview:c1Title];
+  NSView *cmdBox = [[NSView alloc] initWithFrame:NSMakeRect(pad, 168.0, innerW, 40.0)];
+  cmdBox.wantsLayer = YES;
+  cmdBox.layer.cornerRadius = 10.0;
+  cmdBox.layer.backgroundColor = fieldBg.CGColor;
+  cmdBox.layer.borderWidth = 0.75;
+  cmdBox.layer.borderColor = hairline.CGColor;
+  if (@available(macOS 11.0, *)) cmdBox.layer.cornerCurve = kCACornerCurveContinuous;
+  [self.bodyHost addSubview:cmdBox];
 
-  NSTextField *c1Sub = [NSTextField wrappingLabelWithString:@"Click Copy below, open the Terminal app (press ⌘Space and type Terminal), press ⌘V to paste, then press Return."];
-  c1Sub.font = [NSFont systemFontOfSize:12.0];
-  c1Sub.textColor = [baseInk colorWithAlphaComponent:0.56];
-  c1Sub.frame = NSMakeRect(46.0, 38.0, innerW - 60.0, 48.0);
-  [c1 addSubview:c1Sub];
+  NSTextField *cmdLbl = [NSTextField labelWithString:[NSString stringWithFormat:@"codex app-server --listen %@", self.codexWSURL ?: kDefaultCodexWSURL]];
+  cmdLbl.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
+  cmdLbl.textColor = [ink colorWithAlphaComponent:0.78];
+  cmdLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
+  cmdLbl.frame = NSMakeRect(12.0, 12.0, innerW - 86.0, 16.0);
+  [cmdBox addSubview:cmdLbl];
 
-  self.helperCmdBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Copy Setup Command"
-                                                              symbol:@"doc.on.doc"
-                                                              target:self
-                                                              action:@selector(copyCodexCommandClicked:)];
-  self.helperCmdBtn.darkSurface = self.dark;
-  self.helperCmdBtn.accentColor = self.accentColor;
-  self.helperCmdBtn.accentTinted = YES;
-  self.helperCmdBtn.frame = NSMakeRect(46.0, 94.0, 178.0, 26.0);
-  [self.helperCmdBtn syncLook];
-  [c1 addSubview:self.helperCmdBtn];
-  [self.bodyHost addSubview:c1];
-  y += 148.0;
+  self.helperCmdBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Copy"
+                                                                 symbol:nil
+                                                                primary:NO
+                                                                   dark:self.dark
+                                                                 target:self
+                                                                 action:@selector(copyCodexCommandClicked:)];
+  self.helperCmdBtn.frame = NSMakeRect(innerW - 66.0, 6.0, 60.0, 28.0);
+  [cmdBox addSubview:self.helperCmdBtn];
 
-  // Step 2 Card: Auto-detecting status
-  SlateChatFlippedView *c2 = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, y, innerW, 92.0)];
-  c2.wantsLayer = YES;
-  c2.layer.cornerRadius = 14.0;
-  c2.layer.backgroundColor = cardBg.CGColor;
-  c2.layer.borderWidth = 0.5;
-  c2.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) c2.layer.cornerCurve = kCACornerCurveContinuous;
-  [c2 addSubview:[self makeStepBadge:@"2"]];
+  self.statusBanner = [NSTextField wrappingLabelWithString:@"Listening… Slate will connect automatically once started."];
+  self.statusBanner.font = [NSFont systemFontOfSize:11.5];
+  self.statusBanner.textColor = [ink colorWithAlphaComponent:0.46];
+  self.statusBanner.frame = NSMakeRect(pad, 218.0, innerW, 34.0);
+  [self.bodyHost addSubview:self.statusBanner];
 
-  NSTextField *c2Title = [NSTextField labelWithString:@"We'll connect automatically"];
-  c2Title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
-  c2Title.textColor = [baseInk colorWithAlphaComponent:0.92];
-  c2Title.frame = NSMakeRect(46.0, 15.0, innerW - 60.0, 18.0);
-  [c2 addSubview:c2Title];
-
-  self.statusBanner = [NSTextField wrappingLabelWithString:@"Listening for the ChatGPT helper… as soon as it starts, this screen will update automatically."];
-  self.statusBanner.font = [NSFont systemFontOfSize:12.0];
-  self.statusBanner.textColor = [baseInk colorWithAlphaComponent:0.54];
-  self.statusBanner.frame = NSMakeRect(46.0, 38.0, innerW - 60.0, 40.0);
-  [c2 addSubview:self.statusBanner];
-  [self.bodyHost addSubview:c2];
-  y += 108.0;
-
-  // Gentle easier alternative link
-  NSButton *easyAlt = [NSButton buttonWithTitle:@"Prefer a simpler setup with no Terminal? Try Google Gemini (Free) ›"
+  NSButton *easyAlt = [NSButton buttonWithTitle:@"Use free Google Gemini instead"
                                          target:self
                                          action:@selector(switchToGeminiEasyClicked:)];
   easyAlt.bordered = NO;
   easyAlt.attributedTitle = [[NSAttributedString alloc] initWithString:easyAlt.title attributes:@{
-    NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
-    NSForegroundColorAttributeName: self.dark
-      ? ([self.accentColor blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor] ?: self.accentColor)
-      : ([self.accentColor blendedColorWithFraction:0.18 ofColor:NSColor.blackColor] ?: self.accentColor)
+    NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium],
+    NSForegroundColorAttributeName: [ink colorWithAlphaComponent:0.52]
   }];
-  easyAlt.frame = NSMakeRect(pad, y, innerW, 20.0);
+  easyAlt.frame = NSMakeRect(pad - 2.0, H - 22.0 - 28.0, 196.0, 24.0);
   [self.bodyHost addSubview:easyAlt];
 
-  self.primaryActionBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Check Connection Now"
-                                                                    symbol:@"arrow.clockwise"
-                                                                    target:self
-                                                                    action:@selector(checkCodexNowClicked:)];
-  self.primaryActionBtn.darkSurface = self.dark;
-  self.primaryActionBtn.accentColor = self.accentColor;
-  self.primaryActionBtn.primaryStyle = YES;
-  self.primaryActionBtn.frame = NSMakeRect(round((W - 210.0) * 0.5), H - 56.0, 210.0, 36.0);
-  [self.primaryActionBtn syncLook];
+  self.primaryActionBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Check again"
+                                                                     symbol:nil
+                                                                    primary:YES
+                                                                       dark:self.dark
+                                                                     target:self
+                                                                     action:@selector(checkCodexNowClicked:)];
+  self.primaryActionBtn.frame = NSMakeRect(W - pad - 114.0, H - 22.0 - 34.0, 114.0, 34.0);
   [self.bodyHost addSubview:self.primaryActionBtn];
 
-  // Auto-poll ONLY while this setup step is open (cancelled immediately on Back or Close -> 0% idle CPU)
   __weak SlateChatSetupSheetController *weakSelf = self;
   self.codexPollTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
     SlateChatSetupSheetController *s = weakSelf;
@@ -5455,87 +5307,47 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 - (void)renderLocalStep {
   const CGFloat W = NSWidth(self.bodyHost.bounds);
   const CGFloat H = NSHeight(self.bodyHost.bounds);
-  const CGFloat pad = 26.0;
+  const CGFloat pad = 22.0;
   const CGFloat innerW = W - pad * 2.0;
-  NSColor *baseInk = self.dark ? NSColor.whiteColor : NSColor.blackColor;
-  NSColor *cardBg = self.dark ? [NSColor colorWithWhite:1.0 alpha:0.042] : [NSColor colorWithWhite:0.0 alpha:0.026];
-  NSColor *editorBg = self.dark ? [NSColor colorWithWhite:0.0 alpha:0.24] : [NSColor colorWithWhite:1.0 alpha:0.95];
-  NSColor *hairline = [baseInk colorWithAlphaComponent:self.dark ? 0.10 : 0.085];
+  NSColor *ink = self.dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *fieldBg = self.dark ? [NSColor colorWithWhite:0.0 alpha:0.26] : [NSColor colorWithWhite:1.0 alpha:0.96];
+  NSColor *hairline = [ink colorWithAlphaComponent:self.dark ? 0.12 : 0.10];
 
-  NSTextField *title = [NSTextField labelWithString:@"Offline AI on This Mac"];
-  title.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold];
-  title.alignment = NSTextAlignmentCenter;
-  title.textColor = [baseInk colorWithAlphaComponent:0.95];
-  title.frame = NSMakeRect(pad, 6.0, innerW, 24.0);
+  NSTextField *title = [NSTextField labelWithString:@"Offline AI (Ollama)"];
+  title.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightSemibold];
+  title.textColor = [ink colorWithAlphaComponent:0.94];
+  title.frame = NSMakeRect(pad, 52.0, innerW, 22.0);
   [self.bodyHost addSubview:title];
 
-  NSTextField *sub = [NSTextField labelWithString:@"100% private — works with Ollama or LM Studio with no account."];
+  NSTextField *sub = [NSTextField labelWithString:@"Runs locally on your Mac with Ollama or LM Studio."];
   sub.font = [NSFont systemFontOfSize:12.0];
-  sub.alignment = NSTextAlignmentCenter;
-  sub.textColor = [baseInk colorWithAlphaComponent:0.54];
-  sub.frame = NSMakeRect(pad, 33.0, innerW, 18.0);
+  sub.textColor = [ink colorWithAlphaComponent:0.52];
+  sub.frame = NSMakeRect(pad, 78.0, innerW, 16.0);
   [self.bodyHost addSubview:sub];
 
-  CGFloat y = 68.0;
-  SlateChatFlippedView *c1 = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, y, innerW, 96.0)];
-  c1.wantsLayer = YES;
-  c1.layer.cornerRadius = 14.0;
-  c1.layer.backgroundColor = cardBg.CGColor;
-  c1.layer.borderWidth = 0.5;
-  c1.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) c1.layer.cornerCurve = kCACornerCurveContinuous;
-  [c1 addSubview:[self makeStepBadge:@"1"]];
+  auto makeInput = ^NSTextField *(CGFloat y, NSString *cap, NSString *val, NSString *ph) {
+    NSTextField *cl = [NSTextField labelWithString:cap];
+    cl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    cl.textColor = [ink colorWithAlphaComponent:0.50];
+    cl.frame = NSMakeRect(pad, y, innerW, 15.0);
+    [self.bodyHost addSubview:cl];
 
-  NSTextField *c1Title = [NSTextField labelWithString:@"Install and open Ollama (free)"];
-  c1Title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
-  c1Title.textColor = [baseInk colorWithAlphaComponent:0.92];
-  c1Title.frame = NSMakeRect(46.0, 15.0, innerW - 60.0, 18.0);
-  [c1 addSubview:c1Title];
-
-  SlateChatMemoryPillButton *olBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Download Ollama"
-                                                                               symbol:@"arrow.up.right"
-                                                                               target:self
-                                                                               action:@selector(openOllamaClicked:)];
-  olBtn.darkSurface = self.dark;
-  olBtn.accentColor = self.accentColor;
-  olBtn.accentTinted = YES;
-  olBtn.frame = NSMakeRect(46.0, 48.0, 154.0, 26.0);
-  [olBtn syncLook];
-  [c1 addSubview:olBtn];
-  [self.bodyHost addSubview:c1];
-  y += 110.0;
-
-  SlateChatFlippedView *c2 = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, y, innerW, 146.0)];
-  c2.wantsLayer = YES;
-  c2.layer.cornerRadius = 14.0;
-  c2.layer.backgroundColor = cardBg.CGColor;
-  c2.layer.borderWidth = 0.5;
-  c2.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) c2.layer.cornerCurve = kCACornerCurveContinuous;
-  [c2 addSubview:[self makeStepBadge:@"2"]];
-
-  NSTextField *c2Title = [NSTextField labelWithString:@"Confirm server & model"];
-  c2Title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
-  c2Title.textColor = [baseInk colorWithAlphaComponent:0.92];
-  c2Title.frame = NSMakeRect(46.0, 15.0, innerW - 60.0, 18.0);
-  [c2 addSubview:c2Title];
-
-  auto makeBox = ^NSTextField *(CGFloat by, NSString *val, NSString *ph) {
-    NSView *bx = [[NSView alloc] initWithFrame:NSMakeRect(46.0, by, innerW - 60.0, 32.0)];
+    NSView *bx = [[NSView alloc] initWithFrame:NSMakeRect(pad, y + 19.0, innerW, 34.0)];
     bx.wantsLayer = YES;
     bx.layer.cornerRadius = 9.0;
-    bx.layer.backgroundColor = editorBg.CGColor;
+    bx.layer.backgroundColor = fieldBg.CGColor;
     bx.layer.borderWidth = 0.75;
     bx.layer.borderColor = hairline.CGColor;
     if (@available(macOS 11.0, *)) bx.layer.cornerCurve = kCACornerCurveContinuous;
-    [c2 addSubview:bx];
-    NSTextField *tf = [[NSTextField alloc] initWithFrame:NSMakeRect(10.0, 6.0, NSWidth(bx.bounds) - 20.0, 20.0)];
+    [self.bodyHost addSubview:bx];
+
+    NSTextField *tf = [[NSTextField alloc] initWithFrame:NSMakeRect(10.0, 7.0, innerW - 20.0, 20.0)];
     tf.bordered = NO;
     tf.bezeled = NO;
     tf.drawsBackground = NO;
     tf.focusRingType = NSFocusRingTypeNone;
     tf.font = [NSFont systemFontOfSize:12.5];
-    tf.textColor = [baseInk colorWithAlphaComponent:0.92];
+    tf.textColor = [ink colorWithAlphaComponent:0.92];
     tf.stringValue = val ?: @"";
     tf.placeholderString = ph;
     [bx addSubview:tf];
@@ -5543,121 +5355,112 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   };
   NSString *curBase = [NSUserDefaults.standardUserDefaults stringForKey:kCustomBaseURLDefaultsKey];
   NSString *curMod = [NSUserDefaults.standardUserDefaults stringForKey:kCustomModelDefaultsKey];
-  self.localURLField = makeBox(44.0, curBase.length ? curBase : @"http://localhost:11434/v1", @"http://localhost:11434/v1");
-  self.localModelField = makeBox(86.0, curMod.length ? curMod : @"llama3.2", @"Model name (e.g. llama3.2)");
-  [self.bodyHost addSubview:c2];
-  y += 158.0;
+  self.localURLField = makeInput(112.0, @"Server address", curBase.length ? curBase : @"http://localhost:11434/v1", @"http://localhost:11434/v1");
+  self.localModelField = makeInput(178.0, @"Model", curMod.length ? curMod : @"llama3.2", @"llama3.2");
 
   self.statusBanner = [NSTextField wrappingLabelWithString:@""];
-  self.statusBanner.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-  self.statusBanner.alignment = NSTextAlignmentCenter;
-  self.statusBanner.textColor = [baseInk colorWithAlphaComponent:0.65];
-  self.statusBanner.frame = NSMakeRect(pad, y, innerW, 34.0);
+  self.statusBanner.font = [NSFont systemFontOfSize:11.5];
+  self.statusBanner.textColor = [ink colorWithAlphaComponent:0.50];
+  self.statusBanner.frame = NSMakeRect(pad, 244.0, innerW, 34.0);
   [self.bodyHost addSubview:self.statusBanner];
 
-  self.primaryActionBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Test & Connect"
-                                                                    symbol:nil
-                                                                    target:self
-                                                                    action:@selector(verifyLocalClicked:)];
-  self.primaryActionBtn.darkSurface = self.dark;
-  self.primaryActionBtn.accentColor = self.accentColor;
-  self.primaryActionBtn.primaryStyle = YES;
+  SlateChatSetupActionButton *dlBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Get Ollama"
+                                                                                 symbol:@"arrow.up.right"
+                                                                                primary:NO
+                                                                                   dark:self.dark
+                                                                                 target:self
+                                                                                 action:@selector(openOllamaClicked:)];
+  dlBtn.frame = NSMakeRect(pad, H - 22.0 - 34.0, 114.0, 34.0);
+  [self.bodyHost addSubview:dlBtn];
+
+  self.primaryActionBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Connect"
+                                                                     symbol:nil
+                                                                    primary:YES
+                                                                       dark:self.dark
+                                                                     target:self
+                                                                     action:@selector(verifyLocalClicked:)];
   self.primaryActionBtn.keyEquivalent = @"\r";
-  self.primaryActionBtn.frame = NSMakeRect(round((W - 196.0) * 0.5), H - 56.0, 196.0, 36.0);
-  [self.primaryActionBtn syncLook];
+  self.primaryActionBtn.frame = NSMakeRect(W - pad - 108.0, H - 22.0 - 34.0, 108.0, 34.0);
   [self.bodyHost addSubview:self.primaryActionBtn];
 }
 
 - (void)renderReadyStep {
   const CGFloat W = NSWidth(self.bodyHost.bounds);
   const CGFloat H = NSHeight(self.bodyHost.bounds);
-  const CGFloat pad = 26.0;
+  const CGFloat pad = 22.0;
   const CGFloat innerW = W - pad * 2.0;
-  NSColor *baseInk = self.dark ? NSColor.whiteColor : NSColor.blackColor;
-  NSColor *cardBg = self.dark ? [NSColor colorWithWhite:1.0 alpha:0.042] : [NSColor colorWithWhite:0.0 alpha:0.026];
-  NSColor *hairline = [baseInk colorWithAlphaComponent:self.dark ? 0.10 : 0.085];
+  NSColor *ink = self.dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *groupBg = self.dark ? [NSColor colorWithWhite:1.0 alpha:0.036] : [NSColor colorWithWhite:0.0 alpha:0.024];
+  NSColor *hairline = [ink colorWithAlphaComponent:self.dark ? 0.095 : 0.08];
+  NSColor *g = self.dark ? [NSColor colorWithSRGBRed:0.34 green:0.82 blue:0.52 alpha:1.0]
+                         : [NSColor colorWithSRGBRed:0.12 green:0.54 blue:0.28 alpha:1.0];
 
-  NSColor *g = [NSColor colorWithSRGBRed:0.16 green:0.68 blue:0.38 alpha:1.0];
-  NSView *okWell = [[NSView alloc] initWithFrame:NSMakeRect(round((W - 56.0) * 0.5), 14.0, 56.0, 56.0)];
-  okWell.wantsLayer = YES;
-  okWell.layer.cornerRadius = 28.0;
-  okWell.layer.backgroundColor = [g colorWithAlphaComponent:self.dark ? 0.22 : 0.13].CGColor;
-  NSImageView *okImg = [[NSImageView alloc] initWithFrame:NSMakeRect(13.0, 13.0, 30.0, 30.0)];
-  okImg.image = ChatSymbol(@"checkmark", 24.0, NSFontWeightBold);
-  okImg.contentTintColor = g;
-  [okWell addSubview:okImg];
-  [self.bodyHost addSubview:okWell];
+  NSImageView *chk = [[NSImageView alloc] initWithFrame:NSMakeRect(pad, 24.0, 22.0, 22.0)];
+  chk.image = ChatSymbol(@"checkmark.circle.fill", 19.0, NSFontWeightMedium);
+  chk.contentTintColor = g;
+  [self.bodyHost addSubview:chk];
 
-  NSTextField *title = [NSTextField labelWithString:@"You're ready to chat!"];
-  title.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightSemibold];
-  title.alignment = NSTextAlignmentCenter;
-  title.textColor = [baseInk colorWithAlphaComponent:0.95];
-  title.frame = NSMakeRect(pad, 82.0, innerW, 25.0);
+  NSTextField *title = [NSTextField labelWithString:[NSString stringWithFormat:@"Connected to %@", [self friendlyProviderName:self.chosenProvider]]];
+  title.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightSemibold];
+  title.textColor = [ink colorWithAlphaComponent:0.94];
+  title.frame = NSMakeRect(pad, 56.0, innerW, 22.0);
   [self.bodyHost addSubview:title];
 
-  NSTextField *sub = [NSTextField labelWithString:[NSString stringWithFormat:@"Connected to %@. Here's what Slate AI can do:", [self friendlyProviderName:self.chosenProvider]]];
+  NSTextField *sub = [NSTextField labelWithString:@"You're all set. Here are the basics:"];
   sub.font = [NSFont systemFontOfSize:12.5];
-  sub.alignment = NSTextAlignmentCenter;
-  sub.textColor = [baseInk colorWithAlphaComponent:0.54];
-  sub.frame = NSMakeRect(pad, 111.0, innerW, 18.0);
+  sub.textColor = [ink colorWithAlphaComponent:0.50];
+  sub.frame = NSMakeRect(pad, 82.0, innerW, 17.0);
   [self.bodyHost addSubview:sub];
 
-  SlateChatFlippedView *tipsCard = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, 148.0, innerW, 186.0)];
-  tipsCard.wantsLayer = YES;
-  tipsCard.layer.cornerRadius = 14.0;
-  tipsCard.layer.backgroundColor = cardBg.CGColor;
-  tipsCard.layer.borderWidth = 0.5;
-  tipsCard.layer.borderColor = hairline.CGColor;
-  if (@available(macOS 11.0, *)) tipsCard.layer.cornerCurve = kCACornerCurveContinuous;
+  SlateChatFlippedView *listBox = [[SlateChatFlippedView alloc] initWithFrame:NSMakeRect(pad, 114.0, innerW, 168.0)];
+  listBox.wantsLayer = YES;
+  listBox.layer.cornerRadius = 12.0;
+  listBox.layer.backgroundColor = groupBg.CGColor;
+  listBox.layer.borderWidth = 0.5;
+  listBox.layer.borderColor = hairline.CGColor;
+  if (@available(macOS 11.0, *)) listBox.layer.cornerCurve = kCACornerCurveContinuous;
 
   NSArray<NSArray<NSString *> *> *tips = @[
-    @[@"doc.text", @"Reads this page automatically", @"Summarizes articles & YouTube videos (skips banks & private tabs)"],
-    @[@"paperclip", @"Drop files, PDFs & screenshots", @"Drag in any file or press ⌘V to paste a screenshot right into chat"],
-    @[@"brain", @"Remembers what matters to you", @"Click the Brain icon anytime to sync ChatGPT memories or clear history"]
+    @[@"doc.text", @"Page & video aware", @"Reads open articles & YouTube transcripts (skips banks & Private tabs)"],
+    @[@"paperclip", @"Files & screenshots", @"Drag in PDFs, Word docs, or press ⌘V to paste a screenshot"],
+    @[@"brain", @"Memory", @"Click the brain icon anytime to import ChatGPT memories or clear history"]
   ];
   for (NSUInteger i = 0; i < tips.count; ++i) {
-    const CGFloat ry = i * 62.0;
+    const CGFloat ry = i * 56.0;
     if (i > 0) {
-      NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(14.0, ry, innerW - 28.0, 0.5)];
+      NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(40.0, ry, innerW - 40.0, 0.5)];
       div.wantsLayer = YES;
       div.layer.backgroundColor = hairline.CGColor;
-      [tipsCard addSubview:div];
+      [listBox addSubview:div];
     }
-    NSView *iw = [[NSView alloc] initWithFrame:NSMakeRect(14.0, ry + 15.0, 32.0, 32.0)];
-    iw.wantsLayer = YES;
-    iw.layer.cornerRadius = 16.0;
-    iw.layer.backgroundColor = [self.accentColor colorWithAlphaComponent:self.dark ? 0.18 : 0.11].CGColor;
-    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(8.0, 8.0, 16.0, 16.0)];
-    iv.image = ChatSymbol(tips[i][0], 13.5, NSFontWeightMedium);
-    iv.contentTintColor = self.accentColor;
-    [iw addSubview:iv];
-    [tipsCard addSubview:iw];
+    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(14.0, ry + 20.0, 16.0, 16.0)];
+    iv.image = ChatSymbol(tips[i][0], 13.0, NSFontWeightMedium);
+    iv.contentTintColor = [ink colorWithAlphaComponent:0.62];
+    [listBox addSubview:iv];
 
     NSTextField *tl = [NSTextField labelWithString:tips[i][1]];
-    tl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
-    tl.textColor = [baseInk colorWithAlphaComponent:0.92];
-    tl.frame = NSMakeRect(56.0, ry + 13.0, innerW - 70.0, 17.0);
-    [tipsCard addSubview:tl];
+    tl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+    tl.textColor = [ink colorWithAlphaComponent:0.92];
+    tl.frame = NSMakeRect(40.0, ry + 11.0, innerW - 52.0, 16.0);
+    [listBox addSubview:tl];
 
     NSTextField *sl = [NSTextField labelWithString:tips[i][2]];
     sl.font = [NSFont systemFontOfSize:11.0];
-    sl.textColor = [baseInk colorWithAlphaComponent:0.50];
+    sl.textColor = [ink colorWithAlphaComponent:0.48];
     sl.lineBreakMode = NSLineBreakByTruncatingTail;
-    sl.frame = NSMakeRect(56.0, ry + 32.0, innerW - 70.0, 15.0);
-    [tipsCard addSubview:sl];
+    sl.frame = NSMakeRect(40.0, ry + 29.0, innerW - 52.0, 15.0);
+    [listBox addSubview:sl];
   }
-  [self.bodyHost addSubview:tipsCard];
+  [self.bodyHost addSubview:listBox];
 
-  self.primaryActionBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Start Chatting"
-                                                                    symbol:nil
-                                                                    target:self
-                                                                    action:@selector(finishSetupClicked:)];
-  self.primaryActionBtn.darkSurface = self.dark;
-  self.primaryActionBtn.accentColor = self.accentColor;
-  self.primaryActionBtn.primaryStyle = YES;
+  self.primaryActionBtn = [[SlateChatSetupActionButton alloc] initWithTitle:@"Done"
+                                                                     symbol:nil
+                                                                    primary:YES
+                                                                       dark:self.dark
+                                                                     target:self
+                                                                     action:@selector(finishSetupClicked:)];
   self.primaryActionBtn.keyEquivalent = @"\r";
-  self.primaryActionBtn.frame = NSMakeRect(round((W - 196.0) * 0.5), H - 56.0, 196.0, 36.0);
-  [self.primaryActionBtn syncLook];
+  self.primaryActionBtn.frame = NSMakeRect(W - pad - 92.0, H - 22.0 - 34.0, 92.0, 34.0);
   [self.bodyHost addSubview:self.primaryActionBtn];
 }
 
@@ -5666,12 +5469,6 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 - (void)backClicked:(id)sender {
   (void)sender;
   [self showStep:SlateSetupStepChoose];
-}
-
-- (void)chooseLocalClicked:(id)sender {
-  (void)sender;
-  self.chosenProvider = SlateAIProviderCustom;
-  [self showStep:SlateSetupStepLocal];
 }
 
 - (void)switchToGeminiEasyClicked:(id)sender {
@@ -5699,17 +5496,17 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   NSString *trimmed = [clip stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if (trimmed.length) {
     self.apiKeyField.stringValue = trimmed;
-    self.pasteKeyBtn.labelText = @"Pasted ✓";
+    self.pasteKeyBtn.labelText = @"Pasted";
     [self.pasteKeyBtn syncLook];
     __weak SlateChatSetupSheetController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
       SlateChatSetupSheetController *s = weakSelf;
       if (!s || !s.pasteKeyBtn) return;
       s.pasteKeyBtn.labelText = @"Paste";
       [s.pasteKeyBtn syncLook];
     });
   } else if (self.statusBanner) {
-    self.statusBanner.stringValue = @"Nothing copied yet — copy your key from the website first.";
+    self.statusBanner.stringValue = @"Clipboard is empty — copy your key from the website first.";
   }
 }
 
@@ -5720,13 +5517,13 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   [pb clearContents];
   [pb setString:cmd forType:NSPasteboardTypeString];
   if (self.helperCmdBtn) {
-    self.helperCmdBtn.labelText = @"Copied! Paste in Terminal ✓";
+    self.helperCmdBtn.labelText = @"Copied";
     [self.helperCmdBtn syncLook];
     __weak SlateChatSetupSheetController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
       SlateChatSetupSheetController *s = weakSelf;
       if (!s || !s.helperCmdBtn) return;
-      s.helperCmdBtn.labelText = @"Copy Setup Command";
+      s.helperCmdBtn.labelText = @"Copy";
       [s.helperCmdBtn syncLook];
     });
   }
@@ -5748,8 +5545,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
       if (!s) return;
       const BOOL ok = (error == nil);
       s.codexConnected = ok;
-      if (s.chatGPTCard) {
-        [s.chatGPTCard setBadgeText:(ok ? @"Connected ✓" : nil) green:ok];
+      if (s.chatGPTRow) {
+        [s.chatGPTRow setMetaText:(ok ? @"Connected" : @"Plus or Pro") green:ok];
       }
       if (ok && s.step == SlateSetupStepChatGPT) {
         [s stopCodexPoll];
@@ -5761,7 +5558,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 
 - (void)checkCodexNowClicked:(id)sender {
   (void)sender;
-  if (self.statusBanner) self.statusBanner.stringValue = @"Checking connection…";
+  if (self.statusBanner) self.statusBanner.stringValue = @"Checking…";
   NSURL *u = [NSURL URLWithString:self.codexWSURL ?: kDefaultCodexWSURL];
   if (!u) return;
   NSURLSessionWebSocketTask *ws = [self.probeSession webSocketTaskWithURL:u];
@@ -5777,7 +5574,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
         [s stopCodexPoll];
         [s showStep:SlateSetupStepReady];
       } else if (s.statusBanner) {
-        s.statusBanner.stringValue = @"Not connected yet — make sure you pasted the command in Terminal and pressed Return.";
+        s.statusBanner.stringValue = @"Not running yet — paste the command into Terminal and press Return.";
       }
     });
   }];
@@ -5793,8 +5590,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   if (self.verifying) return;
   NSString *key = [self.apiKeyField.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if (!key.length) {
-    self.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.30 blue:0.28 alpha:1.0];
-    self.statusBanner.stringValue = @"Please paste your key in Step 2 first.";
+    self.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.32 blue:0.30 alpha:1.0];
+    self.statusBanner.stringValue = @"Paste your secret key above first.";
     return;
   }
 
@@ -5802,8 +5599,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   self.primaryActionBtn.labelText = @"Checking…";
   self.primaryActionBtn.enabled = NO;
   [self.primaryActionBtn syncLook];
-  self.statusBanner.textColor = [(self.dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:0.58];
-  self.statusBanner.stringValue = [NSString stringWithFormat:@"Verifying your %@ key…", [self friendlyProviderName:self.chosenProvider]];
+  self.statusBanner.textColor = [(self.dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:0.54];
+  self.statusBanner.stringValue = @"Checking key…";
 
   NSMutableURLRequest *req = nil;
   if (self.chosenProvider == SlateAIProviderGemini) {
@@ -5829,19 +5626,17 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
       if (!s) return;
       s.verifying = NO;
       s.primaryActionBtn.enabled = YES;
-      s.primaryActionBtn.labelText = @"Verify & Connect";
+      s.primaryActionBtn.labelText = @"Connect";
       [s.primaryActionBtn syncLook];
 
       if (!err && code >= 200 && code < 300) {
         KeychainWriteKey(p, key);
         [s showStep:SlateSetupStepReady];
       } else {
-        s.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.30 blue:0.28 alpha:1.0];
-        if (err) {
-          s.statusBanner.stringValue = @"Couldn't reach the internet — please check your connection and try again.";
-        } else {
-          s.statusBanner.stringValue = @"That key didn't work. Double-check that you copied the entire key with no extra spaces.";
-        }
+        s.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.32 blue:0.30 alpha:1.0];
+        s.statusBanner.stringValue = err
+          ? @"Couldn't connect — check your internet connection."
+          : @"That key didn't work. Make sure you copied the full key.";
       }
     });
   }] resume];
@@ -5856,8 +5651,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   NSURL *modelsURL = [NSURL URLWithString:[base stringByAppendingString:@"/models"]];
   NSString *sch = modelsURL.scheme.lowercaseString;
   if (!modelsURL || !([sch isEqualToString:@"http"] || [sch isEqualToString:@"https"])) {
-    self.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.30 blue:0.28 alpha:1.0];
-    self.statusBanner.stringValue = @"Please enter a valid http:// or https:// server address (e.g. http://localhost:11434/v1).";
+    self.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.32 blue:0.30 alpha:1.0];
+    self.statusBanner.stringValue = @"Enter a valid http:// or https:// address.";
     return;
   }
 
@@ -5865,8 +5660,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   self.primaryActionBtn.labelText = @"Checking…";
   self.primaryActionBtn.enabled = NO;
   [self.primaryActionBtn syncLook];
-  self.statusBanner.textColor = [(self.dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:0.58];
-  self.statusBanner.stringValue = @"Checking local AI server…";
+  self.statusBanner.textColor = [(self.dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:0.54];
+  self.statusBanner.stringValue = @"Checking server…";
 
   NSString *typedModel = [self.localModelField.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   __weak SlateChatSetupSheetController *weakSelf = self;
@@ -5885,7 +5680,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
       if (!s) return;
       s.verifying = NO;
       s.primaryActionBtn.enabled = YES;
-      s.primaryActionBtn.labelText = @"Test & Connect";
+      s.primaryActionBtn.labelText = @"Connect";
       [s.primaryActionBtn syncLook];
       if (!err && code >= 200 && code < 300) {
         NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -5894,8 +5689,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
         [ud setObject:useModel forKey:kCustomModelDefaultsKey];
         [s showStep:SlateSetupStepReady];
       } else {
-        s.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.30 blue:0.28 alpha:1.0];
-        s.statusBanner.stringValue = @"Couldn't find Ollama running yet. Open the Ollama app first, then click Test & Connect.";
+        s.statusBanner.textColor = [NSColor colorWithSRGBRed:0.86 green:0.32 blue:0.30 alpha:1.0];
+        s.statusBanner.stringValue = @"Ollama isn't running yet. Open Ollama first, then try again.";
       }
     });
   }] resume];
@@ -6082,7 +5877,13 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     self.modelPillBtn = [[SlateChatModelPill alloc] initWithTarget:self action:@selector(showProviderMenuClicked:)];
     self.modelPillBtn.toolTip = @"Switch AI model or provider (1-click)";
 
-    self.statusLabel = [NSTextField labelWithString:@""];
+    self.statusLabel = [[SlateChatPassiveLabel alloc] initWithFrame:NSZeroRect];
+    self.statusLabel.stringValue = @"";
+    self.statusLabel.bordered = NO;
+    self.statusLabel.bezeled = NO;
+    self.statusLabel.drawsBackground = NO;
+    self.statusLabel.editable = NO;
+    self.statusLabel.selectable = NO;
     self.statusLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
     self.statusLabel.alignment = NSTextAlignmentCenter;
     self.statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -6154,8 +5955,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     }
     self.starterButtons = starters;
 
-    self.emptySetupBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Get Started — Guided Setup"
-                                                                   symbol:@"sparkles"
+    self.emptySetupBtn = [[SlateChatMemoryPillButton alloc] initWithTitle:@"Connect an assistant"
+                                                                   symbol:nil
                                                                    target:self
                                                                    action:@selector(showGuidedSetupClicked:)];
     self.emptySetupBtn.primaryStyle = YES;
@@ -6465,8 +6266,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   self.modelPillBtn.toolTip = [NSString stringWithFormat:@"Model: %@ — click to switch or set up", pillLabel];
   const BOOL needsSetup = [self activeProviderNeedsSetup];
   if (needsSetup) {
-    self.emptyTitle.stringValue = @"Welcome to Slate AI";
-    self.emptySubtitle.stringValue = @"Connect an AI account in 1 minute — step-by-step";
+    self.emptyTitle.stringValue = @"Slate AI";
+    self.emptySubtitle.stringValue = @"Connect an account to get started";
   } else if (_provider == SlateAIProviderCodexSubscription) {
     self.emptySubtitle.stringValue = _activeTabProtected
       ? @"Privacy Guard active · Auto-read paused"
@@ -7574,11 +7375,11 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   provParent.submenu = provSub;
   [menu addItem:provParent];
 
-  NSMenuItem *setupItem = [[NSMenuItem alloc] initWithTitle:@"Guided Setup & Sign In…"
+  NSMenuItem *setupItem = [[NSMenuItem alloc] initWithTitle:@"Set up Assistant…"
                                                      action:@selector(showGuidedSetupClicked:)
                                               keyEquivalent:@""];
   setupItem.target = self;
-  setupItem.image = ChatSymbol(@"sparkles", 12.0, NSFontWeightMedium);
+  setupItem.image = ChatSymbol(@"person.crop.circle", 12.0, NSFontWeightMedium);
   [menu addItem:setupItem];
 
   NSMenuItem *cfg = [[NSMenuItem alloc] initWithTitle:@"Advanced Model Settings…"
@@ -7805,11 +7606,11 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   provParent.submenu = [self buildProviderMenu];
   [menu addItem:provParent];
 
-  NSMenuItem *setupMenu = [[NSMenuItem alloc] initWithTitle:@"Guided Setup & Sign In…"
+  NSMenuItem *setupMenu = [[NSMenuItem alloc] initWithTitle:@"Set up Assistant…"
                                                      action:@selector(showGuidedSetupClicked:)
                                               keyEquivalent:@""];
   setupMenu.target = self;
-  setupMenu.image = ChatSymbol(@"sparkles", 12.0, NSFontWeightMedium);
+  setupMenu.image = ChatSymbol(@"person.crop.circle", 12.0, NSFontWeightMedium);
   [menu addItem:setupMenu];
 
   NSMenuItem *memItem = [[NSMenuItem alloc] initWithTitle:@"Memory & ChatGPT.com Sync…"
@@ -8235,7 +8036,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   if (_isGenerating) {
     NSString *msg =
       @"ChatGPT isn't connected on this Mac yet.\n\n"
-      @"Click the model button at the top and choose **Guided Setup & Sign In…** for easy 1-minute step-by-step setup (ChatGPT, free Google Gemini, OpenAI, Claude, or Offline AI).";
+      @"Click the model selector at the top and choose **Set up Assistant…** to connect ChatGPT, Google Gemini, OpenAI, Claude, or Ollama.";
     [self finishStreamingWithError:msg];
   }
 }
@@ -8540,7 +8341,7 @@ static NSData *CompactImageDataForTransport(NSData *data) {
   const SlateAIProvider p = _provider;
   NSString *apiKey = KeychainReadKey(p);
   if (p != SlateAIProviderCustom && !apiKey.length) {
-    [self finishStreamingWithError:@"You haven't connected an account yet. Click the model button at the top and choose **Guided Setup & Sign In…** to get set up in 1 minute."];
+    [self finishStreamingWithError:@"No account connected yet. Click the model selector at the top and choose **Set up Assistant…**."];
     return;
   }
 

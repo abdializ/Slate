@@ -32,15 +32,15 @@ Slate AI (`platform/macos/chat_panel.h`, `platform/macos/chat_panel.mm`) lives a
 
 ## Core Capabilities
 
-### 0. Guided 3-Step Onboarding & Sign-In (`SlateChatSetupSheetController`)
+### 0. Native Setup & Sign-In Sheet (`SlateChatSetupSheetController`)
 Designed so any user can connect Slate AI in under a minute without developer jargon:
-- **Automatic first-run prompt:** When no account or local helper is connected yet, Slate AI's empty state greets the user with a single **Get Started — Guided Setup** button (and **Guided Setup & Sign In…** is always reachable from the top-bar model selector or `+` menu).
-- **Step 1 — Choose your AI:** Large visual choice cards with live status badges (`Connected ✓`, `Easiest · Free`, `Saved ✓`) for ChatGPT Account, Google Gemini, OpenAI, Claude, and Offline Local AI (Ollama).
+- **Automatic first-run prompt:** When no account or local helper is connected yet, Slate AI's empty state greets the user with a single **Connect an assistant** button (and **Set up Assistant…** is always reachable from the top-bar model selector or `+` menu).
+- **Step 1 — Choose an account:** A single native macOS grouped list with live status indicators (`Connected`, `Free with Google`, `Saved`) for ChatGPT, Google Gemini, OpenAI, Claude, and Offline Local AI (Ollama).
 - **Step 2 — Guided Connection & Live Verification:**
-  - *Gemini / OpenAI / Claude:* Direct button that opens the exact key page in a Slate tab, a borderless secure input box with a 1-click **Paste** button, and live HTTPS verification before saving the key into macOS Keychain (with plain-English feedback if a key is invalid).
-  - *ChatGPT Account:* Live auto-detection of the local helper with a 1-click **Copy Setup Command** button and automatic green transition the moment the helper starts (plus a 1-click shortcut to free Google Gemini if the user prefers no Terminal).
-  - *Local Offline AI (Ollama):* Direct download link, pre-filled `localhost` server address, and live model discovery.
-- **Step 3 — Ready Screen:** Confirms the active connection and highlights three core tips (automatic page reading, drag/paste file uploads, and Memory).
+  - *Gemini / OpenAI / Claude:* Direct button that opens the exact key page in a Slate tab, a borderless secure input box with an inline **Paste** button, and live HTTPS verification before saving the key into macOS Keychain (with plain-English feedback if a key is invalid).
+  - *ChatGPT:* Live auto-detection of the local helper with an inline **Copy** command button and automatic transition the moment the helper starts (plus a 1-click fallback to free Google Gemini).
+  - *Offline AI (Ollama):* Direct download link, pre-filled `localhost` server address, and live model discovery.
+- **Step 3 — Connected Summary:** Confirms the active connection and highlights three core capabilities (automatic page/transcript reading, drag/paste file uploads, and Memory).
 
 ### 1. Zero-WebView Native Interface & Per-Tab Sessions
 - **Per-tab conversations (`SlateChatTabSession`):** Each browser tab keeps its own independent chat history, draft composer text, pending attachments, and active thread ID (`sessionsByTabId`). Switching tabs preserves each conversation seamlessly—even while a response is still streaming in the background on another tab.
