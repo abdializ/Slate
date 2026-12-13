@@ -7366,13 +7366,13 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
       NSString *selInner = [NSString stringWithFormat:@"Title: %@\nURL: %@\n\n## Highlighted Selection\n%@",
                             ctx.title ?: @"", ctx.url ?: @"", ctx.selection];
       att.textPayload = WrapUntrustedWebpageData(@"selection", selInner);
-      [s showStatus:ctx.redactionCount ? [NSString stringWithFormat:@"Selection · %lu redacted", (unsigned long)ctx.redactionCount] : @"Selection attached"];
+      [s showStatus:@"Selection attached"];
     } else {
       NSString *host = ShortDisplayHost(ctx.url);
       att.label = host.length ? host : @"Page";
       att.symbolName = @"doc.text";
       att.textPayload = [ctx formattedContextDocument];
-      [s showStatus:ctx.redactionCount ? [NSString stringWithFormat:@"Page · %lu redacted", (unsigned long)ctx.redactionCount] : @"Page attached"];
+      [s showStatus:@"Page attached"];
     }
     [s addPendingAttachment:att];
     [s focusComposer];
@@ -7399,7 +7399,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     att.redactionCount = ctx.redactionCount;
     att.fingerprint = [ctx contextFingerprint];
     [s addPendingAttachment:att];
-    [s showStatus:ctx.redactionCount ? [NSString stringWithFormat:@"Attached · %lu redacted", (unsigned long)ctx.redactionCount] : @"Full page attached"];
+    [s showStatus:@"Full page attached"];
     [s focusComposer];
   });
 }
@@ -7978,7 +7978,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
         att.textPayload = [parts componentsJoinedByString:@"\n---\n\n"];
         att.redactionCount = totalRedactions;
         [s addPendingAttachment:att];
-        [s showStatus:totalRedactions ? [NSString stringWithFormat:@"Split · %lu redacted", (unsigned long)totalRedactions] : @"Split attached"];
+        [s showStatus:@"Split attached"];
         [s focusComposer];
       }
     });
@@ -8000,7 +8000,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     att.textPayload = [ctx formattedContextDocument];
     att.redactionCount = ctx.redactionCount;
     [s addPendingAttachment:att];
-    [s showStatus:ctx.redactionCount ? [NSString stringWithFormat:@"Tab · %lu redacted", (unsigned long)ctx.redactionCount] : @"Tab attached"];
+    [s showStatus:@"Tab attached"];
     [s focusComposer];
   });
 }
@@ -8140,12 +8140,8 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   if (allImages.count > 1) {
     [badges addObject:[NSString stringWithFormat:@"%lu images", (unsigned long)allImages.count]];
   }
-  if (totalRedactions > 0) {
-    [badges addObject:[NSString stringWithFormat:@"%lu redacted", (unsigned long)totalRedactions]];
-  }
-  if (totalBlocked > 0) {
-    [badges addObject:[NSString stringWithFormat:@"%lu injection blocked", (unsigned long)totalBlocked]];
-  }
+  (void)totalRedactions;
+  (void)totalBlocked;
 
   // Attach compact, nonce-fenced browsing memory on fresh turns or when user asks about past browsing (token-lite, <1.4 KB)
   const BOOL isFreshTurn = (targetSession.messages.count == 0);
