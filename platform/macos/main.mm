@@ -6946,13 +6946,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL contrast=workspace.accessibilityDisplayShouldIncreaseContrast;
  const BOOL dark=self.barColor ? ColorIsDark(self.barColor)
   : [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua,NSAppearanceNameAqua]] isEqualToString:NSAppearanceNameDarkAqua];
- NSColor* tint=dark ? NSColor.whiteColor : NSColor.blackColor;
- CGFloat fillAlpha=self.focused ? 0.19 : (self.hovered ? 0.16 : 0.13);
- _surface.layer.backgroundColor=(opaque ? NSColor.controlBackgroundColor : [tint colorWithAlphaComponent:fillAlpha]).CGColor;
- CGFloat edgeAlpha=contrast ? 0.28 : (self.focused ? 0.14 : (self.hovered ? 0.11 : 0.08));
+ // Keep the pill whisper-translucent and hue-matched to the toolbar background rather than
+ // washing dark/colored toolbars out with heavy neutral gray.
+ NSColor* neutralTint=dark ? NSColor.whiteColor : NSColor.blackColor;
+ NSColor* baseSrgb=self.barColor ? [self.barColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace] : nil;
+ NSColor* adaptiveTint=baseSrgb
+  ? ([baseSrgb blendedColorWithFraction:dark ? 0.55 : 0.65 ofColor:neutralTint] ?: neutralTint)
+  : neutralTint;
+ CGFloat fillAlpha=dark
+  ? (self.focused ? 0.125 : (self.hovered ? 0.085 : 0.045))
+  : (self.focused ? 0.095 : (self.hovered ? 0.065 : 0.035));
+ _surface.layer.backgroundColor=(opaque ? NSColor.controlBackgroundColor : [adaptiveTint colorWithAlphaComponent:fillAlpha]).CGColor;
+ CGFloat edgeAlpha=contrast ? 0.28 : (self.focused ? 0.20 : (self.hovered ? 0.12 : 0.065));
  self.layer.borderWidth=contrast ? 1.0 : 0.75;
- self.layer.borderColor=[[NSColor labelColor] colorWithAlphaComponent:edgeAlpha].CGColor;
- self.layer.shadowOpacity=opaque ? 0.0 : 0.04;
+ self.layer.borderColor=[adaptiveTint colorWithAlphaComponent:edgeAlpha].CGColor;
+ self.layer.shadowOpacity=(opaque || !self.focused) ? 0.0 : 0.04;
 }
 - (void)shake {
  CAKeyframeAnimation* anim=[CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
