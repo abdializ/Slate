@@ -10387,18 +10387,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)toggleTabMute:(TabId)identifier {
  if(!identifier) return;
  if(!self.mutedTabIds) self.mutedTabIds = [NSMutableSet set];
- const BOOL isMuted = [self.mutedTabIds containsObject:@(identifier)];
- if(isMuted) {
-  [self.mutedTabIds removeObject:@(identifier)];
- } else {
+ const BOOL wasMuted = [self.mutedTabIds containsObject:@(identifier)];
+ const BOOL nowMuted = !wasMuted;
+ if(nowMuted) {
   [self.mutedTabIds addObject:@(identifier)];
+ } else {
+  [self.mutedTabIds removeObject:@(identifier)];
  }
  auto it = runtimes.find(identifier);
  if(it != runtimes.end() && it->second.engine) {
-  const std::string js = isMuted
-   ? "document.querySelectorAll('video, audio').forEach(function(el){ el.muted = false; });"
-   : "document.querySelectorAll('video, audio').forEach(function(el){ el.muted = true; });";
-  it->second.engine->execute_script(js);
+  it->second.engine->set_muted(nowMuted);
  }
  [self refresh];
 }
@@ -16458,7 +16456,13 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   } else {
    engine = slate::make_webkit_engine((__bridge void*)runtimes.at(identifier).host, std::move(events), url, shields.get(), incog, (__bridge void*)store, (__bridge void*)popupConfiguration);
   }
-  if(engine) { runtimes.at(identifier).engine=std::move(engine); model.opened(identifier); }
+  if(engine) {
+   runtimes.at(identifier).engine=std::move(engine);
+   model.opened(identifier);
+   if([self.mutedTabIds containsObject:@(identifier)]) {
+    runtimes.at(identifier).engine->set_muted(true);
+   }
+  }
   else { [runtimes.at(identifier).host removeFromSuperview]; runtimes.erase(identifier); NSBeep(); }
  }
  return runtimes.contains(identifier);
@@ -17246,6 +17250,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  const auto closeReason=model.close_reason(identifier);
  if(self.chatPanel && closeReason!=slate::CloseReason::Discard) {
   [self.chatPanel discardSessionForTabId:identifier];
+ }
+ if(closeReason!=slate::CloseReason::Discard) {
+  [self.mutedTabIds removeObject:@(identifier)];
  }
  if(detached && closeReason!=slate::CloseReason::Discard) {
   [self.detachedTabs removeObjectForKey:@(identifier)];

@@ -303,6 +303,7 @@ static BOOL SlateWebViewIsInFullscreen(WKWebView* webView) {
 @property (nonatomic, assign) BOOL mediaPermissionRequested;
 @property (nonatomic, assign) NSInteger activeDialogCount;
 @property (nonatomic, assign) BOOL hasActiveMedia;
+@property (nonatomic, assign) BOOL pageMuted;
 @property (nonatomic, assign) uint64_t protectionInspectSeq;
 @property (nonatomic, copy) NSURL* typedFileURL;
 - (slate::ProtectionSignals)buildBaseProtectionSignals;
@@ -372,6 +373,21 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
   }
 })();
 )JS";
+
+static void SlateApplyNativePageMute(WKWebView* webView, BOOL muted) {
+  if (!webView) return;
+  SEL setMutedSel = NSSelectorFromString(@"_setPageMuted:");
+  if (![webView respondsToSelector:setMutedSel]) return;
+  NSUInteger state = 0;
+  SEL getMutedSel = NSSelectorFromString(@"_mediaMutedState");
+  if ([webView respondsToSelector:getMutedSel]) {
+    state = reinterpret_cast<NSUInteger (*)(id, SEL)>(objc_msgSend)(webView, getMutedSel);
+  }
+  const NSUInteger next = muted ? (state | 1UL) : (state & ~1UL);
+  if (next != state || muted) {
+    reinterpret_cast<void (*)(id, SEL, NSUInteger)>(objc_msgSend)(webView, setMutedSel, next);
+  }
+}
 
 @implementation SlateWebNavigationDelegate
 
@@ -540,6 +556,7 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
     if (self.events && self.events->fullscreen_changed) self.events->fullscreen_changed(false);
   }
   self.pageThemeReported = NO;
+  if (self.pageMuted) SlateApplyNativePageMute(webView, YES);
   fprintf(stderr, "SLATE_NAV_START url=%s\n", webView.URL.absoluteString.UTF8String ?: "nil");
   NSAppearance* curApp = NSApp.effectiveAppearance;
   const BOOL isDarkApp = [curApp.name isEqualToString:NSAppearanceNameDarkAqua] ||
@@ -559,6 +576,7 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
   self.mediaPermissionRequested = NO;
   self.hasActiveMedia = NO;
   self.pageThemeReported = NO;
+  if (self.pageMuted) SlateApplyNativePageMute(webView, YES);
   if (self.events && self.events->theme_color_changed) {
     BOOL reportedNative = NO;
     if (@available(macOS 12.0, *)) {
@@ -623,6 +641,7 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
   dispatch_async(dispatch_get_main_queue(), ^{
     [SlatePDFOverlay checkAndConfigureForWebView:webView];
   });
+  if (self.pageMuted) SlateApplyNativePageMute(webView, YES);
   if (self.events) {
     if (self.events->loading_changed) {
       self.events->loading_changed(false, 1.0);
@@ -1359,6 +1378,7 @@ static void SlatePreconnectFromWebView(WKWebView* webView, NSString* rawUrl, boo
       }
     }
     self.hasActiveMedia = (audible || video);
+    if (self.pageMuted) SlateApplyNativePageMute(self.webView, YES);
     if (self.events && self.events->media_ui_changed) {
       self.events->media_ui_changed(audible, video, hasVideo, userStarted,
         primaryFrame.UTF8String ?: "");
@@ -2931,6 +2951,9 @@ class WebKitEngine final : public BrowserEngine {
       const bool allowFast = [SlateFrameRate isFast] && !occluded_ && app_active_;
       [SlateFrameRate setFeatureValue:!allowFast inPreferences:web_view_.configuration.preferences];
     }
+    if (muted_ && web_view_) {
+      SlateApplyNativePageMute(web_view_, YES);
+    }
     if (occluded_ && web_view_) {
       // Drop suspended back/forward page snapshots when hidden to free SPA DOM/JS heaps.
       SEL clearBfcSel = NSSelectorFromString(@"_clearBackForwardCache");
@@ -2954,9 +2977,29 @@ class WebKitEngine final : public BrowserEngine {
         return;
       }
       media_suspended_ = suspended;
-      [web_view_ setAllMediaPlaybackSuspended:suspended completionHandler:nil];
+      __weak WKWebView* weakWeb = web_view_;
+      const BOOL keepMuted = muted_;
+      [web_view_ setAllMediaPlaybackSuspended:suspended completionHandler:^{
+        if (keepMuted) SlateApplyNativePageMute(weakWeb, YES);
+      }];
+      if (keepMuted) SlateApplyNativePageMute(web_view_, YES);
     } else {
       media_suspended_ = suspended;
+    }
+  }
+
+  void set_muted(bool muted) override {
+    muted_ = muted;
+    if (delegate_) delegate_.pageMuted = muted;
+    if (!web_view_ || closed_) return;
+    SEL setMutedSel = NSSelectorFromString(@"_setPageMuted:");
+    if ([web_view_ respondsToSelector:setMutedSel]) {
+      SlateApplyNativePageMute(web_view_, muted);
+    } else {
+      const std::string js = muted
+        ? "document.querySelectorAll('video, audio').forEach(function(el){ el.muted = true; });"
+        : "document.querySelectorAll('video, audio').forEach(function(el){ el.muted = false; });";
+      execute_script(js);
     }
   }
 
@@ -2971,6 +3014,7 @@ class WebKitEngine final : public BrowserEngine {
       const bool allowFast = [SlateFrameRate isFast] && !occluded_ && app_active_;
       [SlateFrameRate setFeatureValue:!allowFast inPreferences:web_view_.configuration.preferences];
     }
+    if (muted_) SlateApplyNativePageMute(web_view_, YES);
     if (@available(macOS 11.0, *)) {
       NSString* js = active
         ? @"(function(){try{if(typeof window.__slateSetAppFocused==='function'){window.__slateSetAppFocused(true);return;}var vs=document.getElementsByTagName('video');for(var i=0;i<vs.length;i++){var v=vs[i];if(v&&v.__slateAppPaused){v.__slateAppPaused=false;if(v.paused&&!v.ended){var p=v.play();if(p&&p.catch)p.catch(function(){});}}}}catch(e){}})();"
@@ -3088,6 +3132,7 @@ class WebKitEngine final : public BrowserEngine {
   bool occluded_ = false;
   bool app_active_ = true;
   bool media_suspended_ = false;
+  bool muted_ = false;
   bool closed_ = false;
 };
 
