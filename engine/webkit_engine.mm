@@ -1474,7 +1474,6 @@ class WebKitEngine final : public BrowserEngine {
       @"_setHiddenPageDOMTimerThrottlingAutoIncreases:",
       @"_setHiddenPageCSSAnimationSuspensionEnabled:",
       @"_setPageVisibilityBasedProcessSuppressionEnabled:",
-      @"_setLowPowerVideoAudioBufferSizeEnabled:",
       @"_setAnimatedImageAsyncDecodingEnabled:",
       @"_setLargeImageAsyncDecodingEnabled:"
     ]) {
@@ -2068,6 +2067,8 @@ class WebKitEngine final : public BrowserEngine {
     // (Twitch, YouTube, etc.) never flash the underlying window/layer background white during
     // re-compositing; use underPageBackgroundColor for initial/overscroll background instead.
     web_view_.wantsLayer = YES;
+    web_view_.layer.opaque = YES;
+    web_view_.layer.masksToBounds = NO;
 
     NSAppearance* curApp = NSApp.effectiveAppearance;
     const BOOL isDarkApp = [curApp.name isEqualToString:NSAppearanceNameDarkAqua] ||

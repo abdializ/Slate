@@ -15,7 +15,7 @@
 
 namespace slate {
 
-static NSString* const kSlateContentRuleListIdentifier = @"SlateShieldsV18";
+static NSString* const kSlateContentRuleListIdentifier = @"SlateShieldsV19";
 
 static NSString* const kYahooAdDefuserSource = @R"JS(
 (function() {
@@ -118,12 +118,14 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
   window.__slate_pie_defuser_installed__ = true;
 
   const pageHost = (window.location.hostname || '').toLowerCase();
-  // Twitch is handled by the dedicated IVS Worker ad blocker (twitch_adblock_js.h);
-  // avoid attaching a subtree MutationObserver + 10Hz layout-reflow loop on Twitch's live chat DOM.
-  if (pageHost === 'twitch.tv' || pageHost.endsWith('.twitch.tv')) return;
   const isDisneyPlayer = pageHost === 'disneyplus.com' || pageHost.endsWith('.disneyplus.com');
+  const isLiveChatPlatform = pageHost === 'twitch.tv' || pageHost.endsWith('.twitch.tv') ||
+                             pageHost === 'kick.com' || pageHost.endsWith('.kick.com') ||
+                             pageHost === 'rumble.com' || pageHost.endsWith('.rumble.com');
   // Disney's playback response owns its encrypted audio/video timeline, including
   // insertion metadata. Removing fields cannot remove server-stitched media safely.
+  // Live-chat platforms (Twitch, Kick, Rumble) run high-frequency WebSocket JSON frames
+  // and HLS manifests — never wrap JSON.parse/fetch/XHR on them.
 
   // 1. Safe Deep Object Pruner (Pie Adblock & uBlock Origin engine)
   function deepPrune(obj, path) {
@@ -282,22 +284,25 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
     } catch(e) {}
   }
 
-  // Other players retain the existing general response filtering.
-  if (!isDisneyPlayer) {
+  // VOD players retain targeted JSON ad-metadata pruning; never hook fetch/JSON/XHR on Disney+ or live-chat platforms.
+  if (!isDisneyPlayer && !isLiveChatPlatform) {
   // 2. Hook window.fetch (Pie Adblock json-prune-fetch-response)
   try {
     if (typeof window.fetch === 'function') {
       const origFetch = window.fetch;
       window.fetch = function(...args) {
         const url = (args[0] instanceof Request) ? args[0].url : String(args[0] || '');
-        const needsPrune = url.includes('playbackInfo') ||
+        const lowerUrl = url.toLowerCase();
+        const isMediaBinaryOrManifest = /\.(m3u8|mpd|ts|m4s|mp4|webm|aac)(\?|$)/.test(lowerUrl);
+        const needsPrune = !isMediaBinaryOrManifest && (
+                           url.includes('playbackInfo') ||
                            url.includes('/player') ||
                            url.includes('/get_watch') ||
                            url.includes('/playlist') ||
                            url.includes('bamgrid.com') ||
                            url.includes('disney') ||
                            url.includes('ad-pod') ||
-                           url.includes('ssai');
+                           url.includes('ssai'));
 
         const p = origFetch.apply(this, args);
         if (!needsPrune) return p;
@@ -305,6 +310,8 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
         return p.then(res => {
           if (!res || !res.ok) return res;
           try {
+            const ct = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '').toLowerCase() : '';
+            if (ct && !ct.includes('json') && !ct.includes('javascript')) return res;
             return res.clone().json().then(data => {
               if (data && typeof data === 'object') {
                 pruneStreamingJson(data);
@@ -472,8 +479,32 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
            host.includes('disneyplus.com') || host.includes('hulu.com') ||
            host.includes('peacocktv.com') || host.includes('paramountplus.com') ||
            host.includes('youtube.com') || host.includes('twitch.tv') ||
-           host.includes('kick.com') || host.includes('crunchyroll.com') ||
-           host.includes('tubitv.com') || host.includes('pluto.tv');
+           host.includes('kick.com') || host.includes('rumble.com') ||
+           host.includes('crunchyroll.com') || host.includes('tubitv.com') ||
+           host.includes('pluto.tv') || host.includes('fubo.tv') ||
+           host.includes('sling.com');
+  }
+
+  // Live streams have no finite ad segment to fast-forward through; accelerating a live MSE/HLS
+  // player to 16x causes severe twitching, buffer exhaustion, and audio/video desync.
+  function isLivePlayback(video) {
+    const host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : '';
+    if (host === 'twitch.tv' || host.endsWith('.twitch.tv') ||
+        host === 'kick.com' || host.endsWith('.kick.com') ||
+        host === 'pluto.tv' || host.endsWith('.pluto.tv') ||
+        host === 'fubo.tv' || host.endsWith('.fubo.tv') ||
+        host === 'sling.com' || host.endsWith('.sling.com')) {
+      return true;
+    }
+    if (video && typeof video.duration === 'number' && !Number.isFinite(video.duration)) {
+      return true;
+    }
+    if (host.includes('youtube.com')) {
+      try {
+        if (document.querySelector('.ytp-live, .ytp-live-badge[disabled]')) return true;
+      } catch (e) {}
+    }
+    return false;
   }
 
   function triggerSkipButtons() {
@@ -553,15 +584,25 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
 
     // YouTube ad indicators — match only active player ad states, never stray companion text.
     if (host.includes('youtube.com')) {
-      if (anyVisibleAdIndicator('#movie_player.ad-showing, #movie_player.ad-interrupting, .html5-video-player.ad-showing')) return true;
+      return anyVisibleAdIndicator('#movie_player.ad-showing, #movie_player.ad-interrupting, .html5-video-player.ad-showing');
     }
 
-    // Twitch live streams cannot generally be accelerated; use only player ad UI signals.
+    // Twitch live streams: match only explicit player ad UI signals, never generic chat/page badges.
     if (host.includes('twitch.tv')) {
-      if (anyVisibleAdIndicator('[data-a-target="video-ad-label"], [data-test-selector="ad-banner-default-text"], [data-a-target="ad-countdown"]')) return true;
+      return anyVisibleAdIndicator('[data-a-target="video-ad-label"], [data-test-selector="ad-banner-default-text"], [data-a-target="ad-countdown"]');
     }
 
-    // Generic streaming ad countdown / badge overlay
+    // Kick live streams: match only explicit player ad UI signals, never chat badges or wrappers.
+    if (host.includes('kick.com')) {
+      return anyVisibleAdIndicator('[data-testid="ad-countdown"], [data-testid="ad-indicator"], [data-testid="video-ad-badge"], .vjs-ad-playing');
+    }
+
+    // Rumble live/VOD streams: match only explicit player ad UI.
+    if (host.includes('rumble.com')) {
+      return anyVisibleAdIndicator('.rumbles-ad-countdown, .videoPlayer-ad-indicator, [data-testid="ad-countdown"]');
+    }
+
+    // Generic streaming ad countdown / badge overlay (for other VOD/FAST platforms)
     if (anyVisibleAdIndicator(
       '[class*="AdCountdown-"], [class*="AdBadge-"], [class*="AdPod-"], [class*="ad-timer"], [class*="ad-indicator"]'
     )) return true;
@@ -609,8 +650,9 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
         video.__slate_orig_muted__ = video.muted;
       }
       if (!video.muted) video.muted = true;
-      // A live stream has no finite ad segment to fast-forward through.
-      if (!window.location.hostname.endsWith('twitch.tv') && video.playbackRate !== 16.0) {
+      // Never fast-forward live streams (Twitch, Kick, YouTube Live, Pluto, Fubo, Sling, Rumble Live,
+      // or any MSE/HLS video with infinite duration) — accelerating live playback causes twitching & stalls.
+      if (!isLivePlayback(video) && video.playbackRate !== 16.0) {
         try { video.playbackRate = 16.0; } catch(e) {}
       }
     } else if (video.__slate_ad_boosted__) {
@@ -636,13 +678,20 @@ static NSString* const kStreamAdDefuserSource = @R"JS(
   }
 
   // Lazy, debounced Skip Button MutationObserver: only attaches once a <video> exists
-  // so document/SPA pages without video incur zero DOM-mutation overhead or idle wakeups.
+  // and scopes itself to the video player container on live-chat platforms (Twitch/Kick/Rumble)
+  // so rapid live chat DOM churn never triggers layout reflows.
   let obsAttached = false;
   function ensureVideoObserver() {
     if (obsAttached) return;
     const videos = document.getElementsByTagName('video');
     if (!videos.length) return;
-    const target = document.body || document.documentElement;
+    let target = null;
+    if (isLiveChatPlatform) {
+      try {
+        target = document.querySelector('[data-a-target="video-player"], .video-player, #video-player, .video-js');
+      } catch (e) {}
+    }
+    if (!target) target = document.body || document.documentElement;
     if (!target) return;
     obsAttached = true;
     try {
@@ -921,6 +970,7 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
       @"pubmatic.com",
       @"openx.net",
       @"casalemedia.com",
+      @"edge.ads.twitch.tv",
       @"telemetry.twitch.tv",
       @"spade.twitch.tv",
       @"inmobi.com",
@@ -1108,6 +1158,9 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
       @"kick.com",
       @"kick-live.com",
       @"kick.stream",
+      @"ivs.rocks",
+      @"rumble.com",
+      @"rmbl.ws",
       @"x.com",
       @"twitter.com",
       @"twimg.com",
@@ -1162,7 +1215,10 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
     // substring attribute selectors eliminates WebCore ElementRuleCollector::collectMatchingRulesForListSlow
     // overhead during rapid DOM updates (chat, feeds, video controls, editors).
     NSArray* kHighDomCleanApps = @[
-      @"*disneyplus.com", @"*youtube.com", @"*twitch.tv", @"*x.com", @"*twitter.com",
+      @"*disneyplus.com", @"*youtube.com", @"*twitch.tv", @"*kick.com", @"*kick-live.com",
+      @"*rumble.com", @"*pluto.tv", @"*tubitv.com", @"*crunchyroll.com",
+      @"*hulu.com", @"*max.com", @"*hbomax.com", @"*peacocktv.com", @"*paramountplus.com",
+      @"*fubo.tv", @"*sling.com", @"*x.com", @"*twitter.com",
       @"*github.com", @"*docs.google.com", @"*mail.google.com", @"*drive.google.com",
       @"*chatgpt.com", @"*openai.com", @"*claude.ai", @"*linkedin.com", @"*reddit.com",
       @"*netflix.com", @"*spotify.com", @"*discord.com", @"*slack.com", @"*notion.so",
@@ -1256,6 +1312,27 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
           @"type": @"css-display-none",
           @"selector": @"[class*='promo-'], .home-promo-hero, a[href^='/r/']"
         }
+      },
+      // Group 9: Twitch & Kick fast targeted display/companion ad hiding (zero slow wildcards)
+      @{
+        @"trigger": @{
+          @"url-filter": @".*",
+          @"if-domain": @[ @"*twitch.tv" ]
+        },
+        @"action": @{
+          @"type": @"css-display-none",
+          @"selector": @".stream-display-ad__wrapper, .stream-display-ad__container, [data-test-selector='sda-wrapper'], div[class*='StreamDisplayAd'], div[class*='DisplayAd__']"
+        }
+      },
+      @{
+        @"trigger": @{
+          @"url-filter": @".*",
+          @"if-domain": @[ @"*kick.com" ]
+        },
+        @"action": @{
+          @"type": @"css-display-none",
+          @"selector": @"div[data-testid='ad-banner'], iframe[src*='doubleclick.net'], iframe[src*='googlesyndication.com'], iframe[src*='amazon-adsystem.com']"
+        }
       }
     ];
     [rules addObjectsFromArray:cosmeticRuleGroups];
@@ -1263,11 +1340,14 @@ void WebKitShields::CompileRules(const std::vector<std::string>& rule_file_paths
     // In WebKit Content Blockers, ignore-previous-rules must follow block rules
     [rules addObjectsFromArray:exceptionRules];
 
-    // Restore these explicit tracker blocks after broad playback-host exceptions.
-    // These are destinations present in the bundled EasyPrivacy list, not media APIs.
+    // Restore these explicit ad & tracker blocks after broad playback-host exceptions.
+    // Prevents twitch.tv / disneyplus.com playback exceptions from unblocking CSAI ad servers and trackers.
     for(NSString* tracker in @[@"ads.digital.disneyadvertising.com",
                               @"analytics.disneyplus.com", @"sanalytics.disneyplus.com",
-                              @"beacons.digital.disneyadvertising.com"]) {
+                              @"beacons.digital.disneyadvertising.com",
+                              @"edge.ads.twitch.tv",
+                              @"spade.twitch.tv",
+                              @"telemetry.twitch.tv"]) {
       NSString* escaped=[tracker stringByReplacingOccurrencesOfString:@"." withString:@"\\."];
       NSString* regex=[NSString stringWithFormat:@"^https?://+([^:/]+\\.)?%@([:/].*)?$",escaped];
       [rules addObject:@{ @"trigger":@{ @"url-filter":regex }, @"action":@{ @"type":@"block" } }];
@@ -1531,7 +1611,8 @@ void WebKitShields::InjectStreamingProtection(WKWebView* webView) const {
   if (!host.length || [disabled_sites_ containsObject:host]) return;
   NSArray<NSString*>* domains = @[@"max.com", @"hbomax.com", @"disneyplus.com",
     @"hulu.com", @"peacocktv.com", @"paramountplus.com", @"youtube.com",
-    @"kick.com", @"crunchyroll.com", @"tubitv.com", @"pluto.tv"];
+    @"twitch.tv", @"kick.com", @"rumble.com", @"crunchyroll.com",
+    @"tubitv.com", @"pluto.tv", @"fubo.tv", @"sling.com"];
   for (NSString* domain in domains) {
     if ([host isEqualToString:domain] || [host hasSuffix:[@"." stringByAppendingString:domain]]) {
       [webView evaluateJavaScript:kStreamAdDefuserSource completionHandler:nil];
@@ -1682,6 +1763,7 @@ bool WebKitShields::IsAdOrTrackerHost(NSString* host) const {
       @"pubmatic.com",
       @"openx.net",
       @"casalemedia.com",
+      @"edge.ads.twitch.tv",
       @"telemetry.twitch.tv",
       @"spade.twitch.tv",
       @"inmobi.com",

@@ -795,6 +795,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSMutableDictionary<NSNumber*,SlateDetachedTabWindow*>* detachedTabs;
 @property(strong) NSView* titlebar;
 @property(strong) NSView* toolbar;
+@property(strong) NSView* plateShadowView;
 @property(strong) NSView* chromePlate;
 @property(strong) NSView* stage;
 @property(weak) SlateOmniboxCard* activeSearchCard;
@@ -2650,8 +2651,11 @@ static NSColor* SlateHorizontalGroupInk(NSColor* tint, BOOL chromeIsDark) {
 namespace {
 void FreezeWebLayer(NSView* view) {
  if(!view) return;
- view.clipsToBounds=YES;
+ // Keep WKWebView containers unmasked so macOS WindowServer does not oscillate
+ // hardware-decoded AVSampleBufferDisplayLayer video planes into offscreen masking.
+ view.clipsToBounds=NO;
  if(!view.layer) return;
+ view.layer.masksToBounds=NO;
  static NSDictionary* actions;
  static dispatch_once_t once;
  dispatch_once(&once, ^{
@@ -7226,6 +7230,35 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @interface SlateStageView : NSView
 @property(weak) SlateDelegate* owner;
 @end
+@interface SlatePlateShadowView : NSView
+@property(assign) CGFloat shadowCornerRadius;
+@end
+@implementation SlatePlateShadowView
+- (NSView*)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)syncShadowPath {
+ if(!self.layer) return;
+ const NSRect b = self.bounds;
+ if(NSWidth(b) <= 2 || NSHeight(b) <= 2) {
+  self.layer.shadowPath = NULL;
+  return;
+ }
+ const CGFloat r = MIN(self.shadowCornerRadius, MIN(NSWidth(b), NSHeight(b)) * 0.5);
+ CGPathRef path = r > 0.5
+  ? CGPathCreateWithRoundedRect(b, r, r, nullptr)
+  : CGPathCreateWithRect(b, nullptr);
+ self.layer.shadowPath = path;
+ CGPathRelease(path);
+}
+- (void)layout {
+ [super layout];
+ [self syncShadowPath];
+}
+- (void)setFrameSize:(NSSize)newSize {
+ [super setFrameSize:newSize];
+ [self syncShadowPath];
+}
+@end
+
 @implementation SlateStageView
 - (void)layout {
  [super layout];
@@ -8253,14 +8286,23 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const CGFloat plateY = kPlateInset;
  const CGFloat plateW = MAX(120.0, NSWidth(root.bounds) - plateX - kPlateInset);
  const CGFloat plateH = MAX(120.0, NSHeight(root.bounds) - initialTitleH - 2.0 * kPlateInset);
+ self.plateShadowView=[[SlatePlateShadowView alloc] initWithFrame:NSMakeRect(plateX, plateY, plateW, plateH)];
+ ((SlatePlateShadowView*)self.plateShadowView).shadowCornerRadius = kPlateRadius;
+ self.plateShadowView.translatesAutoresizingMaskIntoConstraints=NO;
+ self.plateShadowView.wantsLayer=YES;
+ self.plateShadowView.layer.masksToBounds=NO;
+ [root addSubview:self.plateShadowView];
  self.chromePlate=[[NSView alloc] initWithFrame:NSMakeRect(plateX, plateY, plateW, plateH)];
  self.chromePlate.translatesAutoresizingMaskIntoConstraints=NO;
  self.chromePlate.wantsLayer=YES;
+ self.chromePlate.layer.masksToBounds=NO;
+ self.chromePlate.layer.shadowOpacity=0;
  [root addSubview:self.chromePlate];
  self.stage=[[SlateStageView alloc] initWithFrame:self.chromePlate.bounds];
  ((SlateStageView*)self.stage).owner=self;
  self.stage.translatesAutoresizingMaskIntoConstraints=NO;
  self.stage.wantsLayer=YES;
+ self.stage.layer.masksToBounds=NO;
  [self.chromePlate addSubview:self.stage];
  const CGFloat topBarH = kToolbarHeight + (self.showBookmarksBar ? kBookmarksBarHeight : 0.0);
  const NSRect initContentRect = NSMakeRect(0, 0, plateW, MAX(60.0, plateH - topBarH));
@@ -8269,8 +8311,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self.content registerForDraggedTypes:@[@"slate.tab.drag"]];
  self.content.translatesAutoresizingMaskIntoConstraints=NO;
  self.content.wantsLayer=YES;
- self.content.clipsToBounds=YES;
- self.content.layer.masksToBounds=YES;
+ self.content.clipsToBounds=NO;
+ self.content.layer.masksToBounds=NO;
  [self.stage addSubview:self.content];
  self.tabIcons=[NSMutableDictionary dictionary];
  shields=std::make_unique<slate::ShieldController>();
@@ -8703,6 +8745,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.plateFromTop,
   self.plateTrailing,
   self.plateBottom,
+  [self.plateShadowView.leadingAnchor constraintEqualToAnchor:self.chromePlate.leadingAnchor],
+  [self.plateShadowView.trailingAnchor constraintEqualToAnchor:self.chromePlate.trailingAnchor],
+  [self.plateShadowView.topAnchor constraintEqualToAnchor:self.chromePlate.topAnchor],
+  [self.plateShadowView.bottomAnchor constraintEqualToAnchor:self.chromePlate.bottomAnchor],
   [self.stage.leadingAnchor constraintEqualToAnchor:self.chromePlate.leadingAnchor],
   [self.stage.trailingAnchor constraintEqualToAnchor:self.chromePlate.trailingAnchor],
   [self.stage.topAnchor constraintEqualToAnchor:self.chromePlate.topAnchor],
@@ -9596,6 +9642,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.titlebar.layer.backgroundColor = fill.CGColor;
    self.toolbar.wantsLayer = YES;
    self.toolbar.layer.backgroundColor = NSColor.clearColor.CGColor;
+   self.toolbar.layer.cornerRadius = 0;
+   self.toolbar.layer.masksToBounds = NO;
+   if(self.plateShadowView) {
+    self.plateShadowView.hidden = YES;
+    self.plateShadowView.layer.shadowOpacity = 0;
+   }
    if(!self.chromePlate.layer) self.chromePlate.wantsLayer = YES;
    self.chromePlate.layer.masksToBounds = NO;
    self.chromePlate.layer.shadowOpacity = 0;
@@ -9604,7 +9656,6 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    if(!self.stage.layer) self.stage.wantsLayer = YES;
    if(@available(macOS 11.0, *)) {
     self.stage.layer.cornerCurve = kCACornerCurveContinuous;
-    self.content.layer.cornerCurve = kCACornerCurveContinuous;
    }
    self.stage.layer.cornerRadius = isFs ? fsRadius : kPlateRadius;
    self.stage.layer.masksToBounds = YES;
@@ -9612,15 +9663,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.stage.layer.borderWidth = isIncog ? 1.0 : 0;
    self.stage.layer.borderColor = isIncog ? [ColorSRGB(0.55,0.45,0.95) colorWithAlphaComponent:0.45].CGColor : NSColor.clearColor.CGColor;
    self.content.layer.backgroundColor = NSColor.clearColor.CGColor;
-   self.content.layer.cornerRadius = isFs ? fsRadius : 0;
-   self.content.layer.masksToBounds = YES;
-   self.content.clipsToBounds = YES;
+   self.content.layer.cornerRadius = 0;
+   self.content.layer.masksToBounds = NO;
+   self.content.clipsToBounds = NO;
    for(auto& [identifier, item] : runtimes) {
     if(item.host) {
-     if(@available(macOS 11.0, *)) item.host.layer.cornerCurve = kCACornerCurveContinuous;
-     item.host.layer.cornerRadius = isFs ? fsRadius : 0;
-     item.host.layer.masksToBounds = YES;
-     item.host.clipsToBounds = YES;
+     item.host.layer.cornerRadius = 0;
+     item.host.layer.masksToBounds = NO;
+     item.host.clipsToBounds = NO;
     }
    }
    if(!self.bookmarksBar.layer) self.bookmarksBar.wantsLayer = YES;
@@ -9662,35 +9712,61 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.titlebar.layer.backgroundColor = showStrip ? fill.CGColor : bar.CGColor;
    self.toolbar.wantsLayer = YES;
    self.toolbar.layer.backgroundColor = bar.CGColor;
-   if(!self.chromePlate.layer) self.chromePlate.wantsLayer = YES;
-   self.chromePlate.layer.masksToBounds = NO;
    const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
    const CGFloat fsRadius = 8.0;
-   self.chromePlate.layer.shadowColor = NSColor.blackColor.CGColor;
-   self.chromePlate.layer.shadowOpacity = (showStrip || isFs) ? 0 : (isDark ? 0.18 : 0.08);
-   self.chromePlate.layer.shadowRadius = 8;
-   self.chromePlate.layer.shadowOffset = NSMakeSize(0,-1);
-   if(!self.stage.layer) self.stage.wantsLayer = YES;
+   const CGFloat topRadius = showStrip ? 0.0 : (isFs ? fsRadius : kPlateRadius);
    if(@available(macOS 11.0, *)) {
-    self.stage.layer.cornerCurve = kCACornerCurveContinuous;
-    self.content.layer.cornerCurve = kCACornerCurveContinuous;
+    self.toolbar.layer.cornerCurve = kCACornerCurveContinuous;
    }
-   self.stage.layer.cornerRadius = isFs ? fsRadius : kPlateRadius;
-   self.stage.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-   self.stage.layer.masksToBounds = YES;
-   self.stage.layer.backgroundColor = bar.CGColor;
-   self.stage.layer.borderWidth = (showStrip || isFs) ? 0 : 1;
-   self.stage.layer.borderColor = [InkOn(bar) colorWithAlphaComponent:ColorIsDark(bar)?0.10:0.06].CGColor;
+   self.toolbar.layer.cornerRadius = topRadius;
+   self.toolbar.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+   self.toolbar.layer.masksToBounds = (topRadius > 0.0);
+
+   // Keep ALL shadow & rounded-corner masking off WKWebView ancestors (chromePlate/stage/content/host).
+   // On Apple Silicon macOS WindowServer, placing shadowOpacity (without shadowPath) or a continuous
+   // rounded masksToBounds layer around a remote CALayerHost / AVSampleBufferDisplayLayer video surface
+   // triggers Direct-to-Display hardware overlay promotion thrashing (visible video flickering).
+   // The childless sibling plateShadowView renders the plate drop shadow & hairline behind chromePlate.
+   if(self.plateShadowView) {
+    const BOOL showShadow = !(showStrip || isFs);
+    self.plateShadowView.hidden = !showShadow;
+    if(showShadow) {
+     ((SlatePlateShadowView*)self.plateShadowView).shadowCornerRadius = topRadius;
+     if(@available(macOS 11.0, *)) {
+      self.plateShadowView.layer.cornerCurve = kCACornerCurveContinuous;
+     }
+     self.plateShadowView.layer.backgroundColor = bar.CGColor;
+     self.plateShadowView.layer.cornerRadius = topRadius;
+     self.plateShadowView.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+     self.plateShadowView.layer.borderWidth = 1.0;
+     self.plateShadowView.layer.borderColor = [InkOn(bar) colorWithAlphaComponent:ColorIsDark(bar)?0.10:0.06].CGColor;
+     self.plateShadowView.layer.shadowColor = NSColor.blackColor.CGColor;
+     self.plateShadowView.layer.shadowOpacity = isDark ? 0.18 : 0.08;
+     self.plateShadowView.layer.shadowRadius = 8;
+     self.plateShadowView.layer.shadowOffset = NSMakeSize(0,-1);
+     [(SlatePlateShadowView*)self.plateShadowView syncShadowPath];
+    } else {
+     self.plateShadowView.layer.shadowOpacity = 0;
+    }
+   }
+   if(!self.chromePlate.layer) self.chromePlate.wantsLayer = YES;
+   self.chromePlate.layer.masksToBounds = NO;
+   self.chromePlate.layer.shadowOpacity = 0;
+   self.chromePlate.layer.shadowPath = NULL;
+   if(!self.stage.layer) self.stage.wantsLayer = YES;
+   self.stage.layer.cornerRadius = 0;
+   self.stage.layer.masksToBounds = NO;
+   self.stage.layer.backgroundColor = NSColor.clearColor.CGColor;
+   self.stage.layer.borderWidth = 0;
    self.content.layer.backgroundColor = bar.CGColor;
-   self.content.layer.cornerRadius = isFs ? fsRadius : 0;
-   self.content.layer.masksToBounds = YES;
-   self.content.clipsToBounds = YES;
+   self.content.layer.cornerRadius = 0;
+   self.content.layer.masksToBounds = NO;
+   self.content.clipsToBounds = NO;
    for(auto& [identifier, item] : runtimes) {
     if(item.host) {
-     if(@available(macOS 11.0, *)) item.host.layer.cornerCurve = kCACornerCurveContinuous;
-     item.host.layer.cornerRadius = isFs ? fsRadius : 0;
-     item.host.layer.masksToBounds = YES;
-     item.host.clipsToBounds = YES;
+     item.host.layer.cornerRadius = 0;
+     item.host.layer.masksToBounds = NO;
+     item.host.clipsToBounds = NO;
     }
    }
    if(!self.bookmarksBar.layer) self.bookmarksBar.wantsLayer = YES;

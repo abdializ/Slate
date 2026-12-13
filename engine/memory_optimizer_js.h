@@ -128,6 +128,8 @@ inline constexpr const char* kMemoryOptimizerJs = R"JS(
         for (let i = 0; i < videos.length; i++) {
           const v = videos[i];
           if (!v || v.paused || v.ended || isVideoInPiP(v)) continue;
+          // Never pause a stream that is temporarily muted during an ad break.
+          if (v.hasAttribute && v.hasAttribute('data-slate-ad-break')) continue;
           // Suspend ONLY muted streams; audible playback continues untouched.
           if (v.muted || v.volume === 0) {
             v.__slateBgPaused = true;
