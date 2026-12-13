@@ -53,5 +53,42 @@ int main() {
  model.protect(id,true);
  TabModel restored(model.tabs());
  check(restored.find(id)->protected_content && !restored.find(id)->protection.observed);
- std::cout << "Protection reasons, stale signals, navigation generations and fail-closed policy passed\n";
+
+ // Verify cancellable discard transition: beginning a discard can be cancelled if the user
+ // returns to the tab before close completes, keeping the tab live and selectable.
+ TabModel cancellable;
+ const auto c1 = cancellable.add("https://active.example"); cancellable.opened(c1);
+ const auto c2 = cancellable.add("https://idle.example"); cancellable.opened(c2);
+ cancellable.select(c1);
+ ProtectionSignals verifiedClean;
+ verifiedClean.document_generation = 1;
+ verifiedClean.observed = true;
+ verifiedClean.loading = false;
+ verifiedClean.uncertain = false;
+ verifiedClean.observed_at = std::chrono::steady_clock::now();
+ cancellable.observe(c2, verifiedClean);
+ check(!cancellable.find(c2)->is_protected(std::chrono::steady_clock::now()));
+ check(cancellable.begin_close(c2, CloseReason::Discard));
+ check(cancellable.closing(c2) && cancellable.close_reason(c2) == CloseReason::Discard);
+ // User activates c2 before renderer finishes closing -> cancel discard & keep live.
+ cancellable.cancel_close(c2);
+ check(!cancellable.closing(c2) && cancellable.live(c2) && cancellable.select(c2));
+
+ // Verify verified-clean idle tab discards cleanly while preserving metadata (URL, title, zoom, group).
+ const auto gid = cancellable.add_group("Work");
+ check(cancellable.set_tab_group(c2, gid));
+ check(cancellable.set_zoom(c2, 125));
+ cancellable.update(c2, {}, "Idle Article");
+ cancellable.select(c1);
+ check(cancellable.begin_close(c2, CloseReason::Discard));
+ cancellable.closed(c2);
+ check(!cancellable.live(c2));
+ check(cancellable.find(c2) != nullptr);
+ check(cancellable.find(c2)->state == Lifecycle::Discarded);
+ check(cancellable.find(c2)->url == "https://idle.example");
+ check(cancellable.find(c2)->title == "Idle Article");
+ check(cancellable.find(c2)->zoom_percent == 125);
+ check(cancellable.find(c2)->group_id == gid);
+
+ std::cout << "Protection reasons, stale signals, navigation generations, cancellable discard, and fail-closed policy passed\n";
 }

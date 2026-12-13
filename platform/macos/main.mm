@@ -1067,6 +1067,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)updateSecurityChrome;
 - (WKWebView*)currentWebView;
 @property(strong) NSMutableArray<NSDictionary*>* recentlyClosedTabs;
+@property(strong) NSMutableSet<NSNumber*>* pendingSleepChecks;
 @property(strong) NSColor* barColor;
 @property(strong) NSColor* barInk;
 @property(strong) NSColor* barMuted;
@@ -1172,6 +1173,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)observePageEvent:(NSEvent*)event;
 - (void)memoryChanged:(slate::MemorySample)sample;
 - (void)sleepIdleTabsIfNeeded:(slate::Pressure)pressure;
+- (void)completePendingSleepCheckForTab:(TabId)identifier;
 - (IBAction)trimMemoryNow:(id)sender;
 #if defined(SLATE_ENABLE_VERIFY)
 - (void)startVerifyCommands;
@@ -15302,7 +15304,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  slate::trim_process_memory(true);
 }
 - (void)sleepIdleTabsIfNeeded:(slate::Pressure)pressure {
- if(self.quitting) return;
+ if(self.quitting || !memorySample.pressure_known) return;
  NSNumber* pref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateAutoSleepMinutes"];
  NSInteger minutes = pref ? pref.integerValue : 10; // Default: 10 minutes (Off = 0)
  if(minutes <= 0) return;
@@ -15313,6 +15315,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  const auto now = std::chrono::steady_clock::now();
  const auto threshold = std::chrono::minutes(minutes);
  const TabId selected = model.selected();
+ if(!self.pendingSleepChecks) self.pendingSleepChecks = [NSMutableSet set];
 
  // Collect WKWebViews with active downloads so we never sleep a downloading tab.
  NSMutableSet<WKWebView*>* downloadingViews = [NSMutableSet set];
@@ -15320,43 +15323,84 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   if(dl.sourceWebView) [downloadingViews addObject:dl.sourceWebView];
  }
 
- std::vector<TabId> toSleep;
+ struct Candidate { TabId id; std::chrono::steady_clock::time_point last_used; };
+ std::vector<Candidate> candidates;
  for(const auto& tab : model.tabs()) {
   if(!model.live(tab.id) || model.closing(tab.id)) continue;
-  if(tab.selected || tab.id == selected || tab.pinned || tab.protected_content) continue;
+  if([self.pendingSleepChecks containsObject:@(tab.id)]) continue;
+  if(tab.selected || tab.id == selected || tab.pinned || tab.protected_content || tab.page_interacted) continue;
   if(tab.url == "about:blank" || tab.url == "about:blank#popup") continue;
   if(workspace.member(tab.id) || self.detachedTabs[@(tab.id)] || self.floatingTabId == tab.id) continue;
-  if(tab.pip_active || tab.is_protected(now)) continue;
+  if(tab.pip_active) continue;
+  if(now - tab.last_used < threshold) continue;
   auto rtIt = runtimes.find(tab.id);
-  if(rtIt != runtimes.end()) {
-   const auto& rt = rtIt->second;
-   if(rt.audible || rt.pip_active || rt.loading) continue;
-   if(rt.host) {
-    BOOL busy = NO;
-    for(NSView* sub in rt.host.subviews) {
-     if([sub isKindOfClass:WKWebView.class]) {
-      WKWebView* wv = (WKWebView*)sub;
-      if([downloadingViews containsObject:wv]) { busy = YES; break; }
-      if(@available(macOS 12.0, *)) {
-       if(wv.cameraCaptureState != WKMediaCaptureStateNone ||
-          wv.microphoneCaptureState != WKMediaCaptureStateNone) {
-        busy = YES; break;
-       }
+  if(rtIt == runtimes.end() || !rtIt->second.engine) continue;
+  const auto& rt = rtIt->second;
+  if(rt.audible || rt.pip_active || rt.loading) continue;
+  if(rt.host) {
+   BOOL busy = NO;
+   for(NSView* sub in rt.host.subviews) {
+    if([sub isKindOfClass:WKWebView.class]) {
+     WKWebView* wv = (WKWebView*)sub;
+     if([downloadingViews containsObject:wv]) { busy = YES; break; }
+     if(@available(macOS 12.0, *)) {
+      if(wv.cameraCaptureState != WKMediaCaptureStateNone ||
+         wv.microphoneCaptureState != WKMediaCaptureStateNone) {
+       busy = YES; break;
       }
      }
     }
-    if(busy) continue;
    }
+   if(busy) continue;
   }
-  if(now - tab.last_used >= threshold) {
-   toSleep.push_back(tab.id);
+  candidates.push_back({tab.id, tab.last_used});
+ }
+ if(candidates.empty()) return;
+ // Oldest idle tabs first; probe at most 3 per tick to keep wakeups minimal.
+ std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+  return a.last_used < b.last_used;
+ });
+ const size_t limit = std::min<size_t>(candidates.size(), 3);
+ for(size_t i = 0; i < limit; ++i) {
+  const TabId tid = candidates[i].id;
+  auto rtIt = runtimes.find(tid);
+  if(rtIt == runtimes.end() || !rtIt->second.engine) continue;
+  [self.pendingSleepChecks addObject:@(tid)];
+  // Phase 1 -> Phase 2: asynchronously inspect live DOM/media/capture/download/dialog state
+  // before permitting a cancellable Discard transition.
+  rtIt->second.engine->inspect_protection();
+ }
+}
+- (void)completePendingSleepCheckForTab:(TabId)identifier {
+ if(!self.pendingSleepChecks || ![self.pendingSleepChecks containsObject:@(identifier)]) return;
+ [self.pendingSleepChecks removeObject:@(identifier)];
+ if(self.quitting || !memorySample.pressure_known) return;
+ NSNumber* pref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateAutoSleepMinutes"];
+ NSInteger minutes = pref ? pref.integerValue : 10;
+ if(minutes <= 0) return;
+ if(memorySample.pressure == slate::Pressure::Critical) minutes = MIN(minutes, 2);
+ else if(memorySample.pressure == slate::Pressure::Warning) minutes = MIN(minutes, 5);
+ else if(runtimes.size() > 4) minutes = MIN(minutes, 5);
+
+ const auto* tab = model.find(identifier);
+ if(!tab || !model.live(identifier) || model.closing(identifier)) return;
+ if(tab->selected || identifier == model.selected() || tab->pinned || tab->protected_content || tab->page_interacted || tab->pip_active) return;
+ if(workspace.member(identifier) || self.detachedTabs[@(identifier)] || self.floatingTabId == identifier) return;
+ auto rtIt = runtimes.find(identifier);
+ if(rtIt == runtimes.end() || !rtIt->second.engine || rtIt->second.audible || rtIt->second.pip_active || rtIt->second.loading) return;
+
+ const auto now = std::chrono::steady_clock::now();
+ if(now - tab->last_used < std::chrono::minutes(minutes)) return;
+ if(tab->is_protected(now)) {
+  if(getenv("SLATE_PERF_TRACE")) {
+   fprintf(stderr, "SLATE_AUTO_SLEEP_BLOCKED id=%llu reason=%s\n",
+           static_cast<unsigned long long>(identifier), tab->protection_reason(now).c_str());
   }
+  return;
  }
- for(TabId tid : toSleep) {
-  fprintf(stderr, "SLATE_AUTO_SLEEP id=%llu idle_min=%ld\n",
-          static_cast<unsigned long long>(tid), (long)minutes);
-  [self beginClose:tid reason:slate::CloseReason::Discard];
- }
+ fprintf(stderr, "SLATE_AUTO_SLEEP id=%llu idle_min=%ld\n",
+         static_cast<unsigned long long>(identifier), (long)minutes);
+ [self beginClose:identifier reason:slate::CloseReason::Discard];
 }
 - (void)memoryChanged:(slate::MemorySample)sample {
  const BOOL pressureChanged=sample.pressure!=memorySample.pressure || sample.pressure_known!=memorySample.pressure_known;
@@ -15890,6 +15934,10 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 - (void)activateTab:(TabId)identifier {
  const CFTimeInterval switchStart = CACurrentMediaTime();
  const TabId prevTab = model.selected();
+ [self.pendingSleepChecks removeObject:@(identifier)];
+ if(model.close_reason(identifier) == slate::CloseReason::Discard) {
+  model.cancel_close(identifier);
+ }
  [self rememberOmniboxDraft];
  if(self.quitting) { [self scheduleRefresh]; return; }
  if(SlateDetachedTabWindow* detached=self.detachedTabs[@(identifier)]) {
@@ -16037,6 +16085,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   __weak SlateDelegate* weakSelf=self;
   slate::EngineEvents events;
   events.protection_changed=[weakSelf,identifier](slate::ProtectionSignals signals) {
+   SlateDelegate* s = weakSelf;
+   if(!s) return;
    const auto* previous=model.find(identifier);
    const auto now=std::chrono::steady_clock::now();
    const auto before=previous ? previous->protection_reason(now) : std::string();
@@ -16044,7 +16094,10 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    const auto* current=model.find(identifier);
    if(current && before!=current->protection_reason(now))
     fprintf(stderr,"SLATE_PROTECTION tab=%llu reason=%s\n",static_cast<unsigned long long>(identifier),current->protection_reason(now).c_str());
-   [weakSelf scheduleRefresh];
+   if([s.pendingSleepChecks containsObject:@(identifier)]) {
+    [s completePendingSleepCheckForTab:identifier];
+   }
+   [s scheduleRefresh];
   };
   const bool isPopupTab=self.pendingPopupTab==identifier && self.pendingPopupConfiguration!=nil;
   events.address_changed=[weakSelf,identifier,isPopupTab](std::string url) {
@@ -17156,6 +17209,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 // Slate note: Remove page-owned runtime objects after close completion, retaining or deleting tab metadata
 // according to the close reason.
 - (void)finishClose:(TabId)identifier {
+ [self.pendingSleepChecks removeObject:@(identifier)];
  NSString* suffix=[NSString stringWithFormat:@":%llu",(unsigned long long)identifier];
  for(NSString* key in [self.omniboxDrafts.allKeys copy]) if([key hasSuffix:suffix]) [self.omniboxDrafts removeObjectForKey:key];
  SlateDetachedTabWindow* detached=self.detachedTabs[@(identifier)];

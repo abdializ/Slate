@@ -21,11 +21,19 @@ Slate approaches that workload through three design choices:
 
 Split tabs, vertical tabs, spaces, and PiP are ways to use that foundation. The project should earn its place through resource use, page continuity, and predictable behavior in a small native application.
 
-## What works today, and what still needs proof
+## Tab Lifecycle, Protection & Automatic Sleep
 
-The current implementation has separate logical and loaded tab states, lazy session restoration, confirmed manual unloading, Keep loaded controls, native memory-pressure observation, and reuse of live pages during workspace switches. Its C++ resource policy models protected tabs and proposed lifecycle transitions.
+Slate separates logical tab metadata from live WebKit renderers, restores sessions lazily, reuses live views across workspace/split switches, and supports **safe, cancellable automatic idle tab unloading** (configurable in **Settings → General → Sleep Idle Tabs**: Off / 5 min / 10 min / 30 min / 1 hr / 2 hr, default 10 min; tightened automatically under macOS Warning/Critical memory pressure).
 
-**Automatic tab unloading is disabled.** Visiting saved tabs increases the number of live pages; switching away does not unload them. The policy is not connected to automatic page destruction, and the WebKit adapter does not yet establish complete protection coverage for arbitrary page state. Manual unload warns that form entries, scrolling, playback, and page history may be lost; restoring an unloaded tab reloads its URL. Session persistence is not a snapshot of a running web application.
+Before unloading any idle background tab, Slate runs a **two-phase live protection check** (`inspect_protection`) that fails closed on uncertain or timed-out renderers (1.5 s watchdog) and strictly protects any tab with:
+- **Unsaved editing or interaction** (dirty `<input>`, `<textarea>`, `<select>`, focused/modified `contenteditable`, or sticky `page_interacted` state)
+- **Active media or PiP** (playing/audible `<video>`/`<audio>`, active `MediaStream`, or Picture-in-Picture)
+- **Camera/microphone capture or media permission prompts**
+- **Active downloads** (`SlateDownloadManager` source webview tracking)
+- **Open JavaScript dialogs** (`alert` / `confirm` / `prompt`) or in-flight navigations
+- **Pinned tabs, Split View partners, detached windows, or user-marked Keep Loaded tabs**
+
+Clicking or activating a tab immediately cancels any in-flight protection check or pending discard. Manual unload warns that page history and scrolling may be lost; restoring a sleeping tab reloads its URL while retaining its title, group, zoom, and sidebar position.
 
 ## System Specs & Measured Performance
 
@@ -47,15 +55,9 @@ Measured on an Apple M3 Pro Mac (18 GiB RAM, macOS, fresh profile) on the curren
 | **Compute** | Float64 matrix math + prime sieve | **21 ms** |
 | **Compute** | WebCrypto SHA-256 throughput | **2.13 GB/s** |
 
-Slate also supports 120 Hz ProMotion web rendering out of the box (automatically throttling to 60 Hz when a tab is occluded or the app is inactive), keeps a single 9.8 MB / 0% CPU pre-warmed spare WebView that releases immediately under memory pressure, and uses hardened native DNS/TLS preconnect (disabled in Incognito and blocked on local/private networks). See [detailed workspace benchmarks](docs/BENCHMARKS.md) and [resource lifecycle and safety](docs/RESOURCE_SAFETY.md) for methodology and boundaries.
+Slate runs 120 Hz ProMotion web rendering out of the box (automatically throttling to 60 Hz when a tab is occluded or the app is inactive), keeps a single 9.8 MB / 0% CPU pre-warmed spare WebView that releases immediately under memory pressure, and uses hardened native DNS/TLS preconnect (disabled in Incognito and blocked on local/private networks). See [detailed workspace benchmarks](docs/BENCHMARKS.md) and [resource lifecycle and safety](docs/RESOURCE_SAFETY.md) for methodology and boundaries.
 
-The next milestones are:
-
-1. Extend the initial benchmark to mixed sites, longer sessions, matched restore policies, and end-to-end visual latency.
-2. Complete and test the protection contract for editing, media, capture, downloads, and uncertain page state before enabling automatic unloading.
-3. Connect eligible lifecycle transitions to cancellable engine operations, then verify both resource savings and state preservation.
-
-See [resource lifecycle and safety](docs/RESOURCE_SAFETY.md) for the current implementation boundary.
+The next milestone is extending the automated benchmark suite to mixed-origin real sites, longer multi-hour sessions, and end-to-end visual frame latency.
 
 ## Everyday browsing
 

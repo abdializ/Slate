@@ -299,10 +299,169 @@ static BOOL SlateWebViewIsInFullscreen(WKWebView* webView) {
 @property (nonatomic, strong) NSURL* imageMenuURL;
 @property (nonatomic, strong) SlateFaviconRequest* faviconRequest;
 @property (nonatomic) NSUInteger navigationGeneration;
+@property (nonatomic, assign) uint64_t documentGeneration;
+@property (nonatomic, assign) BOOL mediaPermissionRequested;
+@property (nonatomic, assign) NSInteger activeDialogCount;
+@property (nonatomic, assign) BOOL hasActiveMedia;
+@property (nonatomic, assign) uint64_t protectionInspectSeq;
 @property (nonatomic, copy) NSURL* typedFileURL;
+- (slate::ProtectionSignals)buildBaseProtectionSignals;
+- (void)emitBaseProtectionSignals;
+- (void)inspectProtectionAsync;
 @end
 
+static NSString* const kSlateDirtyFormWatchJs = @R"JS(
+(function() {
+  if (window.__slateDirtyWatch) return;
+  window.__slateDirtyWatch = true;
+  window.__slateHasDirtyInput = false;
+  var mark = function(e) {
+    var t = e && e.target;
+    if (!t) return;
+    var tag = t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) {
+      window.__slateHasDirtyInput = true;
+    }
+  };
+  document.addEventListener('input', mark, { passive: true, capture: true });
+  document.addEventListener('change', mark, { passive: true, capture: true });
+})();
+)JS";
+
+static NSString* const kSlateInspectProtectionJs = @R"JS(
+(function() {
+  try {
+    var dirtyForm = !!window.__slateHasDirtyInput;
+    if (!dirtyForm) {
+      var ae = document.activeElement;
+      if (ae && (ae.tagName === 'TEXTAREA' || ae.isContentEditable ||
+          (ae.tagName === 'INPUT' && ae.type !== 'hidden' && ae.type !== 'button' && ae.type !== 'submit' && ae.type !== 'reset' && ae.value && ae.value.length > 0))) {
+        dirtyForm = true;
+      }
+    }
+    if (!dirtyForm) {
+      var tas = document.getElementsByTagName('textarea');
+      for (var i = 0; i < tas.length && i < 64; i++) {
+        if (tas[i].value !== tas[i].defaultValue && tas[i].value.length > 0) { dirtyForm = true; break; }
+      }
+    }
+    if (!dirtyForm) {
+      var ins = document.getElementsByTagName('input');
+      for (var j = 0; j < ins.length && j < 128; j++) {
+        var el = ins[j];
+        var t = (el.type || 'text').toLowerCase();
+        if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'image') continue;
+        if (t === 'checkbox' || t === 'radio') {
+          if (el.checked !== el.defaultChecked) { dirtyForm = true; break; }
+        } else if (el.value !== el.defaultValue && el.value.length > 0) {
+          dirtyForm = true; break;
+        }
+      }
+    }
+    var activeMedia = false;
+    var vids = document.querySelectorAll('video,audio');
+    for (var k = 0; k < vids.length && k < 32; k++) {
+      var m = vids[k];
+      if ((!m.paused && !m.ended && m.readyState > 0) || !!m.srcObject) {
+        activeMedia = true; break;
+      }
+    }
+    return { form: dirtyForm, media: activeMedia };
+  } catch (e) {
+    return null;
+  }
+})();
+)JS";
+
 @implementation SlateWebNavigationDelegate
+
+- (slate::ProtectionSignals)buildBaseProtectionSignals {
+  slate::ProtectionSignals signals;
+  signals.document_generation = self.documentGeneration ? self.documentGeneration : 1;
+  signals.observed = true;
+  signals.loading = self.webView ? self.webView.isLoading : true;
+  signals.uncertain = (self.webView == nil);
+  signals.media_permission_requested = self.mediaPermissionRequested;
+  signals.dialog = (self.activeDialogCount > 0);
+  signals.media_elements = self.hasActiveMedia;
+  if (@available(macOS 12.0, *)) {
+    if (self.webView && (self.webView.cameraCaptureState != WKMediaCaptureStateNone ||
+                         self.webView.microphoneCaptureState != WKMediaCaptureStateNone)) {
+      signals.capture = true;
+    }
+  }
+  if (self.webView) {
+    for (SlateDownloadItem* dl in [SlateDownloadManager sharedManager].activeDownloads) {
+      if (dl.sourceWebView == self.webView) {
+        signals.download = true;
+        break;
+      }
+    }
+  }
+  signals.observed_at = std::chrono::steady_clock::now();
+  return signals;
+}
+
+- (void)emitBaseProtectionSignals {
+  if (!self.events || !self.events->protection_changed) return;
+  self.events->protection_changed([self buildBaseProtectionSignals]);
+}
+
+- (void)inspectProtectionAsync {
+  if (!self.events || !self.events->protection_changed) return;
+  slate::ProtectionSignals base = [self buildBaseProtectionSignals];
+  if (!self.webView || base.loading || base.capture || base.download ||
+      base.dialog || base.media_permission_requested || base.media_elements) {
+    self.events->protection_changed(base);
+    return;
+  }
+  const uint64_t gen = base.document_generation;
+  const uint64_t seq = ++self.protectionInspectSeq;
+  __block BOOL settled = NO;
+  __weak SlateWebNavigationDelegate* weakSelf = self;
+
+  // Fail-closed watchdog: if the renderer does not respond within 1.5s, mark uncertain so
+  // policy-driven unloading never destroys a hung or opaque page.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500LL * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+    SlateWebNavigationDelegate* s = weakSelf;
+    if (settled || !s || !s.events || !s.events->protection_changed) return;
+    if (s.protectionInspectSeq != seq || (s.documentGeneration ? s.documentGeneration : 1) != gen) return;
+    settled = YES;
+    slate::ProtectionSignals timeoutSig = [s buildBaseProtectionSignals];
+    timeoutSig.document_generation = gen;
+    timeoutSig.uncertain = true;
+    timeoutSig.observed_at = std::chrono::steady_clock::now();
+    s.events->protection_changed(timeoutSig);
+  });
+
+  void (^handleResult)(id, NSError*) = ^(id result, NSError* error) {
+    SlateWebNavigationDelegate* s = weakSelf;
+    if (settled || !s || !s.events || !s.events->protection_changed) return;
+    if (s.protectionInspectSeq != seq || (s.documentGeneration ? s.documentGeneration : 1) != gen) return;
+    settled = YES;
+    slate::ProtectionSignals signals = [s buildBaseProtectionSignals];
+    signals.document_generation = gen;
+    if (error || ![result isKindOfClass:[NSDictionary class]]) {
+      signals.uncertain = true;
+    } else {
+      NSDictionary* dict = (NSDictionary*)result;
+      signals.form_controls = [dict[@"form"] boolValue];
+      signals.media_elements = signals.media_elements || [dict[@"media"] boolValue];
+      signals.uncertain = false;
+    }
+    signals.observed_at = std::chrono::steady_clock::now();
+    s.events->protection_changed(signals);
+  };
+
+  if (@available(macOS 11.0, *)) {
+    [self.webView evaluateJavaScript:kSlateInspectProtectionJs
+                             inFrame:nil
+                      inContentWorld:[WKContentWorld defaultClientWorld]
+                   completionHandler:handleResult];
+  } else {
+    [self.webView evaluateJavaScript:kSlateInspectProtectionJs completionHandler:handleResult];
+  }
+}
 
 - (void)startImageDownloadToDirectory:(NSString*)directory filename:(NSString*)filename {
   WKWebView* webView = self.webView;
@@ -397,6 +556,15 @@ static BOOL SlateWebViewIsInFullscreen(WKWebView* webView) {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+  self.documentGeneration = (self.documentGeneration ? self.documentGeneration : 1) + 1;
+  self.mediaPermissionRequested = NO;
+  self.hasActiveMedia = NO;
+  if (self.events && self.events->protection_changed) {
+    slate::ProtectionSignals sig = [self buildBaseProtectionSignals];
+    sig.loading = true;
+    sig.uncertain = true;
+    self.events->protection_changed(sig);
+  }
   [SlatePasswordServices.shared navigated:webView];
   fprintf(stderr, "SLATE_NAV_COMMIT url=%s\n", webView.URL.absoluteString.UTF8String ?: "nil");
   slate::WebKitShields::Shared().InjectStreamingProtection(webView);
@@ -448,12 +616,7 @@ static BOOL SlateWebViewIsInFullscreen(WKWebView* webView) {
       self.events->navigation_changed(webView.canGoBack, webView.canGoForward);
     }
     if (self.events->protection_changed) {
-      slate::ProtectionSignals signals;
-      signals.observed = true;
-      signals.loading = false;
-      signals.uncertain = false;
-      signals.observed_at = std::chrono::steady_clock::now();
-      self.events->protection_changed(signals);
+      [self inspectProtectionAsync];
     }
     if (self.events->favicon_changed && webView.URL && ![webView.URL.absoluteString isEqualToString:@"about:blank"]) {
       NSString* js = @"(function() {"
@@ -716,15 +879,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   // even when WebKit invokes the delegate synchronously upon assignment.
   [manager registerDownload:download forWebView:webView];
   download.delegate = manager;
-  if (self.events && self.events->protection_changed) {
-    slate::ProtectionSignals signals;
-    signals.observed = true;
-    signals.loading = false;
-    signals.download = true;
-    signals.uncertain = false;
-    signals.observed_at = std::chrono::steady_clock::now();
-    self.events->protection_changed(signals);
-  }
+  [self emitBaseProtectionSignals];
 }
 
 - (void)webView:(WKWebView *)webView navigationResponse:(WKNavigationResponse *)navigationResponse didBecomeDownload:(WKDownload *)download {
@@ -844,6 +999,8 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   initiatedByFrame:(WKFrameInfo *)frame
               type:(WKMediaCaptureType)type
    decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(macos(12.0)) {
+  self.mediaPermissionRequested = YES;
+  [self emitBaseProtectionSignals];
   decisionHandler(WKPermissionDecisionPrompt);
 }
 
@@ -851,27 +1008,38 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
   initiatedByFrame:(WKFrameInfo *)frame
  completionHandler:(void (^)(void))completionHandler {
+  self.activeDialogCount += 1;
+  [self emitBaseProtectionSignals];
   NSAlert* alert = [[NSAlert alloc] init];
   alert.messageText = message;
   [alert addButtonWithTitle:@"OK"];
   [alert runModal];
+  self.activeDialogCount = MAX(0, self.activeDialogCount - 1);
+  [self emitBaseProtectionSignals];
   completionHandler();
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
   initiatedByFrame:(WKFrameInfo *)frame
  completionHandler:(void (^)(BOOL result))completionHandler {
+  self.activeDialogCount += 1;
+  [self emitBaseProtectionSignals];
   NSAlert* alert = [[NSAlert alloc] init];
   alert.messageText = message;
   [alert addButtonWithTitle:@"OK"];
   [alert addButtonWithTitle:@"Cancel"];
-  completionHandler([alert runModal] == NSAlertFirstButtonReturn);
+  BOOL ok = ([alert runModal] == NSAlertFirstButtonReturn);
+  self.activeDialogCount = MAX(0, self.activeDialogCount - 1);
+  [self emitBaseProtectionSignals];
+  completionHandler(ok);
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
        defaultText:(NSString *)defaultText
   initiatedByFrame:(WKFrameInfo *)frame
  completionHandler:(void (^)(NSString *result))completionHandler {
+  self.activeDialogCount += 1;
+  [self emitBaseProtectionSignals];
   NSAlert* alert = [[NSAlert alloc] init];
   alert.messageText = prompt;
   NSTextField* input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
@@ -879,11 +1047,10 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   alert.accessoryView = input;
   [alert addButtonWithTitle:@"OK"];
   [alert addButtonWithTitle:@"Cancel"];
-  if ([alert runModal] == NSAlertFirstButtonReturn) {
-    completionHandler(input.stringValue);
-  } else {
-    completionHandler(nil);
-  }
+  NSString* answer = ([alert runModal] == NSAlertFirstButtonReturn) ? input.stringValue : nil;
+  self.activeDialogCount = MAX(0, self.activeDialogCount - 1);
+  [self emitBaseProtectionSignals];
+  completionHandler(answer);
 }
 
 // WKUIDelegate: Handle file upload dialogs (<input type="file"> for resumes, job applications, attachments)
@@ -1161,6 +1328,7 @@ static void SlatePreconnectFromWebView(WKWebView* webView, NSString* rawUrl, boo
         self.events->fullscreen_changed(anyFullscreen);
       }
     }
+    self.hasActiveMedia = (audible || video);
     if (self.events && self.events->media_ui_changed) {
       self.events->media_ui_changed(audible, video, hasVideo, userStarted,
         primaryFrame.UTF8String ?: "");
@@ -2023,6 +2191,20 @@ class WebKitEngine final : public BrowserEngine {
       }
     }
     [config.userContentController addUserScript:sFormScript];
+    static WKUserScript* sDirtyWatchScript = nil;
+    if (!sDirtyWatchScript) {
+      if (@available(macOS 11.0, *)) {
+        sDirtyWatchScript = [[WKUserScript alloc] initWithSource:kSlateDirtyFormWatchJs
+                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                forMainFrameOnly:NO
+                                                  inContentWorld:[WKContentWorld defaultClientWorld]];
+      } else {
+        sDirtyWatchScript = [[WKUserScript alloc] initWithSource:kSlateDirtyFormWatchJs
+                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                forMainFrameOnly:NO];
+      }
+    }
+    [config.userContentController addUserScript:sDirtyWatchScript];
 
     // Attach legacy autofill script (disabled in incognito for zero footprint; main frame only)
     if (!incognito_) {
@@ -2660,13 +2842,8 @@ class WebKitEngine final : public BrowserEngine {
   // Slate note: This adapter currently reports only a limited observation; it does not inspect all
   // DOM/application state. Automatic page destruction must not rely on it.
   void inspect_protection() override {
-    if (events_.protection_changed && web_view_) {
-      ProtectionSignals signals;
-      signals.observed = true;
-      signals.loading = false;
-      signals.uncertain = false;
-      signals.observed_at = std::chrono::steady_clock::now();
-      events_.protection_changed(signals);
+    if (delegate_ && web_view_ && !closed_) {
+      [delegate_ inspectProtectionAsync];
     }
   }
 
@@ -3010,6 +3187,10 @@ static WKWebView* BuildSpareWebView(WKWebsiteDataStore* store) {
                                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                                                     forMainFrameOnly:NO
                                                                       inContentWorld:cw]];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kSlateDirtyFormWatchJs
+                                                                       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                                    forMainFrameOnly:NO
+                                                                      inContentWorld:cw]];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:slate::kAutofillJs]
                                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                                                     forMainFrameOnly:YES
@@ -3270,6 +3451,10 @@ void* create_peek_webview(void* website_data_store, bool incognito, ShieldContro
                                                                       inContentWorld:cw]];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:[SlateFormRelay formScript]
                                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                                                    forMainFrameOnly:NO
+                                                                      inContentWorld:cw]];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kSlateDirtyFormWatchJs
+                                                                       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                                     forMainFrameOnly:NO
                                                                       inContentWorld:cw]];
     if (!incognito) {
