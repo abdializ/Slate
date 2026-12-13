@@ -24,6 +24,9 @@ std::unique_ptr<BrowserEngine> adopt_webkit_engine(void* native_view, void* exis
 void PurgeIncognitoStorage();
 void PurgeWebKitMemoryCaches(bool aggressive = false);
 void* SharedWebKitProcessPool(bool incognito = false);
+void WarmSpareWebView(void* website_data_store = nullptr);
+void DropSpareWebView();
+void PreconnectOrigin(const std::string& url, bool incognito = false);
 
 } // namespace slate
 

@@ -29,6 +29,7 @@ struct Tab {
  bool incognito = false; // Isolated in-memory untrackable mode.
  bool pip_active = false; // Native Picture-in-Picture active for this tab.
  int zoom_percent = 100; // Independent page scale, including split and detached tabs.
+ TabId opener_id = 0; // Runtime-only opener tab for adjacent insertion and smart close focus.
  bool is_protected(std::chrono::steady_clock::time_point now) const {
   return protected_content || pip_active || page_interacted || protection.blocks_discard(now);
  }

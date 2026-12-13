@@ -243,7 +243,7 @@ struct SideRow {
  TabId tab=0;
  std::string group;
 };
-struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"slate"; NSString* accentHex=@""; NSString* accentHex2=@""; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=NO; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
+struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"slate"; NSString* accentHex=@""; NSString* accentHex2=@""; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=YES; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
 NSColor* ColorSRGB(CGFloat r, CGFloat g, CGFloat b) {
  return [NSColor colorWithSRGBRed:r green:g blue:b alpha:1];
 }
@@ -770,6 +770,13 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @class SlateThemePanel;
 @class SlateDetachedTabWindow;
 @class SlateOmnibox;
+@interface SlateAddressField : NSTextField
+@property(copy) NSString* (^onPrepareForFocus)(void);
+@property(copy) void (^onDidFocus)(void);
+@property(nonatomic, assign) CFTimeInterval focusedAt;
+- (void)selectEntireText;
+- (void)shake;
+@end
 @interface SlateDelegate : NSObject <NSApplicationDelegate,NSWindowDelegate,NSTableViewDataSource,NSTableViewDelegate,NSTextFieldDelegate,NSMenuDelegate,SlateBookmarksOwner,SlateOmniboxDelegate,SlateTabSwitcherOwner,SlateExtensionHostDelegate> {
  slate::WorkspaceLayout workspace;
  slate::SplitDragIntent splitIntent;
@@ -912,7 +919,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSView* sidebar;
 @property(strong) NSView* sidebarDrag;
 @property(strong) NSView* resizeHandle;
-@property(strong) NSTextField* address;
+@property(strong) SlateAddressField* address;
 @property(strong) NSTextField* status;
 @property(strong) NSButton* protectButton;
 @property(strong) NSButton* unloadButton;
@@ -1348,7 +1355,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)newIncognitoTab:(id)sender;
 - (void)showStealthInfo:(id)sender;
 - (void)openNewWindowWithUrl:(NSString*)url;
-- (WKWebView*)openPopupTabWithConfiguration:(WKWebViewConfiguration*)configuration url:(NSString*)url incognito:(BOOL)incognito sourceTab:(TabId)sourceTab;
+- (WKWebView*)openPopupTabWithConfiguration:(WKWebViewConfiguration*)configuration url:(NSString*)url incognito:(BOOL)incognito sourceTab:(TabId)sourceTab background:(BOOL)background;
+- (void)openLinkFromTab:(TabId)sourceTab url:(NSString*)url background:(BOOL)background;
+- (BOOL)ensureRuntimeForTab:(TabId)identifier;
 - (void)tearOffTab:(TabId)tabId atScreenPoint:(NSPoint)screenPoint;
 - (BOOL)reattachTab:(TabId)tabId atScreenPoint:(NSPoint)screenPoint;
 - (BOOL)dropTab:(TabId)tabId atScreenPoint:(NSPoint)point;
@@ -6784,9 +6793,6 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)applyContrast;
 - (void)shake;
 @end
-@interface SlateAddressField : NSTextField
-- (void)shake;
-@end
 @implementation SlateAddressField
 - (void)shake {
  CAKeyframeAnimation* anim=[CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
@@ -6798,27 +6804,51 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [(id)self.superview shake];
  }
 }
+- (void)selectEntireText {
+ NSTextView* editor = (NSTextView*)self.currentEditor;
+ if (!editor || ![editor isKindOfClass:NSTextView.class]) return;
+ NSColor* ink = NSColor.labelColor;
+ if([self.delegate respondsToSelector:@selector(barInk)]) {
+  NSColor* bi = [(id)self.delegate barInk];
+  if(bi) ink = bi;
+ }
+ editor.selectedTextAttributes = @{
+  NSBackgroundColorAttributeName: [ink colorWithAlphaComponent:0.16],
+  NSForegroundColorAttributeName: ink
+ };
+ editor.selectedRange = NSMakeRange(0, editor.string.length);
+}
 - (BOOL)becomeFirstResponder {
+ // Expand simplified display host (e.g. "cnn.com") to the full URL synchronously BEFORE the
+ // field editor attaches so the very first keystroke, Cmd+C, or Cmd+V acts on the full URL
+ // immediately without ever being overwritten or swallowed.
+ if (self.onPrepareForFocus) {
+  NSString* full = self.onPrepareForFocus();
+  if (full != nil && ![self.stringValue isEqualToString:full]) {
+   self.stringValue = full;
+  }
+ }
  BOOL ok = [super becomeFirstResponder];
  if (ok) {
+  self.focusedAt = CACurrentMediaTime();
   if ([self.superview isKindOfClass:SlateOmnibox.class]) ((SlateOmnibox*)self.superview).focused=YES;
-  dispatch_async(dispatch_get_main_queue(), ^{
-   NSTextView* editor = (NSTextView*)[self.window fieldEditor:YES forObject:self];
-   if (editor && [editor isKindOfClass:NSTextView.class]) {
-    NSColor* ink = NSColor.labelColor;
-    if([self.delegate respondsToSelector:@selector(barInk)]) {
-     NSColor* bi = [(id)self.delegate barInk];
-     if(bi) ink = bi;
-    }
-    editor.selectedTextAttributes = @{
-     NSBackgroundColorAttributeName: [ink colorWithAlphaComponent:0.12],
-     NSForegroundColorAttributeName: ink
-    };
-    [editor selectAll:nil];
-   }
-  });
+  [self selectEntireText];
+  if (self.onDidFocus) self.onDidFocus();
  }
  return ok;
+}
+- (void)mouseDown:(NSEvent*)event {
+ if (!self.currentEditor) {
+  [self.window makeFirstResponder:self];
+  [self selectEntireText];
+  return;
+ }
+ if (event.clickCount >= 3 ||
+     (event.clickCount == 2 && (CACurrentMediaTime() - self.focusedAt) < 0.45)) {
+  [self selectEntireText];
+  return;
+ }
+ [super mouseDown:event];
 }
 - (BOOL)resignFirstResponder {
  BOOL ok=[super resignFirstResponder];
@@ -6828,6 +6858,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @end
 @implementation SlateOmnibox
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)mouseDown:(NSEvent*)event {
+ SlateAddressField* field = nil;
+ for (NSView* sub in self.subviews) {
+  if ([sub isKindOfClass:SlateAddressField.class]) { field = (SlateAddressField*)sub; break; }
+ }
+ if (field) {
+  if (!field.currentEditor) {
+   [self.window makeFirstResponder:field];
+   [field selectEntireText];
+  } else if (event.clickCount >= 2) {
+   [field selectEntireText];
+  }
+  return;
+ }
+ [super mouseDown:event];
+}
 - (instancetype)initWithFrame:(NSRect)frame {
  self=[super initWithFrame:frame];
  if(self) {
@@ -7399,6 +7445,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    }
   }
  }
+ if(event.type==NSEventTypeLeftMouseDown && event.window==delegate.window && delegate.address && delegate.address.currentEditor) {
+  NSPoint inAddress=[delegate.address convertPoint:event.locationInWindow fromView:nil];
+  if(NSPointInRect(inAddress, delegate.address.bounds)) {
+   if(event.clickCount>=3 || (event.clickCount==2 && (CACurrentMediaTime()-delegate.address.focusedAt)<0.45)) {
+    [delegate.address selectEntireText];
+    return;
+   }
+  }
+ }
  if(event.type==NSEventTypeLeftMouseDown || event.type==NSEventTypeRightMouseDown)
   [delegate dismissOmniboxIfClickOutside:event];
  if((event.type==NSEventTypeLeftMouseDown || event.type==NSEventTypeRightMouseDown) &&
@@ -7607,6 +7662,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self.omnibox addSubview:self.securityButton];
  self.address=[[SlateAddressField alloc] initWithFrame:NSZeroRect];
  self.address.font=[NSFont systemFontOfSize:14];
+ self.address.usesSingleLineMode=YES;
+ self.address.cell.scrollable=YES;
+ self.address.cell.wraps=NO;
  self.address.bezeled=NO;
  self.address.bordered=NO;
  self.address.drawsBackground=NO;
@@ -7615,6 +7673,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.address.accessibilityLabel=@"Website address";
  self.address.target=self;
  self.address.action=@selector(navigate:);
+ {
+  __weak SlateDetachedTabWindow* weakDet = self;
+  self.address.onPrepareForFocus = ^NSString* {
+   SlateDetachedTabWindow* det = weakDet;
+   if(!det) return nil;
+   const auto* t = model.find(det.tabId);
+   if(!t || t->url=="about:blank" || t->url=="about:blank#popup") return @"";
+   return Text(t->url);
+  };
+ }
  [self.omnibox addSubview:self.address];
  self.bookmarkButton=[self toolbarButton:@"star" description:@"Bookmark"
                                   frame:NSZeroRect action:@selector(toggleBookmark:)];
@@ -8541,12 +8609,37 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.address=[[SlateAddressField alloc] initWithFrame:NSZeroRect];
  self.address.placeholderString=@"Search Google or enter address";
  self.address.font=[NSFont systemFontOfSize:14]; self.address.alignment=NSTextAlignmentLeft;
+ self.address.usesSingleLineMode=YES;
+ self.address.cell.scrollable=YES;
+ self.address.cell.wraps=NO;
  self.address.textColor=NSColor.labelColor;
  self.address.bezeled=NO; self.address.bordered=NO; self.address.drawsBackground=NO;
  self.address.focusRingType=NSFocusRingTypeNone;
  self.address.target=self; self.address.action=@selector(navigate:); self.address.delegate=self;
  self.address.translatesAutoresizingMaskIntoConstraints=NO;
  self.address.accessibilityLabel=@"Website address";
+ {
+  __weak SlateDelegate* weakAddrSelf = self;
+  self.address.onPrepareForFocus = ^NSString* {
+   SlateDelegate* s = weakAddrSelf;
+   if(!s) return nil;
+   const auto* activeTab = model.find(model.selected());
+   if(activeTab && activeTab->url != "about:blank" && activeTab->url != "about:blank#popup") {
+    return Text(activeTab->url);
+   }
+   return s.address.stringValue ?: @"";
+  };
+  self.address.onDidFocus = ^{
+   SlateDelegate* s = weakAddrSelf;
+   if(!s) return;
+   s.addressOpen = YES;
+   s.addressDirty = NO;
+   s.addressTyped = s.address.stringValue ?: @"";
+   s.addressPrevField = s.addressTyped;
+   s.addressEnding = nil;
+   [s layoutOmnibox];
+  };
+ }
  [self.address setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
  [self.address setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
  [self.omnibox addSubview:self.address];
@@ -8848,8 +8941,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    [self.bookmarksScroll.trailingAnchor constraintEqualToAnchor:self.bookmarksBar.trailingAnchor],
    [self.bookmarksScroll.topAnchor constraintEqualToAnchor:self.bookmarksBar.topAnchor],
    [self.bookmarksScroll.bottomAnchor constraintEqualToAnchor:self.bookmarksBar.bottomAnchor],
-   [self.bookmarksStack.centerYAnchor constraintEqualToAnchor:self.bookmarksScroll.centerYAnchor],
-   [self.bookmarksStack.leadingAnchor constraintEqualToAnchor:self.bookmarksScroll.leadingAnchor],
+   [self.bookmarksStack.leadingAnchor constraintEqualToAnchor:self.bookmarksScroll.contentView.leadingAnchor],
+   [self.bookmarksStack.topAnchor constraintEqualToAnchor:self.bookmarksScroll.contentView.topAnchor],
    [self.bookmarksStack.heightAnchor constraintEqualToAnchor:self.bookmarksBar.heightAnchor]
   ]];
 
@@ -9006,6 +9099,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   SlateSpace* initialSpace = [s.spacesManager currentSpace];
   if(initialSpace.downloads.length) {
    [SlateDownloadManager sharedManager].downloadsDirectory = initialSpace.downloads;
+  }
+  if(!benchClean) {
+   WKWebsiteDataStore* warmStore = [s.spacesManager dataStoreForSpace:initialSpace];
+   slate::WarmSpareWebView((__bridge void*)warmStore);
   }
  });
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500LL * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
@@ -9666,6 +9763,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.content.layer.cornerRadius = 0;
    self.content.layer.masksToBounds = NO;
    self.content.clipsToBounds = NO;
+   if(self.homeView) {
+    if([self.homeView isKindOfClass:NSScrollView.class]) {
+     NSScrollView* homeScroll = (NSScrollView*)self.homeView;
+     homeScroll.drawsBackground = YES;
+     homeScroll.backgroundColor = bar;
+    }
+    self.homeView.wantsLayer = YES;
+    self.homeView.layer.backgroundColor = bar.CGColor;
+   }
    for(auto& [identifier, item] : runtimes) {
     if(item.host) {
      item.host.layer.cornerRadius = 0;
@@ -10652,6 +10758,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  workspace.clear_all();
  self.displayedSplitLeft=0;
  self.displayedSplitRight=0;
+ {
+  WKWebsiteDataStore* newStore=[self.spacesManager dataStoreForSpace:[self.spacesManager currentSpace]];
+  slate::WarmSpareWebView((__bridge void*)newStore);
+ }
 
  // Step 4 & 5: Sync downloads folder, per-space chrome accent, Space UI, and active tab.
  [self refreshSpacesUI];
@@ -13618,12 +13728,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)toggleBookmarksBar:(id)sender {
  self.showBookmarksBar = !self.showBookmarksBar;
  [self persistUiPrefs];
+ if(self.showBookmarksBar) [self rebuildBookmarksBar];
  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
   context.duration = 0.2;
   context.allowsImplicitAnimation = YES;
-  self.bookmarksBarHeight.constant = self.showBookmarksBar ? kBookmarksBarHeight : 0;
+  self.bookmarksBarHeight.animator.constant = self.showBookmarksBar ? kBookmarksBarHeight : 0;
   self.bookmarksBar.hidden = !self.showBookmarksBar;
- } completionHandler:nil];
+  [self.stage layoutSubtreeIfNeeded];
+ } completionHandler:^{
+  [self.stage layoutSubtreeIfNeeded];
+ }];
+ for(SlateDetachedTabWindow* window in [NSSet setWithArray:self.detachedTabs.allValues]) {
+  [window refresh];
+  if(self.showBookmarksBar) [window rebuildBookmarksBar];
+ }
+ [self.sidebarFoot updateDoors];
+ [self applyPlateChrome];
 }
 - (void)rebuildBookmarksBar {
  if(!self.bookmarksStack) return;
@@ -13632,6 +13752,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [view removeFromSuperview];
  }
  SlateBookmarks* store = [SlateBookmarks sharedStore];
+ if(store.roots.count == 0) {
+  NSTextField* empty = [NSTextField labelWithString:@"No bookmarks yet — press ⌘D to bookmark a page"];
+  empty.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  empty.textColor = [(self.barInk ?: NSColor.labelColor) colorWithAlphaComponent:0.48];
+  empty.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.bookmarksStack addArrangedSubview:empty];
+  [self.bookmarksBar layoutSubtreeIfNeeded];
+  return;
+ }
  for(SlateBookmark* node in store.roots) {
   NSString* title = node.title.length ? node.title : (node.url ?: @"Untitled");
   if(title.length > 24) {
@@ -13670,11 +13799,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    }
   } else {
    NSImage* icon = nil;
-   NSString* host = node.host;
-   for(TabId tid : [self orderedIds]) {
-    const auto* t = model.find(tid);
-    if(t && [NSURL URLWithString:Text(t->url)].host.lowercaseString == host) {
-     if(self.tabIcons[@(tid)]) {
+   NSString* host = node.host.lowercaseString;
+   if(host.length && self.hostIcons[host]) {
+    icon = self.hostIcons[host];
+   }
+   if(!icon && host.length) {
+    for(TabId tid : [self orderedIds]) {
+     const auto* t = model.find(tid);
+     NSString* tabHost = t ? [NSURL URLWithString:Text(t->url)].host.lowercaseString : nil;
+     if(tabHost.length && [tabHost isEqualToString:host] && self.tabIcons[@(tid)]) {
       icon = self.tabIcons[@(tid)];
       break;
      }
@@ -14800,7 +14933,11 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
 - (void)ensureHomeView {
  if(self.homeView) return;
  NSScrollView* homeScroll=[[SlateHomeScroll alloc] initWithFrame:self.content.bounds];
- homeScroll.drawsBackground=NO; homeScroll.borderType=NSNoBorder;
+ homeScroll.drawsBackground=YES;
+ homeScroll.backgroundColor=self.barColor ?: NSColor.windowBackgroundColor;
+ homeScroll.borderType=NSNoBorder;
+ homeScroll.wantsLayer=YES;
+ homeScroll.layer.backgroundColor=(self.barColor ?: NSColor.windowBackgroundColor).CGColor;
  homeScroll.hasVerticalScroller=YES; homeScroll.hasHorizontalScroller=NO;
  homeScroll.translatesAutoresizingMaskIntoConstraints=YES;
  homeScroll.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
@@ -14824,7 +14961,21 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   }
  }
  const BOOL showHome = (tab && tab->url=="about:blank") || anyBlankSplit;
- if(showHome) [self ensureHomeView];
+ if(showHome) {
+  [self ensureHomeView];
+  if(self.homeView) {
+   if([self.homeView isKindOfClass:NSScrollView.class]) {
+    NSScrollView* homeScroll=(NSScrollView*)self.homeView;
+    homeScroll.drawsBackground=YES;
+    if(self.barColor) homeScroll.backgroundColor=self.barColor;
+   }
+   self.homeView.wantsLayer=YES;
+   if(self.barColor) self.homeView.layer.backgroundColor=self.barColor.CGColor;
+   if(self.homeView.superview==self.content && self.content.subviews.lastObject!=self.homeView) {
+    [self.content addSubview:self.homeView positioned:NSWindowAbove relativeTo:nil];
+   }
+  }
+ }
  if(self.homeView) self.homeView.hidden=!showHome;
  self.placeholder.hidden=model.live(id) || (tab && tab->url=="about:blank");
  // Size the incoming pane containers before attaching/showing their WebKit
@@ -15041,7 +15192,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   const BOOL inFullscreen = webInFullscreen || (show && webFsWindowVisible);
   const BOOL keepMedia = inFullscreen || item.pip_active || item.auto_pip_origin != 0 || item.audible || onCall;
   if(inFullscreen || item.pip_active || item.auto_pip_origin != 0) {
-   if(item.host && item.host.hidden) item.host.hidden = NO;
+   // Never un-hide a background PiP tab's host behind an active tab or the New Tab page;
+   // keeping it attached with occluded=NO keeps native macOS PiP alive without leaking through.
+   if(item.host && (show || inFullscreen) && item.host.hidden) item.host.hidden = NO;
    item.engine->set_occluded(NO);
    item.engine->set_media_suspended(NO);
    continue;
@@ -15793,7 +15946,21 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [self scheduleRefresh]; [self scheduleSave];
   return;
  }
- if(!runtimes.contains(identifier)) {
+ [self ensureRuntimeForTab:identifier];
+ if(!self.splitInstalling) [self presentWorkspacePages];
+ [self scheduleRefresh]; [self scheduleSave];
+ if(auto it=runtimes.find(identifier);it!=runtimes.end() && it->second.engine) {
+  if(const auto* tab=model.find(identifier)) it->second.engine->set_zoom(ZoomLevelForPercent(tab->zoom_percent));
+  it->second.engine->focus();
+  it->second.engine->host_geometry_changed();
+ }
+ const auto rows=[self sidebarRows];
+ for(size_t row=0;row<rows.size();++row) if(rows[row].kind==SideRow::Kind::Tab && rows[row].tab==identifier)
+  [self.tabList scrollRowToVisible:row];
+}
+- (BOOL)ensureRuntimeForTab:(TabId)identifier {
+ if(runtimes.contains(identifier)) return YES;
+ {
   [self.window.contentView layoutSubtreeIfNeeded];
   RuntimeTab runtime;
   runtime.host=[[NSView alloc] initWithFrame:WebFillRect(self.content)];
@@ -15805,6 +15972,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   const BOOL systemDark=[[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua,NSAppearanceNameAqua]] isEqualToString:NSAppearanceNameDarkAqua];
   const BOOL isDark=(self.themeMode==1) ? NO : ((self.themeMode==2) ? YES : systemDark);
   runtime.host.layer.backgroundColor=(isDark ? ColorSRGB(0.11,0.11,0.12) : ColorSRGB(0.97,0.96,0.95)).CGColor;
+  const BOOL visibleNow = (identifier == model.selected()) || workspace.visible_for(identifier);
+  runtime.host.hidden = !visibleNow;
   FreezeWebLayer(runtime.host);
   [self.content addSubview:runtime.host positioned:NSWindowBelow relativeTo:self.homeView];
   runtimes.emplace(identifier,std::move(runtime));
@@ -15973,11 +16142,17 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    if(window) { window.closingWindow=NO; [window selectTab:identifier]; }
    [weakSelf refresh];
   };
-  events.create_popup_tab=[weakSelf,identifier](void* configuration,std::string url) -> void* {
+  events.create_popup_tab=[weakSelf,identifier](void* configuration,std::string url,bool background) -> void* {
    const auto* source=model.find(identifier);
    WKWebView* popup=[weakSelf openPopupTabWithConfiguration:(__bridge WKWebViewConfiguration*)configuration
-                                                     url:Text(url) incognito:(source && source->incognito) sourceTab:identifier];
+                                                     url:Text(url) incognito:(source && source->incognito)
+                                               sourceTab:identifier background:background];
    return (__bridge void*)popup;
+  };
+  events.open_link_in_tab=[weakSelf,identifier](std::string url,bool background) {
+   dispatch_async(dispatch_get_main_queue(), ^{
+    [weakSelf openLinkFromTab:identifier url:Text(url) background:background];
+   });
   };
   events.popup_close_requested=[weakSelf,identifier]() {
    // Defer destruction until WebKit's delegate callback has returned.
@@ -16146,16 +16321,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   if(engine) { runtimes.at(identifier).engine=std::move(engine); model.opened(identifier); }
   else { [runtimes.at(identifier).host removeFromSuperview]; runtimes.erase(identifier); NSBeep(); }
  }
- if(!self.splitInstalling) [self presentWorkspacePages];
- [self scheduleRefresh]; [self scheduleSave];
- if(auto it=runtimes.find(identifier);it!=runtimes.end() && it->second.engine) {
-  if(const auto* tab=model.find(identifier)) it->second.engine->set_zoom(ZoomLevelForPercent(tab->zoom_percent));
-  it->second.engine->focus();
-  it->second.engine->host_geometry_changed();
- }
- const auto rows=[self sidebarRows];
- for(size_t row=0;row<rows.size();++row) if(rows[row].kind==SideRow::Kind::Tab && rows[row].tab==identifier)
-  [self.tabList scrollRowToVisible:row];
+ return runtimes.contains(identifier);
 }
 - (void)newTab:(id)sender {
  if(self.quitting) return;
@@ -16182,31 +16348,48 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  }
  catch(const std::exception&) { NSBeep(); }
 }
-- (WKWebView*)openPopupTabWithConfiguration:(WKWebViewConfiguration*)configuration url:(NSString*)url incognito:(BOOL)incognito sourceTab:(TabId)sourceTab {
+- (WKWebView*)openPopupTabWithConfiguration:(WKWebViewConfiguration*)configuration url:(NSString*)url incognito:(BOOL)incognito sourceTab:(TabId)sourceTab background:(BOOL)background {
  if(self.quitting || !configuration) return nil;
  try {
   const std::string initial=(!url.length || [url isEqualToString:@"about:blank"]) ? "about:blank#popup" : url.UTF8String;
   SlateDetachedTabWindow* destination=self.detachedTabs[@(sourceTab)];
   const TabId mainSelection=model.selected();
-  if(!destination) [self rememberSwitcherTab:mainSelection];
-  const TabId identifier=model.add(initial,incognito);
+  if(!destination && !background) [self rememberSwitcherTab:mainSelection];
+  const TabId identifier=model.add_adjacent(initial, sourceTab, incognito, (!background && !destination));
   if(destination) {
-   model.select(mainSelection);
+   if(mainSelection && model.find(mainSelection)) model.select(mainSelection);
    self.detachedTabs[@(identifier)]=destination;
-   [destination.tabIds addObject:@(identifier)];
-  } else if(const auto* src=model.find(sourceTab); src && !src->group_id.empty()) {
-   const std::string srcGroup=src->group_id;
-   model.set_tab_group(identifier, srcGroup);
-   model.place_group_contiguous(srcGroup);
+   NSUInteger insertAt=destination.tabIds.count;
+   const NSUInteger srcIdx=[destination.tabIds indexOfObject:@(sourceTab)];
+   if(srcIdx!=NSNotFound) {
+    insertAt=srcIdx+1;
+    while(insertAt<destination.tabIds.count) {
+     const TabId tid=destination.tabIds[insertAt].unsignedLongLongValue;
+     const auto* t=model.find(tid);
+     if(!t || t->opener_id!=sourceTab) break;
+     ++insertAt;
+    }
+   }
+   [destination.tabIds insertObject:@(identifier) atIndex:insertAt];
   }
   self.pendingPopupTab=identifier;
   self.pendingPopupConfiguration=configuration;
-  if(destination) [destination selectTab:identifier]; else [self activateTab:identifier];
+  if(destination) {
+   if(background) [self ensureDetachedRuntime:identifier];
+   else [destination selectTab:identifier];
+  } else {
+   if(background) {
+    [self ensureRuntimeForTab:identifier];
+    [self presentWorkspacePages];
+   } else {
+    [self activateTab:identifier];
+   }
+  }
   self.pendingPopupConfiguration=nil;
   self.pendingPopupTab=0;
   [self refresh];
   [self scheduleSave];
-  fprintf(stderr,"SLATE_POPUP_TAB id=%llu incognito=%d\n",static_cast<unsigned long long>(identifier),incognito ? 1 : 0);
+  fprintf(stderr,"SLATE_POPUP_TAB id=%llu incognito=%d background=%d\n",static_cast<unsigned long long>(identifier),incognito ? 1 : 0,background ? 1 : 0);
   return [self webViewForTab:identifier];
  } catch(const std::exception&) {
   self.pendingPopupConfiguration=nil;
@@ -16214,6 +16397,55 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   NSBeep();
   return nil;
  }
+}
+- (void)openLinkFromTab:(TabId)sourceTab url:(NSString*)url background:(BOOL)background {
+ if(self.quitting || !url.length) return;
+ NSString* scheme=[NSURL URLWithString:url].scheme.lowercaseString;
+ if(![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return;
+ try {
+  const auto* src=model.find(sourceTab);
+  const bool incog=src ? src->incognito : false;
+  SlateDetachedTabWindow* destination=self.detachedTabs[@(sourceTab)];
+  const TabId mainSelection=model.selected();
+  if(!destination && !background) [self rememberSwitcherTab:mainSelection];
+  const TabId identifier=model.add_adjacent(url.UTF8String, sourceTab, incog, (!background && !destination));
+  if(destination) {
+   if(mainSelection && model.find(mainSelection)) model.select(mainSelection);
+   self.detachedTabs[@(identifier)]=destination;
+   NSUInteger insertAt=destination.tabIds.count;
+   const NSUInteger srcIdx=[destination.tabIds indexOfObject:@(sourceTab)];
+   if(srcIdx!=NSNotFound) {
+    insertAt=srcIdx+1;
+    while(insertAt<destination.tabIds.count) {
+     const TabId tid=destination.tabIds[insertAt].unsignedLongLongValue;
+     const auto* t=model.find(tid);
+     if(!t || t->opener_id!=sourceTab) break;
+     ++insertAt;
+    }
+   }
+   [destination.tabIds insertObject:@(identifier) atIndex:insertAt];
+   if(background) {
+    // Lazy background tab: keep unloaded (0 MB WebKit RAM) until the user switches to it.
+    NSString* host=[NSURL URLWithString:url].host.lowercaseString ?: @"";
+    if([host hasPrefix:@"www."]) host=[host substringFromIndex:4];
+    model.update(identifier, {}, host.length ? std::string(host.UTF8String) : std::string());
+    [destination refresh];
+   } else {
+    [destination selectTab:identifier];
+   }
+  } else {
+   if(background) {
+    // Lazy background tab: keep unloaded (0 MB WebKit RAM) until the user switches to it.
+    NSString* host=[NSURL URLWithString:url].host.lowercaseString ?: @"";
+    if([host hasPrefix:@"www."]) host=[host substringFromIndex:4];
+    model.update(identifier, {}, host.length ? std::string(host.UTF8String) : std::string());
+   } else {
+    [self activateTab:identifier];
+   }
+  }
+  [self refresh];
+  [self scheduleSave];
+ } catch(const std::exception&) { NSBeep(); }
 }
 - (void)openUrl:(NSString*)url incognito:(BOOL)incognito {
  if(self.quitting || !url.length) return;
@@ -16256,14 +16488,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   const BOOL incog = s.peekStage.sourceIncognito;
   try {
    [s rememberSwitcherTab:model.selected()];
-   const auto* srcBeforeAdd = sourceTab ? model.find(sourceTab) : nullptr;
-   const std::string srcGroup = srcBeforeAdd ? srcBeforeAdd->group_id : "";
-   const TabId newId = model.add(url.UTF8String ?: "about:blank", incog);
+   const TabId newId = model.add_adjacent(url.UTF8String ?: "about:blank", sourceTab, incog, true);
    if(title.length) model.update(newId, {}, title.UTF8String);
-   if(!srcGroup.empty()) {
-    model.set_tab_group(newId, srcGroup);
-    model.place_group_contiguous(srcGroup);
-   }
    s.pendingAdoptedTab = newId;
    s.pendingAdoptedWebView = webView;
    if(openInSplit && sourceTab && model.find(sourceTab) && !model.closing(sourceTab)) {
@@ -16288,7 +16514,11 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   }
  };
  stage.onOpenNewTab = ^(NSString* url, BOOL incog) {
-  [weakSelf openUrl:url incognito:incog];
+  SlateDelegate* s = weakSelf;
+  if(!s) return;
+  const TabId sourceTab = s.peekStage.sourceTabId;
+  if(sourceTab && model.find(sourceTab)) [s openLinkFromTab:sourceTab url:url background:NO];
+  else [s openUrl:url incognito:incog];
  };
  self.peekStage = stage;
 }
@@ -16297,12 +16527,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  try {
   const auto* src = model.find(sourceTab);
   const BOOL incog = src ? src->incognito : NO;
-  const std::string srcGroup = src ? src->group_id : "";
-  const TabId newId = model.add(url.UTF8String ?: "about:blank", incog);
-  if(!srcGroup.empty()) {
-   model.set_tab_group(newId, srcGroup);
-   model.place_group_contiguous(srcGroup);
-  }
+  const TabId newId = model.add_adjacent(url.UTF8String ?: "about:blank", sourceTab, incog, true);
   BOOL splitOk = NO;
   if(src && !model.closing(sourceTab)) {
    if(workspace.member(sourceTab) && !workspace.is_full()) {
@@ -17059,6 +17284,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  return YES;
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
+ slate::DropSpareWebView();
  [self.chatPanel teardown];
  [self saveSession];
  [self persistUiPrefs];
@@ -17265,12 +17491,29 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 - (void)positionSuggestPanelBelowHomeSearch {
  [self positionSuggestPanelBelowOverlay:self.homeBoard.omniboxCard];
 }
+- (void)preconnectSuggestion:(SlateSuggestion*)item {
+ if(self.quitting || !item) return;
+ const TabId active=[self activeBrowserTab];
+ const auto* tab=model.find(active);
+ if(tab && tab->incognito) return;
+ if(item.kind!=SlateSuggestionKindURL && item.kind!=SlateSuggestionKindHistory &&
+    item.kind!=SlateSuggestionKindBookmark && item.kind!=SlateSuggestionKindSuggested &&
+    item.kind!=SlateSuggestionKindCreate) {
+  return;
+ }
+ NSString* target=item.query.length ? item.query : item.subtitle;
+ if(!target.length) return;
+ slate::PreconnectOrigin(target.UTF8String, false);
+}
 - (void)applySuggestionHighlight {
  NSInteger index=0;
  for(NSView* view in self.suggestStack.arrangedSubviews) {
   if([view isKindOfClass:SlateSuggestRow.class])
    ((SlateSuggestRow*)view).highlighted=(index==self.suggestHighlight);
   index+=1;
+ }
+ if(self.suggestHighlight>=0 && self.suggestHighlight<(NSInteger)self.suggestions.count) {
+  [self preconnectSuggestion:self.suggestions[self.suggestHighlight]];
  }
 }
 - (void)showSuggestionList:(NSArray*)items {
@@ -17294,6 +17537,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [row.widthAnchor constraintEqualToAnchor:self.suggestStack.widthAnchor constant:-12].active=YES;
  }
  [self applySuggestionHighlight];
+ if(self.suggestHighlight<0 && self.suggestions.count) {
+  [self preconnectSuggestion:self.suggestions.firstObject];
+ }
  if(homeSearch) [self positionSuggestPanelBelowHomeSearch];
  else [self positionSuggestPanel];
  NSScrollView* scroll=self.suggestStack.enclosingScrollView;
@@ -17859,18 +18105,12 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  SlateDetachedTabWindow* controller=self.detachedTabs[@(identifier)];
  const auto* tab=model.find(identifier);
  if(!controller || !tab || tab->url=="about:blank") return;
- const TabId mainSelection=model.selected();
- const BOOL installing=self.splitInstalling;
- [self.detachedTabs removeObjectForKey:@(identifier)];
- self.splitInstalling=YES;
- [self activateTab:identifier];
- self.splitInstalling=installing;
- self.detachedTabs[@(identifier)]=controller;
- if(mainSelection && model.find(mainSelection)) model.select(mainSelection);
+ [self ensureRuntimeForTab:identifier];
  if(auto it=runtimes.find(identifier);it!=runtimes.end()) {
   [it->second.host removeFromSuperview];
   [controller.pageContainer addSubview:it->second.host];
   it->second.host.frame=WebFillRect(controller.pageContainer);
+  it->second.host.hidden=(controller.tabId!=identifier);
  }
  [self presentWorkspacePages];
 }
@@ -18966,19 +19206,17 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  if(editor && [editor isKindOfClass:NSTextView.class]) {
   NSColor* ink=self.barInk ?: NSColor.labelColor;
   editor.selectedTextAttributes=@{
-   NSBackgroundColorAttributeName:[ink colorWithAlphaComponent:0.12],
+   NSBackgroundColorAttributeName:[ink colorWithAlphaComponent:0.16],
    NSForegroundColorAttributeName:ink
   };
  }
  if(notification.object==[self homeSearchField]) return;
  if(notification.object!=self.address) return;
- const auto* activeTab=model.find(model.selected());
- NSString* fullURL=(activeTab && activeTab->url!="about:blank" && activeTab->url!="about:blank#popup")
-  ? Text(activeTab->url) : (self.address.stringValue ?: @"");
- self.address.stringValue=[SlateSearchServices editable:fullURL];
- self.addressOpen=YES; self.addressTyped=self.address.stringValue; self.addressEnding=nil;
- [self layoutOmnibox];
- [self fetchSuggestions];
+ // Do NOT overwrite self.address.stringValue here: AppKit fires controlTextDidBeginEditing:
+ // AFTER the user's first keystroke or Cmd+V paste, so mutating stringValue here would wipe
+ // out the first typed character or pasted URL. Full URL expansion already happened
+ // synchronously in SlateAddressField::becomeFirstResponder via onPrepareForFocus.
+ self.addressOpen=YES;
 }
 - (void)controlTextDidEndEditing:(NSNotification*)notification {
  if(notification.object==[self homeSearchField]) {

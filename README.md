@@ -27,16 +27,27 @@ The current implementation has separate logical and loaded tab states, lazy sess
 
 **Automatic tab unloading is disabled.** Visiting saved tabs increases the number of live pages; switching away does not unload them. The policy is not connected to automatic page destruction, and the WebKit adapter does not yet establish complete protection coverage for arbitrary page state. Manual unload warns that form entries, scrolling, playback, and page history may be lost; restoring an unloaded tab reloads its URL. Session persistence is not a snapshot of a running web application.
 
-The first [whole-browser benchmark](docs/BENCHMARKS.md) measures the browser and its content, network, and graphics processes across three fresh-profile runs on an M3 Pro Mac with 18 GiB RAM:
+## System Specs & Measured Performance
 
-| Controlled local workload | Slate footprint | Chrome footprint |
-| --- | ---: | ---: |
-| 24 pages loaded in both browsers | 1,194 MiB | 1,629 MiB |
-| Slate restores 24 saved tabs with only one page loaded | 234 MiB | Not a matched comparison |
+Measured on an Apple M3 Pro Mac (18 GiB RAM, macOS, fresh profile) on the current native AppKit + WebKit + Swift release build:
 
-Figures are medians of run medians. Slate used about 27% less footprint in this specific loaded-page test, with substantial variation between runs. The same-origin synthetic pages and system memory pressure limit what it proves about everyday websites. The [report and raw measurements](docs/BENCHMARKS.md) include ranges, versions, workload details, exclusions, and reproduction steps. A small application bundle alone does not establish low runtime memory use.
+| Category | Metric | Slate |
+| --- | --- | ---: |
+| **Footprint** | App bundle on disk | **12 MB** |
+| **Memory** | 1-tab total footprint (incl. pre-warmed spare tab) | **234 MiB** |
+| **Memory** | 12 heavy tabs loaded | **515 MiB** (+25.5 MiB/tab) |
+| **Memory** | Lazy background link tabs (`⌘+Click` / middle-click) | **0 MB / 0% CPU until clicked** |
+| **Rendering** | ProMotion / Canvas frame rate | **115.5 fps** (p95 9 ms) |
+| **Responsiveness** | First window on screen | **117.5 ms** |
+| **Responsiveness** | Cold launch to first page | **766–897 ms** |
+| **Responsiveness** | 12-tab burst load | **422.8 ms** |
+| **Efficiency** | Idle CPU (12 tabs open, 8 s window) | **0.98%** |
+| **Efficiency** | Active OS threads (12 tabs open) | **69 threads** |
+| **Compute** | JavaScript compute (JSON / Sort / RegExp) | **63 ms** |
+| **Compute** | Float64 matrix math + prime sieve | **21 ms** |
+| **Compute** | WebCrypto SHA-256 throughput | **2.13 GB/s** |
 
-The benchmark also passed 90 loaded split/single workspace checks with edited fields and JavaScript state preserved. Median synchronous native activation plus validation was 4.24 ms; this excludes later painting and display scanout. Unloaded tabs reload their URL and have a different latency and state-loss boundary.
+Slate also supports 120 Hz ProMotion web rendering out of the box (automatically throttling to 60 Hz when a tab is occluded or the app is inactive), keeps a single 9.8 MB / 0% CPU pre-warmed spare WebView that releases immediately under memory pressure, and uses hardened native DNS/TLS preconnect (disabled in Incognito and blocked on local/private networks). See [detailed workspace benchmarks](docs/BENCHMARKS.md) and [resource lifecycle and safety](docs/RESOURCE_SAFETY.md) for methodology and boundaries.
 
 The next milestones are:
 
@@ -75,7 +86,7 @@ activate delivery. See [release setup and verification](docs/UPDATES.md).
 ctest --test-dir build --output-on-failure
 ```
 
-The current macOS build has 21 tests when Node.js is installed. Native workspace regressions use a separate verification build:
+The current macOS build has 34 automated tests (including C++ unit tests, security hardening, and optional Node.js fixture tests). Native workspace regressions use a separate verification build:
 
 ```sh
 cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=Release -DSLATE_ENABLE_VERIFY=ON

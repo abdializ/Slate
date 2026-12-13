@@ -33,7 +33,9 @@ struct EngineEvents {
   std::function<void()> close_ready;
   std::function<void()> close_cancelled;
   // Synchronously return a tab-owned WKWebView using WebKit's supplied configuration.
-  std::function<void*(void*, std::string)> create_popup_tab;
+  std::function<void*(void*, std::string, bool background)> create_popup_tab;
+  // Open a regular link in a new adjacent tab (e.g. Cmd+Click or Middle-Click).
+  std::function<void(std::string url, bool background)> open_link_in_tab;
   std::function<void()> popup_close_requested;
   std::function<void(std::function<void(bool)>)> confirm_leave;
   std::function<void()> closed;

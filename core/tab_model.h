@@ -20,6 +20,7 @@ class TabModel {
  const TabGroup* find_group(const std::string& id) const;
  TabId selected() const;
  TabId add(std::string url, bool incognito = false);
+ TabId add_adjacent(std::string url, TabId opener_id, bool incognito = false, bool activate = true);
  bool select(TabId id);
  void opened(TabId id);
  void update(TabId id, std::optional<std::string> url, std::optional<std::string> title);

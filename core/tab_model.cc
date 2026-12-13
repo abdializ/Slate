@@ -59,6 +59,53 @@ TabId TabModel::add(std::string url, bool incognito) {
  select(id);
  return id;
 }
+TabId TabModel::add_adjacent(std::string url, TabId opener_id, bool incognito, bool activate) {
+ if(tabs_.size()>=500 || next_id_==std::numeric_limits<TabId>::max())
+  throw std::runtime_error("Tab limit reached");
+ const TabId id=next_id_++;
+ Tab tab{id,std::move(url),"New tab"};
+ tab.incognito=incognito;
+
+ auto opener_it=tabs_.end();
+ if(opener_id && !closing(opener_id)) {
+  opener_it=std::find_if(tabs_.begin(),tabs_.end(),[opener_id](const Tab& t){ return t.id==opener_id; });
+ }
+
+ if(opener_it==tabs_.end()) {
+  tabs_.push_back(std::move(tab));
+ } else {
+  const bool opener_pinned=opener_it->pinned;
+  const std::string opener_group=opener_it->group_id;
+  tab.opener_id=opener_id;
+  if(opener_pinned) {
+   // Links opened from pinned tabs appear at the top of the unpinned list,
+   // chained in order after any consecutive siblings already opened from this pinned tab.
+   size_t insert_idx=0;
+   while(insert_idx<tabs_.size() && tabs_[insert_idx].pinned) ++insert_idx;
+   while(insert_idx<tabs_.size() && !tabs_[insert_idx].pinned && tabs_[insert_idx].opener_id==opener_id) ++insert_idx;
+   tabs_.insert(tabs_.begin()+static_cast<std::ptrdiff_t>(insert_idx), std::move(tab));
+  } else {
+   if(!opener_group.empty()) {
+    if(auto* grp=mutable_group(opener_group)) {
+     tab.group_id=opener_group;
+     if(grp->collapsed) grp->collapsed=false;
+    }
+   }
+   size_t insert_idx=static_cast<size_t>(opener_it-tabs_.begin())+1;
+   while(insert_idx<tabs_.size()) {
+    if(tabs_[insert_idx].pinned) { ++insert_idx; continue; }
+    if(tabs_[insert_idx].opener_id!=opener_id) break;
+    if(!opener_group.empty() && tabs_[insert_idx].group_id!=opener_group) break;
+    ++insert_idx;
+   }
+   tabs_.insert(tabs_.begin()+static_cast<std::ptrdiff_t>(insert_idx), std::move(tab));
+   if(!opener_group.empty()) sync_group_order();
+  }
+ }
+
+ if(activate || !selected()) select(id);
+ return id;
+}
 bool TabModel::set_zoom(TabId id, int percent) {
  if(auto* tab=mutable_tab(id)) {
   tab->zoom_percent=std::clamp(percent,25,500);
@@ -241,6 +288,7 @@ bool TabModel::move_tab_before(TabId id, TabId before_id) {
  auto it = std::find_if(tabs_.begin(), tabs_.end(), [id](const Tab& t){ return t.id == id; });
  if (it == tabs_.end()) return false;
  Tab extracted = std::move(*it);
+ extracted.opener_id = 0; // Manual reorder detaches opener chain so close uses new neighbors.
  tabs_.erase(it);
  if (before_id) {
   auto insert_it = std::find_if(tabs_.begin(), tabs_.end(), [before_id](const Tab& t){ return t.id == before_id; });
@@ -295,12 +343,29 @@ void TabModel::closed(TabId id) {
   if(it==tabs_.end()) return;
   const auto index=static_cast<size_t>(it-tabs_.begin());
   const std::string old_group=it->group_id;
+  const TabId closed_opener=it->opener_id;
   tabs_.erase(it);
+  // Re-parent any surviving children of the closed tab to its own opener.
+  for(auto& tab:tabs_) if(tab.opener_id==id) tab.opener_id=closed_opener;
   if(!old_group.empty()) prune_empty_group(old_group);
   if(was_selected && !tabs_.empty()) {
-   for(size_t offset=0;offset<tabs_.size();++offset) {
-    const auto candidate=tabs_[(std::min(index,tabs_.size()-1)+offset)%tabs_.size()].id;
-    if(select(candidate)) break;
+   bool picked=false;
+   if(closed_opener) {
+    // 1. Prefer next sibling from the same opener (reading through opened links in order).
+    if(index<tabs_.size() && tabs_[index].opener_id==closed_opener)
+     picked=select(tabs_[index].id);
+    // 2. Otherwise previous sibling from the same opener.
+    if(!picked && index>0 && tabs_[index-1].opener_id==closed_opener)
+     picked=select(tabs_[index-1].id);
+    // 3. Otherwise return focus to the opener tab itself.
+    if(!picked)
+     picked=select(closed_opener);
+   }
+   if(!picked) {
+    for(size_t offset=0;offset<tabs_.size();++offset) {
+     const auto candidate=tabs_[(std::min(index,tabs_.size()-1)+offset)%tabs_.size()].id;
+     if(select(candidate)) break;
+    }
    }
   }
  } else if(auto* tab=mutable_tab(id)) {
