@@ -540,7 +540,6 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
     if (self.events && self.events->fullscreen_changed) self.events->fullscreen_changed(false);
   }
   self.pageThemeReported = NO;
-  if (self.events && self.events->theme_color_changed) self.events->theme_color_changed("");
   fprintf(stderr, "SLATE_NAV_START url=%s\n", webView.URL.absoluteString.UTF8String ?: "nil");
   NSAppearance* curApp = NSApp.effectiveAppearance;
   const BOOL isDarkApp = [curApp.name isEqualToString:NSAppearanceNameDarkAqua] ||
@@ -559,6 +558,28 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
   self.documentGeneration = (self.documentGeneration ? self.documentGeneration : 1) + 1;
   self.mediaPermissionRequested = NO;
   self.hasActiveMedia = NO;
+  self.pageThemeReported = NO;
+  if (self.events && self.events->theme_color_changed) {
+    BOOL reportedNative = NO;
+    if (@available(macOS 12.0, *)) {
+      if (webView.themeColor) {
+        NSColor* srgb = [webView.themeColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        if (srgb) {
+          CGFloat r = 0, g = 0, b = 0, a = 0;
+          [srgb getRed:&r green:&g blue:&b alpha:&a];
+          if (a >= 0.85) {
+            char hex[10];
+            snprintf(hex, sizeof(hex), "#%02x%02x%02x", (int)lround(r * 255.0), (int)lround(g * 255.0), (int)lround(b * 255.0));
+            self.events->theme_color_changed(hex);
+            reportedNative = YES;
+          }
+        }
+      }
+    }
+    if (!reportedNative) {
+      self.events->theme_color_changed("");
+    }
+  }
   if (self.events && self.events->protection_changed) {
     slate::ProtectionSignals sig = [self buildBaseProtectionSignals];
     sig.loading = true;
@@ -617,6 +638,15 @@ static NSString* const kSlateInspectProtectionJs = @R"JS(
     }
     if (self.events->protection_changed) {
       [self inspectProtectionAsync];
+    }
+    if (!self.pageThemeReported && webView && ![webView.URL.absoluteString isEqualToString:@"about:blank"]) {
+      // Ensure BFCache restores and instant client navigations always re-emit the page color.
+      if (@available(macOS 11.0, *)) {
+        [webView evaluateJavaScript:@"if (typeof window.__slateReportTheme === 'function') window.__slateReportTheme(true);"
+                            inFrame:nil
+                     inContentWorld:[WKContentWorld defaultClientWorld]
+                  completionHandler:nil];
+      }
     }
     if (self.events->favicon_changed && webView.URL && ![webView.URL.absoluteString isEqualToString:@"about:blank"]) {
       NSString* js = @"(function() {"

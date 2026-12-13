@@ -42,5 +42,7 @@ assert.equal(timers.size,0,'hidden tabs own no theme timers');
 document.hidden=false; fire('visibilitychange'); assert.ok(connected);
 advance(300); assert.ok(reads>before,'foregrounding refreshes the latest color');
 fire('pagehide'); assert.equal(timers.size,0); assert.equal(connected,false);
+const msgsBeforePageshow=messages.length;
 fire('pageshow'); advance(300); assert.ok(connected,'page cache restores monitoring');
-console.log('Hidden theme checks: 0 layout reads / 0 timers across 1000 mutations and 60 seconds; foreground and page-cache resume passed');
+assert.equal(messages.length,msgsBeforePageshow+1,'BFCache pageshow MUST re-report theme color even if unchanged');
+console.log('Hidden theme checks: 0 layout reads / 0 timers across 1000 mutations and 60 seconds; foreground and BFCache pageshow re-report passed');
