@@ -8658,12 +8658,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.autofillButton=[[NSButton alloc] initWithFrame:NSZeroRect];
  self.autofillButton.translatesAutoresizingMaskIntoConstraints=NO;
  self.autofillButton.bordered=NO;
- self.autofillButton.bezelStyle=NSBezelStyleInline;
+ self.autofillButton.bezelStyle=NSBezelStyleRegularSquare;
  self.autofillButton.buttonType=NSButtonTypeMomentaryChange;
+ self.autofillButton.imagePosition=NSImageOnly;
+ self.autofillButton.imageScaling=NSImageScaleProportionallyDown;
+ self.autofillButton.refusesFirstResponder=YES;
  if (@available(macOS 11.0, *)) {
-  self.autofillButton.image=[NSImage imageWithSystemSymbolName:@"key.fill" accessibilityDescription:@"Autofill Password"];
+  NSImageSymbolConfiguration* keyCfg=[NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightRegular];
+  self.autofillButton.image=[[NSImage imageWithSystemSymbolName:@"key" accessibilityDescription:@"Autofill Password"] imageWithSymbolConfiguration:keyCfg];
  }
- self.autofillButton.contentTintColor=NSColor.secondaryLabelColor;
+ self.autofillButton.contentTintColor=self.barMuted ?: NSColor.secondaryLabelColor;
  self.autofillButton.toolTip=@"Autofill saved password for this site";
  self.autofillButton.target=self;
  self.autofillButton.action=@selector(triggerAutofillAction:);
@@ -8672,14 +8676,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.pipButton=[[NSButton alloc] initWithFrame:NSZeroRect];
  self.pipButton.translatesAutoresizingMaskIntoConstraints=NO;
  self.pipButton.bordered=NO;
+ self.pipButton.bezelStyle=NSBezelStyleRegularSquare;
  self.pipButton.buttonType=NSButtonTypeMomentaryChange;
  self.pipButton.imagePosition=NSImageOnly;
  self.pipButton.imageScaling=NSImageScaleProportionallyDown;
  self.pipButton.refusesFirstResponder=YES;
  if (@available(macOS 11.0, *)) {
-  self.pipButton.image=[NSImage imageWithSystemSymbolName:@"pip.enter" accessibilityDescription:@"Picture in Picture"];
+  NSImageSymbolConfiguration* pipCfg=[NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:NSFontWeightRegular];
+  self.pipButton.image=[[NSImage imageWithSystemSymbolName:@"pip.enter" accessibilityDescription:@"Picture in Picture"] imageWithSymbolConfiguration:pipCfg];
  }
- self.pipButton.contentTintColor=NSColor.secondaryLabelColor;
+ self.pipButton.contentTintColor=self.barMuted ?: NSColor.secondaryLabelColor;
  self.pipButton.toolTip=@"Picture in Picture (⌥⌘P)";
  self.pipButton.target=self;
  self.pipButton.action=@selector(toggleFloatingVideo:);
@@ -9983,6 +9989,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.chatPanel updateChromeAppearance];
  }
  self.downloadButton.barInk=ink;
+ [self updateAutofillButtonState];
+ [self updatePipButtonState];
  self.downloadButton.barMuted=muted;
  self.downloadButton.accentInk=self.accentInk;
  [self.downloadButton setNeedsDisplay:YES];
@@ -11716,7 +11724,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.autofillButtonWidth.constant = 22;
   auto rIt = runtimes.find(model.selected());
   BOOL hasForm = (rIt != runtimes.end() && rIt->second.has_sign_in);
-  self.autofillButton.contentTintColor = hasForm ? [NSColor systemBlueColor] : NSColor.secondaryLabelColor;
+  NSColor* activeTint = self.barInk ?: NSColor.labelColor;
+  NSColor* idleTint = self.barMuted ?: NSColor.secondaryLabelColor;
+  if (@available(macOS 11.0, *)) {
+   NSImageSymbolConfiguration* keyCfg = [NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:hasForm ? NSFontWeightMedium : NSFontWeightRegular];
+   NSString* sym = hasForm ? @"key.fill" : @"key";
+   self.autofillButton.image = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:@"Autofill Password"] imageWithSymbolConfiguration:keyCfg];
+  }
+  self.autofillButton.contentTintColor = hasForm ? activeTint : idleTint;
   self.autofillButton.toolTip = [NSString stringWithFormat:@"Autofill saved password for %@ (%s)", origin, matches[0].username.c_str()];
  } else {
   self.autofillButton.hidden = YES;
@@ -11740,11 +11755,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.pipButton.hidden = NO;
   self.pipButtonWidth.constant = 26;
   if (@available(macOS 11.0, *)) {
+   NSImageSymbolConfiguration* pipCfg = [NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:isPip ? NSFontWeightMedium : NSFontWeightRegular];
    NSString* symbolName = isPip ? @"pip.exit" : @"pip.enter";
    NSImage* img = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:@"Picture in Picture"];
    if(!img) img = [NSImage imageWithSystemSymbolName:@"pictureinpicture" accessibilityDescription:@"Picture in Picture"];
-   self.pipButton.image = img;
-   self.pipButton.contentTintColor = isPip ? [NSColor systemBlueColor] : NSColor.secondaryLabelColor;
+   self.pipButton.image = [img imageWithSymbolConfiguration:pipCfg] ?: img;
+   self.pipButton.contentTintColor = isPip ? (self.barInk ?: NSColor.labelColor) : (self.barMuted ?: NSColor.secondaryLabelColor);
   }
   NSString* qualityStr = (it != runtimes.end() && !it->second.video_quality.empty()) ? [NSString stringWithUTF8String:it->second.video_quality.c_str()] : nil;
   if(qualityStr.length) {
