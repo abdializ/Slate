@@ -1293,6 +1293,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)updateSplitTabShape;
 - (void)updateGroupTabShape;
 - (void)rebuildBookmarksBar;
+- (void)syncBookmarksBarAppearance;
 - (void)rebuildBookmarksMenu;
 - (void)toggleBookmarksBar:(id)sender;
 - (void)toggleBookmarksDropdown:(id)sender;
@@ -1756,7 +1757,8 @@ typedef NS_ENUM(NSInteger, SlateNavMotion) { SlateNavMotionNone=0, SlateNavMotio
   options:NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect owner:self userInfo:nil]];
 }
 - (void)mouseEntered:(NSEvent*)event {
- self.layer.backgroundColor = [SlatePalette wash].CGColor;
+ NSColor* ink = self.owner.barInk ?: NSColor.labelColor;
+ self.layer.backgroundColor = [ink colorWithAlphaComponent:0.11].CGColor;
 }
 - (void)mouseExited:(NSEvent*)event {
  self.layer.backgroundColor = NSColor.clearColor.CGColor;
@@ -8916,6 +8918,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.bookmarksScroll=[[NSScrollView alloc] initWithFrame:NSZeroRect];
   self.bookmarksScroll.translatesAutoresizingMaskIntoConstraints=NO;
   self.bookmarksScroll.drawsBackground=NO;
+  self.bookmarksScroll.backgroundColor=NSColor.clearColor;
+  self.bookmarksScroll.contentView.drawsBackground=NO;
   self.bookmarksScroll.hasHorizontalScroller=NO;
   self.bookmarksScroll.hasVerticalScroller=NO;
   self.bookmarksScroll.horizontalScrollElasticity=NSScrollElasticityAutomatic;
@@ -8927,6 +8931,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.bookmarksStack.alignment=NSLayoutAttributeCenterY;
   self.bookmarksStack.edgeInsets=NSEdgeInsetsMake(0, 10, 0, 10);
   self.bookmarksStack.translatesAutoresizingMaskIntoConstraints=NO;
+  self.bookmarksStack.wantsLayer=YES;
+  self.bookmarksStack.layer.backgroundColor=NSColor.clearColor.CGColor;
   self.bookmarksScroll.documentView=self.bookmarksStack;
 
   self.bookmarksBarHeight=[self.bookmarksBar.heightAnchor constraintEqualToConstant:self.showBookmarksBar ? kBookmarksBarHeight : 0];
@@ -9887,9 +9893,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      [mas addAttribute:NSForegroundColorAttributeName value:(self.barInk ?: NSColor.labelColor) range:NSMakeRange(0, mas.length)];
      btn.attributedTitle=mas;
     }
+   } else if([b isKindOfClass:NSTextField.class]) {
+    ((NSTextField*)b).textColor=[(self.barInk ?: NSColor.labelColor) colorWithAlphaComponent:0.48];
    }
   }
  }
+ [self syncBookmarksBarAppearance];
  if([self stripRevealed]) [self paintTabStripAnimated:NO];
  [self applyChromeInk];
  if(self.homeBoard) {
@@ -13725,25 +13734,67 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self rebuildHome];
  [self scheduleSave];
 }
+- (void)syncBookmarksBarAppearance {
+ if(!self.bookmarksBar) return;
+ if(!self.bookmarksBar.layer) self.bookmarksBar.wantsLayer = YES;
+ const auto* tab = model.find(model.selected());
+ const BOOL isHome = tab && tab->url == "about:blank";
+ NSColor* bg = isHome ? NSColor.clearColor : (self.barColor ?: NSColor.windowBackgroundColor);
+ NSColor* ink = self.barInk ?: NSColor.labelColor;
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ self.bookmarksBar.layer.backgroundColor = bg.CGColor;
+ if(self.bookmarksScroll) {
+  self.bookmarksScroll.drawsBackground = NO;
+  self.bookmarksScroll.backgroundColor = NSColor.clearColor;
+  self.bookmarksScroll.contentView.drawsBackground = NO;
+ }
+ if(self.bookmarksStack) {
+  if(!self.bookmarksStack.layer) self.bookmarksStack.wantsLayer = YES;
+  self.bookmarksStack.layer.backgroundColor = NSColor.clearColor.CGColor;
+  for(NSView* b in self.bookmarksStack.arrangedSubviews) {
+   if([b isKindOfClass:NSButton.class]) {
+    NSButton* btn = (NSButton*)b;
+    btn.contentTintColor = ink;
+    if(btn.attributedTitle.length > 0) {
+     NSMutableAttributedString* mas = [btn.attributedTitle mutableCopy];
+     [mas addAttribute:NSForegroundColorAttributeName value:ink range:NSMakeRange(0, mas.length)];
+     btn.attributedTitle = mas;
+    }
+   } else if([b isKindOfClass:NSTextField.class]) {
+    ((NSTextField*)b).textColor = [ink colorWithAlphaComponent:0.48];
+   }
+  }
+ }
+ [CATransaction commit];
+}
 - (void)toggleBookmarksBar:(id)sender {
  self.showBookmarksBar = !self.showBookmarksBar;
  [self persistUiPrefs];
- if(self.showBookmarksBar) [self rebuildBookmarksBar];
- [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
-  context.duration = 0.2;
-  context.allowsImplicitAnimation = YES;
-  self.bookmarksBarHeight.animator.constant = self.showBookmarksBar ? kBookmarksBarHeight : 0;
-  self.bookmarksBar.hidden = !self.showBookmarksBar;
-  [self.stage layoutSubtreeIfNeeded];
- } completionHandler:^{
-  [self.stage layoutSubtreeIfNeeded];
- }];
+ if(self.showBookmarksBar && self.bookmarksStack.arrangedSubviews.count == 0) {
+  [self rebuildBookmarksBar];
+ }
+ // Snap layout in a single pass instead of animating the height constraint frame-by-frame
+ // (animating height forces WKWebView to resize and reflow the active web page ~24 times).
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ [self syncBookmarksBarAppearance];
+ self.bookmarksBarHeight.constant = self.showBookmarksBar ? kBookmarksBarHeight : 0;
+ self.bookmarksBar.hidden = !self.showBookmarksBar;
+ self.bookmarksBar.alphaValue = self.showBookmarksBar ? 0.0 : 1.0;
+ [self.stage layoutSubtreeIfNeeded];
+ [CATransaction commit];
+ if(self.showBookmarksBar) {
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = 0.09;
+   self.bookmarksBar.animator.alphaValue = 1.0;
+  } completionHandler:nil];
+ }
  for(SlateDetachedTabWindow* window in [NSSet setWithArray:self.detachedTabs.allValues]) {
   [window refresh];
   if(self.showBookmarksBar) [window rebuildBookmarksBar];
  }
  [self.sidebarFoot updateDoors];
- [self applyPlateChrome];
 }
 - (void)rebuildBookmarksBar {
  if(!self.bookmarksStack) return;
@@ -13771,10 +13822,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   btn.bookmarkId = node.identifier;
   btn.urlString = node.url ?: @"";
   btn.owner = self;
-  btn.bezelStyle = NSBezelStyleInline;
+  btn.bezelStyle = NSBezelStyleRegularSquare;
   btn.bordered = NO;
+  if([btn.cell isKindOfClass:NSButtonCell.class]) {
+   ((NSButtonCell*)btn.cell).backgroundColor = NSColor.clearColor;
+   ((NSButtonCell*)btn.cell).highlightsBy = NSNoCellMask;
+  }
   btn.imagePosition = NSImageLeading;
   btn.imageHugsTitle = YES;
+  btn.wantsLayer = YES;
+  btn.layer.backgroundColor = NSColor.clearColor.CGColor;
   NSColor* ink = self.barInk ?: NSColor.labelColor;
   NSString* fullTitle = [NSString stringWithFormat:@" %@", title];
   btn.attributedTitle = [[NSAttributedString alloc] initWithString:fullTitle attributes:@{
