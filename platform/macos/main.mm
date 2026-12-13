@@ -6956,11 +6956,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  CGFloat fillAlpha=dark
   ? (self.focused ? 0.125 : (self.hovered ? 0.085 : 0.045))
   : (self.focused ? 0.095 : (self.hovered ? 0.065 : 0.035));
- _surface.layer.backgroundColor=(opaque ? NSColor.controlBackgroundColor : [adaptiveTint colorWithAlphaComponent:fillAlpha]).CGColor;
  CGFloat edgeAlpha=contrast ? 0.28 : (self.focused ? 0.20 : (self.hovered ? 0.12 : 0.065));
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ _surface.layer.backgroundColor=(opaque ? NSColor.controlBackgroundColor : [adaptiveTint colorWithAlphaComponent:fillAlpha]).CGColor;
  self.layer.borderWidth=contrast ? 1.0 : 0.75;
  self.layer.borderColor=[adaptiveTint colorWithAlphaComponent:edgeAlpha].CGColor;
  self.layer.shadowOpacity=(opaque || !self.focused) ? 0.0 : 0.04;
+ [CATransaction commit];
 }
 - (void)shake {
  CAKeyframeAnimation* anim=[CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
@@ -9742,6 +9745,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.toolbarGraniteView.alphaValue=MIN(1.0, self.graniteIntensity*0.35);
  }
  if(barChanged || fillChanged) {
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
   NSView* root=self.window.contentView;
   root.wantsLayer=YES;
   if(home) {
@@ -9913,6 +9918,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
     ((NSTextField*)b).textColor=[(self.barInk ?: NSColor.labelColor) colorWithAlphaComponent:0.48];
    }
   }
+  [CATransaction commit];
  }
  [self syncBookmarksBarAppearance];
  if([self stripRevealed]) [self paintTabStripAnimated:NO];

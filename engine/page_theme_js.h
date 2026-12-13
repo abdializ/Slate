@@ -79,7 +79,7 @@ inline constexpr char kPageThemeJs[] = R"JS((function() {
   } catch (e) {}
  }
  function schedule() {
-  if (!paused && !document.hidden && !timer) timer = setTimeout(report, 300);
+  if (!paused && !document.hidden && !timer) timer = setTimeout(report, 50);
  }
  var observer = new MutationObserver(schedule);
  function resume() {
@@ -103,7 +103,7 @@ inline constexpr char kPageThemeJs[] = R"JS((function() {
    }
    observing = true;
   }
-  schedule();
+  report();
  }
  function suspend() {
   observer.disconnect(); observing = false;
