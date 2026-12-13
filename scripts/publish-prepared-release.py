@@ -24,7 +24,7 @@ def validate(root):
     version = manifest['version']
     build = manifest['build']
     source = manifest['source_sha']
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version) or not re.fullmatch(r'\d+(\.\d+)*', build):
+    if not re.fullmatch(r'\d+\.\d+\.\d+(\.\d+)?', version) or not re.fullmatch(r'\d+(\.\d+)*', build):
         raise ValueError('Invalid release version')
     if not re.fullmatch(r'[a-f0-9]{40}', source):
         raise ValueError('Invalid source commit')
@@ -63,7 +63,7 @@ def validate(root):
 def remove_published_branch(manifest, feed):
     """Remove only this job's unchanged staging branch, after verifying assets."""
     version = manifest['version']
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+    if not re.fullmatch(r'\d+\.\d+\.\d+(\.\d+)?', version):
         raise ValueError('Invalid cleanup version')
     branch = f'release/v{version}'
     expected = os.environ.get('GITHUB_SHA', '')
