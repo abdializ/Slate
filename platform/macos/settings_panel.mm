@@ -793,7 +793,72 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   customBtn.autoresizingMask = NSViewMinXMargin;
   [accentCard addSubview:customBtn];
 
-  [self finishCanvas:doc scroll:scroll contentHeight:y + 102];
+  y += 102 + 22;
+  y = [self addSectionCaptionTo:doc y:y text:@"New Tab"];
+  SlateSettingsCard* bgCard = [self addCardTo:doc y:y height:56];
+  cw = NSWidth(bgCard.bounds);
+  NSTextField* bgTitle = [NSTextField labelWithString:@"Custom Background"];
+  bgTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+  bgTitle.frame = NSMakeRect(16, 10, 180, 17);
+  [bgCard addSubview:bgTitle];
+  NSTextField* bgSub = [NSTextField labelWithString:@"Use your own photo on the New Tab page"];
+  bgSub.font = [NSFont systemFontOfSize:11.5];
+  bgSub.textColor = NSColor.secondaryLabelColor;
+  bgSub.frame = NSMakeRect(16, 29, cw - 220, 15);
+  bgSub.autoresizingMask = NSViewWidthSizable;
+  [bgCard addSubview:bgSub];
+
+  SlateQuietButton* clearBgBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 190, 15, 68, 26)
+                                                                   title:@"Reset"
+                                                                  target:self
+                                                                  action:@selector(resetNewTabBgClicked:)
+                                                                 primary:NO];
+  clearBgBtn.autoresizingMask = NSViewMinXMargin;
+  [bgCard addSubview:clearBgBtn];
+
+  SlateQuietButton* pickBgBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 114, 15, 98, 26)
+                                                                  title:@"Choose…"
+                                                                 target:self
+                                                                 action:@selector(chooseNewTabBgClicked:)
+                                                                primary:NO];
+  pickBgBtn.autoresizingMask = NSViewMinXMargin;
+  [bgCard addSubview:pickBgBtn];
+
+  [self finishCanvas:doc scroll:scroll contentHeight:y + 74];
+}
+
+- (void)chooseNewTabBgClicked:(id)sender {
+  (void)sender;
+  NSOpenPanel* panel = [NSOpenPanel openPanel];
+  panel.title = @"Choose New Tab Background";
+  panel.canChooseFiles = YES;
+  panel.canChooseDirectories = NO;
+  panel.allowsMultipleSelection = NO;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  panel.allowedFileTypes = @[@"png", @"jpg", @"jpeg", @"heic", @"webp", @"gif", @"tiff"];
+#pragma clang diagnostic pop
+  [panel beginSheetModalForWindow:self completionHandler:^(NSModalResponse result) {
+    if (result != NSModalResponseOK || !panel.URL) return;
+    NSString* support = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    NSString* dir = [support stringByAppendingPathComponent:@"Slate"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString* ext = panel.URL.pathExtension.length ? panel.URL.pathExtension.lowercaseString : @"png";
+    NSString* dest = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"newtab_background.%@", ext]];
+    [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+    if ([[NSFileManager defaultManager] copyItemAtPath:panel.URL.path toPath:dest error:nil]) {
+      [NSUserDefaults.standardUserDefaults setObject:dest forKey:@"SlateNewTabBackgroundPath"];
+      [[NSNotificationCenter defaultCenter] postNotificationName:@"SlateNewTabBackgroundDidChange" object:nil];
+    }
+  }];
+}
+
+- (void)resetNewTabBgClicked:(id)sender {
+  (void)sender;
+  NSString* cur = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
+  if (cur.length) [[NSFileManager defaultManager] removeItemAtPath:cur error:nil];
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SlateNewTabBackgroundPath"];
+  [[NSNotificationCenter defaultCenter] postNotificationName:@"SlateNewTabBackgroundDidChange" object:nil];
 }
 
 - (void)appearanceSegmentChanged:(NSSegmentedControl*)sender {

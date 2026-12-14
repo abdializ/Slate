@@ -7089,9 +7089,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @property(strong) SlateOmniboxCard* omniboxCard;
 @property(strong) NSMutableArray<SlateHomeOrb*>* orbs;
 @property(strong) NSTimer* greetingTimer;
+@property(strong) CALayer* customBgLayer;
+@property(strong) CALayer* customBgScrimLayer;
+@property(strong) NSButton* bgPickerButton;
 - (void)startGreetingTimer;
 - (void)stopGreetingTimer;
 - (void)updateGreetingMessage;
+- (void)reloadCustomBackground;
 @end
 @implementation SlateHomeBoard
 - (BOOL)isFlipped { return YES; }
@@ -7130,14 +7134,120 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   _brandGlyph.alphaValue=0.14;
   _brandGlyph.hidden=NO;
   _greeting.hidden=YES;
+
+  // Custom New Tab background photo layer + subtle protective scrim (0% idle CPU)
+  _customBgLayer = [CALayer layer];
+  _customBgLayer.contentsGravity = kCAGravityResizeAspectFill;
+  _customBgLayer.masksToBounds = YES;
+  _customBgLayer.hidden = YES;
+  [self.layer insertSublayer:_customBgLayer atIndex:0];
+
+  _customBgScrimLayer = [CALayer layer];
+  _customBgScrimLayer.hidden = YES;
+  [self.layer insertSublayer:_customBgScrimLayer above:_customBgLayer];
+
+  // Minimalist bottom-right New Tab background picker button
+  _bgPickerButton = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 28, 28)];
+  _bgPickerButton.bordered = NO;
+  _bgPickerButton.bezelStyle = NSBezelStyleRegularSquare;
+  _bgPickerButton.imagePosition = NSImageOnly;
+  _bgPickerButton.image = SlateCachedSymbol(@"photo", @"New Tab Background", 13.0, NSFontWeightMedium);
+  _bgPickerButton.toolTip = @"Customize New Tab Background";
+  _bgPickerButton.wantsLayer = YES;
+  _bgPickerButton.layer.cornerRadius = 14.0;
+  _bgPickerButton.alphaValue = 0.42;
+  _bgPickerButton.target = self;
+  _bgPickerButton.action = @selector(bgPickerClicked:);
+  [self addSubview:_bgPickerButton];
+
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(reloadCustomBackground)
+                                               name:@"SlateNewTabBackgroundDidChange"
+                                             object:nil];
+  [self reloadCustomBackground];
  }
  return self;
 }
 - (void)setWash:(NSColor*)wash {
  _wash=wash;
- self.brandGlyph.contentTintColor=wash ? InkOn(wash) : NSColor.labelColor;
+ NSColor* ink = wash ? InkOn(wash) : NSColor.labelColor;
+ self.brandGlyph.contentTintColor = ink;
+ self.bgPickerButton.contentTintColor = ink;
+ const BOOL dark = wash ? ColorIsDark(wash) : YES;
+ if(self.customBgScrimLayer) {
+  self.customBgScrimLayer.backgroundColor = [NSColor colorWithCalibratedWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.28 : 0.20)].CGColor;
+ }
+}
+- (void)reloadCustomBackground {
+ NSString* path = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
+ if(path.length && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
+  NSImage* img = [[NSImage alloc] initWithContentsOfFile:path];
+  if(img && img.isValid) {
+   [CATransaction begin];
+   [CATransaction setDisableActions:YES];
+   self.customBgLayer.contents = img;
+   self.customBgLayer.hidden = NO;
+   self.customBgScrimLayer.hidden = NO;
+   [CATransaction commit];
+   [self setNeedsDisplay:YES];
+   return;
+  }
+ }
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ self.customBgLayer.contents = nil;
+ self.customBgLayer.hidden = YES;
+ self.customBgScrimLayer.hidden = YES;
+ [CATransaction commit];
+ [self setNeedsDisplay:YES];
+}
+- (void)bgPickerClicked:(id)sender {
+ (void)sender;
+ NSMenu* menu = [[NSMenu alloc] initWithTitle:@"New Tab Background"];
+ NSMenuItem* choose = [menu addItemWithTitle:@"Choose Background Image…" action:@selector(chooseNewTabBackground:) keyEquivalent:@""];
+ choose.target = self;
+ NSString* cur = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
+ if(cur.length) {
+  NSMenuItem* clear = [menu addItemWithTitle:@"Remove Background" action:@selector(clearNewTabBackground:) keyEquivalent:@""];
+  clear.target = self;
+ }
+ [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(self.bgPickerButton.bounds) + 4) inView:self.bgPickerButton];
+}
+- (void)chooseNewTabBackground:(id)sender {
+ (void)sender;
+ NSOpenPanel* panel = [NSOpenPanel openPanel];
+ panel.title = @"Choose New Tab Background";
+ panel.canChooseFiles = YES;
+ panel.canChooseDirectories = NO;
+ panel.allowsMultipleSelection = NO;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+ panel.allowedFileTypes = @[@"png", @"jpg", @"jpeg", @"heic", @"webp", @"gif", @"tiff"];
+#pragma clang diagnostic pop
+ [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+  if(result != NSModalResponseOK || !panel.URL) return;
+  NSString* support = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+  NSString* dir = [support stringByAppendingPathComponent:@"Slate"];
+  [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString* ext = panel.URL.pathExtension.length ? panel.URL.pathExtension.lowercaseString : @"png";
+  NSString* dest = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"newtab_background.%@", ext]];
+  [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+  NSError* copyErr = nil;
+  if([[NSFileManager defaultManager] copyItemAtPath:panel.URL.path toPath:dest error:&copyErr]) {
+   [NSUserDefaults.standardUserDefaults setObject:dest forKey:@"SlateNewTabBackgroundPath"];
+   [[NSNotificationCenter defaultCenter] postNotificationName:@"SlateNewTabBackgroundDidChange" object:nil];
+  }
+ }];
+}
+- (void)clearNewTabBackground:(id)sender {
+ (void)sender;
+ NSString* cur = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
+ if(cur.length) [[NSFileManager defaultManager] removeItemAtPath:cur error:nil];
+ [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SlateNewTabBackgroundPath"];
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"SlateNewTabBackgroundDidChange" object:nil];
 }
 - (void)dealloc {
+ [[NSNotificationCenter defaultCenter] removeObserver:self];
  [self stopGreetingTimer];
 }
 - (void)startGreetingTimer {
@@ -7184,6 +7294,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
   const auto* curTab = self.owner ? [self.owner selectedTab] : nullptr;
   const BOOL isIncog = curTab && curTab->incognito;
+  if (!isIncog && self.customBgLayer && !self.customBgLayer.hidden) return;
   const BOOL isDark = isIncog ? YES
     : ((self.owner && self.owner.themeMode == 1) ? NO
     : ((self.owner && self.owner.themeMode == 2) ? YES
@@ -7314,6 +7425,19 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.brandGroup.frame=NSMakeRect((w-cardW)/2.0,groupY,cardW,groupH);
   [self.brandGroup layoutSubtreeIfNeeded];
   [self.omniboxCard layoutSubtreeIfNeeded];
+  if(self.customBgLayer) {
+   [CATransaction begin];
+   [CATransaction setDisableActions:YES];
+   self.customBgLayer.frame = self.bounds;
+   self.customBgScrimLayer.frame = self.bounds;
+   [CATransaction commit];
+  }
+  if(self.bgPickerButton) {
+   const auto* curTab = self.owner ? [self.owner selectedTab] : nullptr;
+   const BOOL isIncog = curTab && curTab->incognito;
+   self.bgPickerButton.hidden = isIncog;
+   self.bgPickerButton.frame = NSMakeRect(MAX(12.0, w - 44.0), MAX(12.0, visibleHeight - 44.0), 28.0, 28.0);
+  }
   if(self.brandGlyph) {
    const BOOL hasGreeting = (self.greeting && !self.greeting.hidden && self.greeting.stringValue.length > 0);
    self.brandGlyph.hidden = hasGreeting;
