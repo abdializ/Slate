@@ -26,9 +26,11 @@ inline constexpr char kTwitchAdBlockJs[] = R"SLATE_TWITCH_JS((function() {
     if (!isEmbed) return;
   }
 
-  // Skip Twitch clip editor where the preview player is seekable VOD, not live IVS.
+  // Skip Twitch clip editor and standalone chat popouts/embeds (no live IVS player).
   const clipPath = (window.location && window.location.pathname) || '';
-  if (__slateHost === 'clips.twitch.tv' || /^\/[^/]+\/clip\/[^/]+/.test(clipPath)) return;
+  if (__slateHost === 'clips.twitch.tv' ||
+      /^\/[^/]+\/clip\/[^/]+/.test(clipPath) ||
+      /^\/(?:popout|embed)\/[^/]+\/chat(?:\/|$)/.test(clipPath)) return;
 
   if (window.__slateTwitchShieldInstalled) return;
   window.__slateTwitchShieldInstalled = true;

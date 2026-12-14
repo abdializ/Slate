@@ -2009,8 +2009,8 @@ class WebKitEngine final : public BrowserEngine {
       }
       [config.userContentController addUserScript:sMediaScript];
 
-      // Site-scoped idle memory optimizer (Kick/Twitch/YouTube chat DOM windowing, offscreen preview cleanup,
-      // and hidden muted stream suspension). Default ON; user-configurable in Settings.
+      // Site-scoped idle memory optimizer (offscreen preview cleanup and hidden muted stream suspension).
+      // Default ON; user-configurable in Settings.
       NSNumber* memOptPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateMemoryOptimizerEnabled"];
       if (!memOptPref || memOptPref.boolValue) {
         static WKUserScript* sMemOptScript = nil;

@@ -914,7 +914,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   NSNumber* memPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateMemoryOptimizerEnabled"];
   _switchMemoryOptimizer = [self addSwitchRowToCard:memCard y:0
                                               title:@"Optimize Heavy Sites"
-                                           subtitle:@"Cap Kick/Twitch/YouTube live chat DOM and pause hidden muted previews"
+                                           subtitle:@"Pause offscreen feed previews and hidden muted streams on media sites"
                                                  on:(!memPref || memPref.boolValue)
                                              action:@selector(toggleMemoryOptimizerClicked:)];
   [self addDividerToCard:memCard y:55];

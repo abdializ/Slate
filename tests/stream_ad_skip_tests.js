@@ -282,6 +282,33 @@ async function verifyTwitchHlsShield() {
   await workerSelf.fetch('https://video-edge.ttvnw.net/v1/playlist/main1080.m3u8');
   assert.equal(primaryVideo.muted, false, 'Restores exact pre-ad audio state cleanly');
   assert.ok(!primaryVideo.hasAttribute('data-slate-ad-break'), 'Clears data-slate-ad-break after break');
+
+  // Standalone Twitch chat popouts/embeds must not install the IVS video shield
+  for (const chatPath of ['/popout/streamer/chat', '/embed/streamer/chat']) {
+    const chatCtx = {
+      window: {
+        location: { hostname: 'www.twitch.tv', pathname: chatPath, href: 'https://www.twitch.tv' + chatPath },
+        frameElement: chatPath.startsWith('/embed/') ? {} : null,
+        fetch: fakeWindowFetch, Blob: FakeBlob, Worker: FakeWorker
+      },
+      document: { location: { href: 'https://www.twitch.tv' + chatPath }, getElementById: () => null },
+      URL: FakeURL, Blob: FakeBlob, Worker: FakeWorker
+    };
+    vm.runInNewContext(twSrc, chatCtx);
+    assert.equal(chatCtx.window.__slateTwitchShieldInstalled, undefined, 'Twitch shield skips standalone chat path ' + chatPath);
+  }
+
+  // Memory optimizer must never detach React/Vue/Polymer live-chat DOM nodes (prevents Twitch chat unmount crashes)
+  const memHeader = fs.readFileSync(path.join(__dirname, '../engine/memory_optimizer_js.h'), 'utf8');
+  const memMatch = memHeader.match(/kMemoryOptimizerJs = R"JS\(([\s\S]*?)\)JS";/);
+  assert.ok(memMatch, 'Memory optimizer source is present');
+  const memSrc = memMatch[1];
+  const memCodeOnly = memSrc.replace(/\/\/[^\n]*/g, '');
+  assert.ok(!memCodeOnly.includes('.remove('), 'Memory optimizer must never call .remove() on framework-owned DOM');
+  assert.ok(!memCodeOnly.includes('removeChild('), 'Memory optimizer must never call removeChild() on framework-owned DOM');
+  assert.ok(!memCodeOnly.includes('chat-scrollable-area__message-container'), 'Memory optimizer must not touch Twitch chat DOM');
+  assert.ok(!memCodeOnly.includes('MutationObserver'), 'Memory optimizer must not attach whole-body MutationObserver on live chat');
+  new vm.Script(memSrc);
 }
 
 verifyTwitchHlsShield().then(() => {

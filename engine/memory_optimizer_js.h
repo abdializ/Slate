@@ -1,12 +1,14 @@
-// File purpose: Site-scoped, idle-scheduled memory optimizer for heavy media & live-chat sites
+// File purpose: Site-scoped, idle-scheduled memory optimizer for heavy media sites
 // (Kick, YouTube, Twitch, X/Twitter, Reddit). Injected in WKContentWorld.defaultClientWorld so
 // page scripts cannot observe or conflict with it.
 //
 // Research basis:
-// - Live chat DOM windowing prevents unbounded emote/message retention on Kick, Twitch, and YouTube Live.
 // - Pausing far-offscreen feed preview <video> elements releases WebKit GPU decode surfaces on YouTube/X/Reddit.
 // - Suspending muted background streams on visibilitychange halts hidden MSE/GPU decoding while keeping
 //   audible background playback (music, podcasts, live audio) completely uninterrupted.
+// - Never remove DOM nodes inside framework-managed live chats (Twitch React, Kick, YouTube Live):
+//   those apps already window their own chat lists, and mutating their DOM externally triggers
+//   React NotFoundError commit crashes that unmount the entire chat panel.
 
 #pragma once
 
@@ -26,61 +28,6 @@ inline constexpr const char* kMemoryOptimizerJs = R"JS(
   const isReddit = host === 'reddit.com' || host.endsWith('.reddit.com');
 
   if (!isKick && !isTwitch && !isYouTube && !isX && !isReddit) return;
-
-  const kMaxChatNodes = 140;
-  const kMaxPrunePerPass = 60;
-
-  function findScrollAncestor(el) {
-    let cur = el;
-    for (let depth = 0; cur && depth < 6; depth++) {
-      if (cur.scrollHeight > cur.clientHeight + 20) return cur;
-      cur = cur.parentElement;
-    }
-    return el;
-  }
-
-  function pruneChatContainer(container, maxKeep) {
-    if (!container || !container.children || container.children.length <= maxKeep) return;
-    const scroller = findScrollAncestor(container);
-    if (scroller && scroller.scrollHeight > scroller.clientHeight + 20) {
-      const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-      // Never prune while the user is scrolled up reading chat history.
-      if (distFromBottom > 150) return;
-    }
-    const excess = Math.min(kMaxPrunePerPass, container.children.length - maxKeep);
-    for (let i = 0; i < excess; i++) {
-      const first = container.firstElementChild;
-      if (!first) break;
-      // Preserve pinned announcements or input headers if present.
-      if (first.getAttribute && (first.getAttribute('data-pinned') === 'true' || first.tagName === 'STYLE')) break;
-      first.remove();
-    }
-  }
-
-  function pruneLiveChats() {
-    try {
-      if (isKick) {
-        const selectors = [
-          '#chatroom-messages .no-scrollbar > div',
-          '#chatroom-messages [class*="overflow-y-scroll"] > div',
-          '[id="chatroom-messages"] .relative > div'
-        ];
-        for (let i = 0; i < selectors.length; i++) {
-          const el = document.querySelector(selectors[i]);
-          if (el && el.children && el.children.length > kMaxChatNodes) {
-            pruneChatContainer(el, kMaxChatNodes);
-            break;
-          }
-        }
-      } else if (isTwitch) {
-        const container = document.querySelector('.chat-scrollable-area__message-container');
-        if (container) pruneChatContainer(container, kMaxChatNodes);
-      } else if (isYouTube) {
-        const ytChat = document.querySelector('yt-live-chat-item-list-renderer #items');
-        if (ytChat) pruneChatContainer(ytChat, kMaxChatNodes);
-      }
-    } catch (e) {}
-  }
 
   function isPrimaryWatchVideo(video) {
     try {
@@ -160,7 +107,6 @@ inline constexpr const char* kMemoryOptimizerJs = R"JS(
   };
 
   function runIdlePass() {
-    pruneLiveChats();
     pruneOffscreenPreviewVideos();
   }
 
@@ -192,12 +138,6 @@ inline constexpr const char* kMemoryOptimizerJs = R"JS(
 
   document.addEventListener('visibilitychange', handleVisibilityChange, true);
   window.addEventListener('scroll', maybeSchedulePass, { passive: true, capture: true });
-  if (isKick || isTwitch || isYouTube) {
-    // Only wake on actual live-chat DOM growth; idle pages fire zero callbacks.
-    const mo = new MutationObserver(maybeSchedulePass);
-    const root = document.body || document.documentElement;
-    if (root) mo.observe(root, { childList: true, subtree: true });
-  }
 })();
 )JS";
 
