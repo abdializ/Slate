@@ -7318,7 +7318,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    const BOOL hasGreeting = (self.greeting && !self.greeting.hidden && self.greeting.stringValue.length > 0);
    self.brandGlyph.hidden = hasGreeting;
    if(!hasGreeting) {
-    self.brandGlyph.frame = NSMakeRect(round((w - glyphWidth) / 2.0) - 6.0, round(groupY - glyphHeight - 24.0), glyphWidth, glyphHeight);
+    self.brandGlyph.frame = NSMakeRect(round((w - glyphWidth) / 2.0) - 12.0, round(groupY - glyphHeight - 24.0), glyphWidth, glyphHeight);
    }
   }
   if(self.greeting && !self.greeting.hidden && self.greeting.stringValue.length>0) {
