@@ -294,9 +294,11 @@ NSColor* AdaptedCustomAccent(NSColor* base, BOOL dark) {
  NSColor* srgb=[base colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: base;
  CGFloat h=0, s=0, b=0, a=1;
  [srgb getHue:&h saturation:&s brightness:&b alpha:&a];
- // Preserve true pitch black and true pure white verbatim without lifting or dimming to gray.
- if(b <= 0.08 && s <= 0.12) return srgb;
- if(b >= 0.94 && s <= 0.08) return srgb;
+ // Preserve true pitch black in Dark Mode and true pure white in Light Mode,
+ // flipping cleanly between #000000 and #FFFFFF when switching Light/Dark appearance.
+ if((b <= 0.08 && s <= 0.12) || (b >= 0.94 && s <= 0.08)) {
+  return dark ? ColorSRGB(0.0, 0.0, 0.0) : ColorSRGB(1.0, 1.0, 1.0);
+ }
  if(dark) {
   // Always produce a deep, rich dark-mode surface preserving the chosen hue.
   CGFloat darkS = MIN(s, 0.42);
