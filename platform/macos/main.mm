@@ -17480,7 +17480,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    "  var sc = document.getElementById('screen');"
    "  if (p && sc) {"
    "    p.addEventListener('click', function(){"
-   "      sc.style.opacity = '1';"
+   "      sc.style.opacity = '0.72';"
    "    }, true);"
    "  }"
    "  function done(){"
