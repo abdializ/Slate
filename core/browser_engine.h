@@ -41,6 +41,7 @@ class BrowserEngine {
   virtual void set_app_active(bool active) { (void)active; } // Throttle 120Hz and muted autoplay when app is inactive.
   virtual void set_media_suspended(bool suspended) { (void)suspended; } // Suspend silent media/GPU decode when hidden.
   virtual void set_muted(bool muted) { (void)muted; } // Native per-page audio mute (all frames, WebAudio, media).
+  virtual void inspect_element() {} // Open native WebKit Web Inspector for this tab.
   virtual void trim_memory() {} // Re-release GPU tiles under pressure; does not unload.
   virtual void stop() {}
   virtual void fill_credentials(const std::string& username, const std::string& password) { (void)username; (void)password; }

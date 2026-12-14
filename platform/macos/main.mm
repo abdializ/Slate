@@ -18385,9 +18385,10 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  [self openUrl:vsUrl];
 }
 - (void)inspectElement:(id)sender {
+ (void)sender;
  auto it = runtimes.find([self activeBrowserTab]);
  if(it != runtimes.end() && it->second.engine) {
-  it->second.engine->execute_script("console.log('[Slate] Developer inspection requested');");
+  it->second.engine->inspect_element();
  }
 }
 - (SlateDetachedTabWindow*)activeDetachedWindow {

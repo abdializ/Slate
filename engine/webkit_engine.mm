@@ -1969,6 +1969,7 @@ class WebKitEngine final : public BrowserEngine {
       }
     }
     [SlateFrameRate applyToPreferences:config.preferences];
+    @try { [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException*) {}
 
     // Register internal slate:// URL scheme handler (e.g. slate://history)
     if (![config urlSchemeHandlerForURLScheme:@"slate"]) {
@@ -3049,6 +3050,24 @@ class WebKitEngine final : public BrowserEngine {
     }
   }
 
+  void inspect_element() override {
+    if (!web_view_ || closed_) return;
+    @try {
+      [web_view_.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+    } @catch (NSException*) {}
+    if (@available(macOS 13.3, *)) {
+      web_view_.inspectable = YES;
+    }
+    SEL inspSel = NSSelectorFromString(@"_inspector");
+    if ([web_view_ respondsToSelector:inspSel]) {
+      id inspector = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(web_view_, inspSel);
+      SEL showSel = NSSelectorFromString(@"show");
+      if (inspector && [inspector respondsToSelector:showSel]) {
+        reinterpret_cast<void (*)(id, SEL)>(objc_msgSend)(inspector, showSel);
+      }
+    }
+  }
+
   void set_app_active(bool active) override {
     if (!active && ((delegate_ && delegate_.inFullscreen) || SlateWebViewIsInFullscreen(web_view_))) {
       return;
@@ -3237,6 +3256,7 @@ static WKWebView* BuildSpareWebView(WKWebsiteDataStore* store) {
     }
   }
   [SlateFrameRate applyToPreferences:config.preferences];
+    @try { [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException*) {}
 
   if (![config urlSchemeHandlerForURLScheme:@"slate"]) {
     static SlateInternalSchemeHandler* sSpareInternalScheme = nil;
@@ -3548,6 +3568,7 @@ void* create_peek_webview(void* website_data_store, bool incognito, ShieldContro
     }
   }
   [SlateFrameRate applyToPreferences:config.preferences];
+    @try { [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException*) {}
 
   if (![config urlSchemeHandlerForURLScheme:@"slate"]) {
     static SlateInternalSchemeHandler* sPeekInternalScheme = nil;
