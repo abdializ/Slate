@@ -2279,6 +2279,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   ver.autoresizingMask = NSViewWidthSizable;
   [hero addSubview:ver];
 
+  SlateQuietButton* replayBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 220, 28, 96, 26)
+                                                                  title:@"Replay Intro"
+                                                                 target:self
+                                                                 action:@selector(replayIntroClicked:)
+                                                                primary:NO];
+  replayBtn.autoresizingMask = NSViewMinXMargin;
+  [hero addSubview:replayBtn];
+
   SlateQuietButton* specsBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 116, 28, 100, 26)
                                                                  title:@"System Specs"
                                                                 target:self
@@ -2391,6 +2399,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
 - (void)updateDownloadsChanged:(NSButton*)sender {
   [SlateAppUpdater sharedUpdater].automaticallyDownloadsUpdates = (sender.state == NSControlStateValueOn);
+}
+
+- (void)replayIntroClicked:(id)sender {
+  (void)sender;
+  [self orderOut:nil];
+  if (self.slateDelegate && [self.slateDelegate respondsToSelector:@selector(replayIntro:)]) {
+    [self.slateDelegate performSelector:@selector(replayIntro:) withObject:nil];
+  }
 }
 
 - (void)viewSpecsClicked:(id)sender {

@@ -133,6 +133,9 @@ add_custom_command(TARGET Slate POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_CURRENT_SOURCE_DIR}/SlateRibbon.png"
     "$<TARGET_BUNDLE_DIR:Slate>/Contents/Resources/SlateRibbon.png"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/Slate-Orbit-IV.html"
+    "$<TARGET_BUNDLE_DIR:Slate>/Contents/Resources/Slate-Orbit-IV.html"
   COMMAND /bin/bash "${PROJECT_SOURCE_DIR}/scripts/codesign.sh" "$<TARGET_BUNDLE_DIR:Slate>"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/Release"
   COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_CURRENT_BINARY_DIR}/Release/Slate.app"

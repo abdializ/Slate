@@ -998,6 +998,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSScrollView* sidebarScrollView;
 @property(strong) NSButton* sidebarSpacePill;
 @property(strong) NSLayoutConstraint* sidebarSpacePillLeading;
+@property(strong) WKWebView* introWebView;
 @property BOOL allowHideIconSidebar;
 @property(strong) NSLayoutConstraint* sidebarFootHeight;
 @property(copy) NSString* hoveredGroupId;
@@ -17419,6 +17420,77 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 #if defined(SLATE_ENABLE_VERIFY)
  [self startVerifyCommands];
 #endif
+ [self presentIntroOverlayForced:NO];
+}
+
+- (void)presentIntroOverlayForced:(BOOL)forced {
+ if(!self.window || !self.window.contentView) return;
+ if(!forced) {
+  if(getenv("SLATE_VERIFY") || getenv("SLATE_BENCH")) return;
+  const BOOL envForce = getenv("SLATE_SHOW_INTRO") != nullptr;
+  if(!envForce && [NSUserDefaults.standardUserDefaults boolForKey:@"SlateIntroShownV1"]) return;
+ }
+ NSURL* htmlURL = [[NSBundle mainBundle] URLForResource:@"Slate-Orbit-IV" withExtension:@"html"];
+ if(!htmlURL) return;
+
+ if(self.introWebView) {
+  [self.introWebView.configuration.userContentController removeScriptMessageHandlerForName:@"slateIntro"];
+  [self.introWebView removeFromSuperview];
+  self.introWebView = nil;
+ }
+
+ WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
+ cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+ cfg.preferences.elementFullscreenEnabled = YES;
+ WKUserContentController* ucc = [[WKUserContentController alloc] init];
+ NSString* bridgeJs =
+  @"window.addEventListener('slate-intro-ended', function() {"
+   "  try { window.webkit.messageHandlers.slateIntro.postMessage('ended'); } catch(e) {}"
+   "});";
+ WKUserScript* script = [[WKUserScript alloc] initWithSource:bridgeJs
+                                               injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                            forMainFrameOnly:YES];
+ [ucc addUserScript:script];
+ [ucc addScriptMessageHandler:(id<WKScriptMessageHandler>)self name:@"slateIntro"];
+ cfg.userContentController = ucc;
+
+ WKWebView* introWeb = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:cfg];
+ introWeb.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+ introWeb.wantsLayer = YES;
+ introWeb.layer.backgroundColor = NSColor.blackColor.CGColor;
+ [introWeb setValue:@NO forKey:@"drawsBackground"];
+ self.introWebView = introWeb;
+ [self.window.contentView addSubview:introWeb positioned:NSWindowAbove relativeTo:nil];
+ [introWeb loadFileURL:htmlURL allowingReadAccessToURL:htmlURL.URLByDeletingLastPathComponent];
+ [self.window makeKeyAndOrderFront:nil];
+ [self.window makeFirstResponder:introWeb];
+}
+
+- (void)dismissIntroOverlay {
+ [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"SlateIntroShownV1"];
+ WKWebView* overlay = self.introWebView;
+ if(!overlay) return;
+ self.introWebView = nil;
+ [overlay.configuration.userContentController removeScriptMessageHandlerForName:@"slateIntro"];
+ [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+  ctx.duration = 0.45;
+  ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+  overlay.animator.alphaValue = 0.0;
+ } completionHandler:^{
+  [overlay removeFromSuperview];
+ }];
+}
+
+- (void)userContentController:(WKUserContentController*)userContentController didReceiveScriptMessage:(WKScriptMessage*)message {
+ (void)userContentController;
+ if([message.name isEqualToString:@"slateIntro"]) {
+  [self dismissIntroOverlay];
+ }
+}
+
+- (void)replayIntro:(id)sender {
+ (void)sender;
+ [self presentIntroOverlayForced:YES];
 }
 - (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
  for(NSURL* url in urls) {
@@ -20850,6 +20922,8 @@ static void InstallMenus(SlateDelegate* delegate) {
  NSMenu* appMenu = [[NSMenu alloc] initWithTitle:@"Slate"];
  NSMenuItem* aboutItem = [appMenu addItemWithTitle:@"About Slate" action:@selector(showAboutSlate:) keyEquivalent:@""];
  aboutItem.target = delegate;
+ NSMenuItem* replayIntroItem = [appMenu addItemWithTitle:@"Replay Intro…" action:@selector(replayIntro:) keyEquivalent:@""];
+ replayIntroItem.target = delegate;
  NSMenuItem* updateItem=[appMenu addItemWithTitle:@"Check for Updates…" action:@selector(checkForUpdates:) keyEquivalent:@""];
  updateItem.target=[SlateAppUpdater sharedUpdater];
  [appMenu addItem:[NSMenuItem separatorItem]];
