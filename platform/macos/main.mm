@@ -999,6 +999,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSButton* sidebarSpacePill;
 @property(strong) NSLayoutConstraint* sidebarSpacePillLeading;
 @property(strong) WKWebView* introWebView;
+@property(strong) NSWindow* introWindow;
 @property BOOL allowHideIconSidebar;
 @property(strong) NSLayoutConstraint* sidebarFootHeight;
 @property(copy) NSString* hoveredGroupId;
@@ -17424,7 +17425,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 }
 
 - (void)presentIntroOverlayForced:(BOOL)forced {
- if(!self.window || !self.window.contentView) return;
+ if(!self.window) return;
  if(!forced) {
   if(getenv("SLATE_VERIFY") || getenv("SLATE_BENCH")) return;
   const BOOL envForce = getenv("SLATE_SHOW_INTRO") != nullptr;
@@ -17438,15 +17439,58 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [self.introWebView removeFromSuperview];
   self.introWebView = nil;
  }
+ if(self.introWindow) {
+  [self.introWindow orderOut:nil];
+  self.introWindow = nil;
+ }
+
+ // Keep Slate's browser window hidden until the full-screen intro finishes.
+ [self.window orderOut:nil];
+
+ NSScreen* screen = self.window.screen ?: NSScreen.mainScreen;
+ NSRect screenFrame = screen ? screen.frame : NSMakeRect(0, 0, 1440, 900);
+
+ NSWindow* introWin = [[NSWindow alloc] initWithContentRect:screenFrame
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+ introWin.opaque = NO;
+ introWin.backgroundColor = NSColor.clearColor;
+ introWin.hasShadow = NO;
+ introWin.level = NSMainMenuWindowLevel + 2;
+ introWin.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace;
+ introWin.releasedWhenClosed = NO;
 
  WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
  cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
- cfg.preferences.elementFullscreenEnabled = YES;
+ cfg.preferences.elementFullscreenEnabled = NO;
  WKUserContentController* ucc = [[WKUserContentController alloc] init];
  NSString* bridgeJs =
-  @"window.addEventListener('slate-intro-ended', function() {"
-   "  try { window.webkit.messageHandlers.slateIntro.postMessage('ended'); } catch(e) {}"
-   "});";
+  @"(function(){"
+   "  var st = document.createElement('style');"
+   "  st.textContent = "
+   "    'html,body{background:transparent!important;overflow:hidden!important;}'"
+   "    + '#screen{opacity:0;transition:opacity 0.55s ease;}'"
+   "    + '#play{background:rgba(12,16,24,0.52)!important;-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);'"
+   "    + 'border:1px solid rgba(255,255,255,0.28)!important;box-shadow:0 14px 44px rgba(0,0,0,0.45);'"
+   "    + 'font-weight:500;letter-spacing:0.02em;padding:14px 28px!important;}';"
+   "  (document.head||document.documentElement).appendChild(st);"
+   "  document.documentElement.requestFullscreen = function(){ return Promise.resolve(); };"
+   "  var p = document.getElementById('play');"
+   "  var sc = document.getElementById('screen');"
+   "  if (p && sc) {"
+   "    p.addEventListener('click', function(){"
+   "      sc.style.opacity = '1';"
+   "    }, true);"
+   "  }"
+   "  function done(){"
+   "    try { window.webkit.messageHandlers.slateIntro.postMessage('ended'); } catch(e) {}"
+   "  }"
+   "  window.addEventListener('slate-intro-ended', done);"
+   "  window.addEventListener('keydown', function(e){"
+   "    if (e.key === 'Escape' && p && !p.hidden) done();"
+   "  }, true);"
+   "})();";
  WKUserScript* script = [[WKUserScript alloc] initWithSource:bridgeJs
                                                injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                             forMainFrameOnly:YES];
@@ -17454,30 +17498,41 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  [ucc addScriptMessageHandler:(id<WKScriptMessageHandler>)self name:@"slateIntro"];
  cfg.userContentController = ucc;
 
- WKWebView* introWeb = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:cfg];
+ WKWebView* introWeb = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, screenFrame.size.width, screenFrame.size.height) configuration:cfg];
  introWeb.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
- introWeb.wantsLayer = YES;
- introWeb.layer.backgroundColor = NSColor.blackColor.CGColor;
  [introWeb setValue:@NO forKey:@"drawsBackground"];
+ introWin.contentView = introWeb;
+
  self.introWebView = introWeb;
- [self.window.contentView addSubview:introWeb positioned:NSWindowAbove relativeTo:nil];
+ self.introWindow = introWin;
  [introWeb loadFileURL:htmlURL allowingReadAccessToURL:htmlURL.URLByDeletingLastPathComponent];
- [self.window makeKeyAndOrderFront:nil];
- [self.window makeFirstResponder:introWeb];
+ [introWin makeKeyAndOrderFront:nil];
+ [introWin makeFirstResponder:introWeb];
+ [NSApp activateIgnoringOtherApps:YES];
 }
 
 - (void)dismissIntroOverlay {
  [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"SlateIntroShownV1"];
  WKWebView* overlay = self.introWebView;
- if(!overlay) return;
+ NSWindow* introWin = self.introWindow;
  self.introWebView = nil;
- [overlay.configuration.userContentController removeScriptMessageHandlerForName:@"slateIntro"];
+ self.introWindow = nil;
+ if(overlay) {
+  [overlay.configuration.userContentController removeScriptMessageHandlerForName:@"slateIntro"];
+ }
+ // Reveal Slate's main browser window smoothly as the full-screen intro fades out.
+ if(self.window) {
+  self.window.alphaValue = 0.0;
+  [self.window makeKeyAndOrderFront:nil];
+ }
  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
-  ctx.duration = 0.45;
+  ctx.duration = 0.55;
   ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-  overlay.animator.alphaValue = 0.0;
+  if(introWin) introWin.animator.alphaValue = 0.0;
+  if(self.window) self.window.animator.alphaValue = 1.0;
  } completionHandler:^{
-  [overlay removeFromSuperview];
+  if(overlay) [overlay removeFromSuperview];
+  if(introWin) [introWin orderOut:nil];
  }];
 }
 
