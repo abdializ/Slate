@@ -49,6 +49,7 @@ BOOL SlateOmniboxReducedMotion(void);
 - (void)activateSite:(nonnull NSDictionary<NSString*,NSString*>*)site;
 - (void)activateSite:(nonnull NSDictionary<NSString*,NSString*>*)site restoreText:(nullable NSString*)restoreText;
 - (void)shake;
+- (void)setOverPhotoBackground:(BOOL)overPhoto photoDark:(BOOL)photoDark;
 - (void)applyTheme;
 @end
 
@@ -78,5 +79,6 @@ BOOL SlateOmniboxReducedMotion(void);
 - (void)showOver:(nonnull NSView*)container initialText:(nullable NSString*)text;
 - (void)dismiss;
 - (void)shake;
+- (void)setOverPhotoBackground:(BOOL)overPhoto photoDark:(BOOL)photoDark;
 - (void)applyTheme;
 @end

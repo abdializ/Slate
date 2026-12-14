@@ -7170,25 +7170,58 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)setWash:(NSColor*)wash {
  _wash=wash;
+ if(self.customBgLayer && !self.customBgLayer.hidden) return;
  NSColor* ink = wash ? InkOn(wash) : NSColor.labelColor;
  self.brandGlyph.contentTintColor = ink;
  self.bgPickerButton.contentTintColor = ink;
- const BOOL dark = wash ? ColorIsDark(wash) : YES;
- if(self.customBgScrimLayer) {
-  self.customBgScrimLayer.backgroundColor = [NSColor colorWithCalibratedWhite:(dark ? 0.0 : 1.0) alpha:(dark ? 0.28 : 0.20)].CGColor;
- }
 }
 - (void)reloadCustomBackground {
  NSString* path = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
  if(path.length && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
   NSImage* img = [[NSImage alloc] initWithContentsOfFile:path];
   if(img && img.isValid) {
+   // Sample average center luminance (8x8 downsample, <0.2ms once on load) to adapt icon & omnibox contrast.
+   BOOL photoIsDark = YES;
+   CGImageRef cgImg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+   if(cgImg) {
+    unsigned char px[8 * 8 * 4] = {0};
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8 * 4, cs, kCGImageAlphaPremultipliedLast);
+    if(ctx) {
+     CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+     CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), cgImg);
+     double lumaSum = 0.0;
+     int count = 0;
+     for(int y = 2; y <= 5; y++) {
+      for(int x = 2; x <= 5; x++) {
+       int off = (y * 8 + x) * 4;
+       lumaSum += (0.2126 * px[off] + 0.7152 * px[off + 1] + 0.0722 * px[off + 2]) / 255.0;
+       count++;
+      }
+     }
+     photoIsDark = (count > 0 ? (lumaSum / count) : 0.4) < 0.56;
+     CGContextRelease(ctx);
+    }
+    CGColorSpaceRelease(cs);
+   }
    [CATransaction begin];
    [CATransaction setDisableActions:YES];
    self.customBgLayer.contents = img;
    self.customBgLayer.hidden = NO;
    self.customBgScrimLayer.hidden = NO;
+   self.customBgScrimLayer.backgroundColor = [NSColor colorWithCalibratedWhite:(photoIsDark ? 0.0 : 1.0) alpha:(photoIsDark ? 0.22 : 0.16)].CGColor;
    [CATransaction commit];
+   NSColor* adaptiveInk = photoIsDark ? NSColor.whiteColor : [NSColor colorWithCalibratedWhite:0.08 alpha:1.0];
+   self.brandGlyph.contentTintColor = adaptiveInk;
+   self.brandGlyph.alphaValue = 0.62;
+   self.brandGlyph.wantsLayer = YES;
+   self.brandGlyph.layer.shadowColor = (photoIsDark ? NSColor.blackColor : NSColor.whiteColor).CGColor;
+   self.brandGlyph.layer.shadowOpacity = 0.45f;
+   self.brandGlyph.layer.shadowRadius = 10.0;
+   self.brandGlyph.layer.shadowOffset = CGSizeMake(0, -1);
+   self.bgPickerButton.contentTintColor = adaptiveInk;
+   self.bgPickerButton.alphaValue = 0.72;
+   [self.omniboxCard setOverPhotoBackground:YES photoDark:photoIsDark];
    [self setNeedsDisplay:YES];
    return;
   }
@@ -7199,6 +7232,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.customBgLayer.hidden = YES;
  self.customBgScrimLayer.hidden = YES;
  [CATransaction commit];
+ self.brandGlyph.alphaValue = 0.14;
+ if(self.brandGlyph.layer) self.brandGlyph.layer.shadowOpacity = 0.0f;
+ self.bgPickerButton.alphaValue = 0.42;
+ [self.omniboxCard setOverPhotoBackground:NO photoDark:YES];
+ if(self.wash) self.wash = self.wash;
  [self setNeedsDisplay:YES];
 }
 - (void)bgPickerClicked:(id)sender {

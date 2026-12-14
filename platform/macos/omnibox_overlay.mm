@@ -53,6 +53,8 @@ static NSUInteger CharacterCount(NSString* text) {
 @end
 
 @interface SlateOmniboxCard () {
+ BOOL _overPhoto;
+ BOOL _photoDark;
  BOOL _refused, _deleting, _preventInline, _internalEdit;
  NSString* _typed;
  NSString* _ending;
@@ -151,6 +153,7 @@ static NSUInteger CharacterCount(NSString* text) {
  [self focusSelectingAll:NO];
 }
 - (void)setIsDarkTheme:(BOOL)dark { _isDarkTheme=dark; _customDarkSet=YES; [self applyTheme]; }
+- (void)setOverPhotoBackground:(BOOL)overPhoto photoDark:(BOOL)photoDark { _overPhoto=overPhoto; _photoDark=photoDark; [self applyTheme]; }
 - (void)setPlaceholder:(NSString*)placeholder { _placeholder=[placeholder copy]; [self applyTheme]; }
 - (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; [self applyTheme]; }
 - (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; [self updateBreath]; }
@@ -159,20 +162,27 @@ static NSUInteger CharacterCount(NSString* text) {
 - (void)applyTheme {
  if(!_surface) return;
  NSAppearance* appearance=self.effectiveAppearance;
- if(_customDarkSet) appearance=[NSAppearance appearanceNamed:_isDarkTheme ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+ if(_overPhoto) appearance=[NSAppearance appearanceNamed:_photoDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+ else if(_customDarkSet) appearance=[NSAppearance appearanceNamed:_isDarkTheme ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
  NSColor* ink=SlateOmniboxInk(appearance);
  const BOOL isDark=Dark(appearance);
  [CATransaction begin]; [CATransaction setDisableActions:YES];
- _surface.backgroundColor=[ink colorWithAlphaComponent:isDark ? 0.048 : 0.036].CGColor;
- _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.40] : [ink colorWithAlphaComponent:isDark ? 0.14 : 0.11]).CGColor;
- _surface.shadowOpacity=isDark ? 0.18f : 0.0f;
+ if(_overPhoto) {
+  _surface.backgroundColor=[NSColor colorWithCalibratedWhite:(isDark ? 0.08 : 0.98) alpha:(isDark ? 0.62 : 0.74)].CGColor;
+  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.55] : [ink colorWithAlphaComponent:(isDark ? 0.28 : 0.22)]).CGColor;
+  _surface.shadowOpacity=0.28f;
+ } else {
+  _surface.backgroundColor=[ink colorWithAlphaComponent:isDark ? 0.048 : 0.036].CGColor;
+  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.40] : [ink colorWithAlphaComponent:isDark ? 0.14 : 0.11]).CGColor;
+  _surface.shadowOpacity=isDark ? 0.18f : 0.0f;
+ }
  _breath.shadowColor=ink.CGColor;
  _siteChip.layer.backgroundColor=[NSColor colorWithWhite:isDark?0.175:0.937 alpha:1].CGColor;
  _siteChip.contentTintColor=ink;
  [CATransaction commit];
  self.field.textColor=ink;
  NSString* placeholder=_searchSite ? [@"Search " stringByAppendingString:_searchSite[@"name"]] : (_placeholder ?: @"Search or enter address");
- self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:0.30]}];
+ self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:(_overPhoto ? 0.68 : 0.30)]}];
  [self updateBreath];
 }
 - (void)updateBreath {
