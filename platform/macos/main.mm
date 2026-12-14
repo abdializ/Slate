@@ -7168,7 +7168,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   } else {
    self.greeting.stringValue=@"";
    self.greeting.hidden=YES;
-   self.omniboxCard.placeholder=@"Enter a web address";
+   self.omniboxCard.placeholder=@"Go anywhere…";
   }
   self.greeting.textColor=isIncog ? [NSColor colorWithCalibratedRed:0.86 green:0.82 blue:1.0 alpha:0.95] : (self.owner.barInk ?: NSColor.labelColor);
   [self setNeedsLayout:YES];
@@ -7318,7 +7318,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    const BOOL hasGreeting = (self.greeting && !self.greeting.hidden && self.greeting.stringValue.length > 0);
    self.brandGlyph.hidden = hasGreeting;
    if(!hasGreeting) {
-    self.brandGlyph.frame = NSMakeRect(round((w - glyphWidth) / 2.0), round(groupY - glyphHeight - 24.0), glyphWidth, glyphHeight);
+    self.brandGlyph.frame = NSMakeRect(round((w - glyphWidth) / 2.0) - 6.0, round(groupY - glyphHeight - 24.0), glyphWidth, glyphHeight);
    }
   }
   if(self.greeting && !self.greeting.hidden && self.greeting.stringValue.length>0) {
