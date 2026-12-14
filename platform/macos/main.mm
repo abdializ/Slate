@@ -7135,7 +7135,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    [_omniboxCard.heightAnchor constraintEqualToConstant:kFieldHeight],
    [_omniboxCard.bottomAnchor constraintEqualToAnchor:_brandGroup.bottomAnchor]
   ]];
-  _brandGlyph.alphaValue=0.08;
+  _brandGlyph.alphaValue=0.14;
   _brandGlyph.hidden=NO;
   _greeting.hidden=YES;
  }
@@ -7143,7 +7143,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)setWash:(NSColor*)wash {
  _wash=wash;
- self.brandGlyph.contentTintColor=wash;
+ self.brandGlyph.contentTintColor=wash ? InkOn(wash) : NSColor.labelColor;
 }
 - (void)dealloc {
  [self stopGreetingTimer];
