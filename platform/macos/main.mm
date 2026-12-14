@@ -9687,6 +9687,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSColor* bar=plate;
  const BOOL home=tab && tab->url=="about:blank";
  auto it=runtimes.find(model.selected());
+ NSColor* fillSrgb=[fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: fill;
+ CGFloat fh=0, fs=0, fb=0, fa=1;
+ [fillSrgb getHue:&fh saturation:&fs brightness:&fb alpha:&fa];
+ const BOOL pureExtreme = !isIncog && ((fb <= 0.04 && fs <= 0.12) || (fb >= 0.96 && fs <= 0.08));
  if(isIncog) {
   // Always keep the unmistakable Private Indigo toolbar in Incognito so pages can't disguise it.
   bar = ColorSRGB(0.095,0.084,0.148);
@@ -9698,17 +9702,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.barInk=InkOn(bar);
   self.barMuted=MutedInkOn(bar);
  } else {
-  NSColor* fillSrgb=[fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: fill;
-  CGFloat fh=0, fs=0, fb=0, fa=1;
-  [fillSrgb getHue:&fh saturation:&fs brightness:&fb alpha:&fa];
-  const BOOL pureExtreme = (fb <= 0.04 && fs <= 0.12) || (fb >= 0.96 && fs <= 0.08);
   bar=pureExtreme ? fill : ([fill blendedColorWithFraction:isDark?0.35:0.20 ofColor:plate] ?: fill);
   self.barInk=InkOn(bar);
   self.barMuted=MutedInkOn(bar);
  }
  if(home) {
   // Clean, solid canvas for the home screen (no vertical gradient); the Aurora renders softly on top.
-  bar = isIncog ? ColorSRGB(0.072,0.064,0.112) : (isDark ? ColorSRGB(0.075,0.077,0.088) : ColorSRGB(0.980,0.980,0.976));
+  bar = isIncog ? ColorSRGB(0.072,0.064,0.112) : (pureExtreme ? fill : (isDark ? ColorSRGB(0.075,0.077,0.088) : ColorSRGB(0.980,0.980,0.976)));
   self.barInk=InkOn(bar);
   self.barMuted=MutedInkOn(bar);
  }
