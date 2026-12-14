@@ -44,6 +44,7 @@
 #import "platform/macos/omnibox_overlay.h"
 #import "platform/macos/peek_overlay.h"
 #import "platform/macos/chat_panel.h"
+#import "platform/macos/inspector_panel.h"
 #import "platform/macos/find_bar.h"
 #import "platform/macos/privacy_security.h"
 #import "platform/macos/tab_switcher.h"
@@ -18386,10 +18387,38 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 }
 - (void)inspectElement:(id)sender {
  (void)sender;
- auto it = runtimes.find([self activeBrowserTab]);
- if(it != runtimes.end() && it->second.engine) {
-  it->second.engine->inspect_element();
+ SlateInspectorPanel* panel = [SlateInspectorPanel sharedPanel];
+ if(panel.isVisible) {
+  [panel dismissPanel];
+  return;
  }
+ __weak SlateDelegate* weakSelf = self;
+ panel.onEvaluateJS = ^(NSString* script, void (^completion)(id, NSError*)) {
+  SlateDelegate* strongSelf = weakSelf;
+  if(!strongSelf) { if(completion) completion(nil, nil); return; }
+  auto it = runtimes.find([strongSelf activeBrowserTab]);
+  if(it == runtimes.end() || !it->second.host) { if(completion) completion(nil, nil); return; }
+  WKWebView* wv = nil;
+  for(NSView* sub in it->second.host.subviews) {
+   if([sub isKindOfClass:WKWebView.class]) { wv = (WKWebView*)sub; break; }
+  }
+  if(!wv) { if(completion) completion(nil, nil); return; }
+  [wv evaluateJavaScript:script completionHandler:^(id res, NSError* err) {
+   if(completion) completion(res, err);
+  }];
+ };
+ panel.onOpenNativeWebKitInspector = ^{
+  SlateDelegate* strongSelf = weakSelf;
+  if(!strongSelf) return;
+  auto it = runtimes.find([strongSelf activeBrowserTab]);
+  if(it != runtimes.end() && it->second.engine) {
+   it->second.engine->inspect_element();
+  }
+ };
+ const BOOL dark = (self.themeMode == 2) || (self.themeMode == 0 && [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua]);
+ NSColor* surface = ChromeAccent([self effectiveAccentId], [self effectiveAccentHex], dark);
+ NSColor* accent = SplitAccentBorderColor([self effectiveAccentId], [self effectiveAccentHex], dark);
+ [panel showAttachedToWindow:self.window surfaceColor:surface accentColor:accent dark:dark];
 }
 - (SlateDetachedTabWindow*)activeDetachedWindow {
  NSWindow* window=self.actionWindow ?: NSApp.keyWindow;
