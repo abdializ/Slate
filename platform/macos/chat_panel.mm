@@ -6710,10 +6710,26 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   [self updateChromeAppearance];
 }
 
+static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
+  NSColor *base = raw ?: NSColor.controlAccentColor;
+  NSColor *srgb = [base colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: base;
+  CGFloat h = 0, s = 0, b = 0, a = 1;
+  [srgb getHue:&h saturation:&s brightness:&b alpha:&a];
+  if (dark && b < 0.28) {
+    if (s < 0.12) return [NSColor colorWithCalibratedWhite:0.94 alpha:1.0];
+    return [NSColor colorWithHue:h saturation:MIN(MAX(s, 0.35), 0.75) brightness:0.64 alpha:1.0];
+  }
+  if (!dark && b > 0.82) {
+    if (s < 0.12) return [NSColor colorWithCalibratedWhite:0.10 alpha:1.0];
+    return [NSColor colorWithHue:h saturation:MIN(MAX(s, 0.40), 0.80) brightness:0.42 alpha:1.0];
+  }
+  return srgb;
+}
+
 - (void)updateComposerBorder {
   const BOOL dark = [self panelIsDark];
   NSColor *baseInk = dark ? NSColor.whiteColor : NSColor.blackColor;
-  NSColor *accent = self.chromeAccentColor ?: NSColor.controlAccentColor;
+  NSColor *accent = ReadableChatAccent(self.chromeAccentColor, dark);
   if (_dragOverActive) {
     self.composerCard.layer.borderWidth = 2.0;
     self.composerCard.layer.borderColor = [accent colorWithAlphaComponent:0.92].CGColor;
@@ -6728,7 +6744,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 
 - (void)updateChromeAppearance {
   const BOOL dark = [self panelIsDark];
-  NSColor *accent = self.chromeAccentColor ?: NSColor.controlAccentColor;
+  NSColor *accent = ReadableChatAccent(self.chromeAccentColor, dark);
   NSColor *baseInk = dark ? NSColor.whiteColor : NSColor.blackColor;
 
   // Match Slate's exact Space accent surface color seamlessly!
@@ -6802,7 +6818,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   const BOOL hasText = [[self.composerText.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] > 0;
   const BOOL hasAttachments = (self.pendingAttachments.count > 0);
   const BOOL readyToSend = hasText || hasAttachments;
-  NSColor *accent = self.chromeAccentColor ?: NSColor.controlAccentColor;
+  NSColor *accent = ReadableChatAccent(self.chromeAccentColor, dark);
   const BOOL accentDark = ColorIsDarkSurface(accent, YES);
   NSColor *accentArrow = accentDark ? NSColor.whiteColor : [NSColor colorWithCalibratedWhite:0.08 alpha:0.92];
 
