@@ -786,12 +786,18 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 
   if(navigationAction.targetFrame.isMainFrame) self.typedFileURL=nil;
 
-  // Security: Disallow dangerous / malicious schemes
-  if ([scheme isEqualToString:@"javascript"] ||
-      [scheme isEqualToString:@"applescript"] ||
-      [scheme isEqualToString:@"terminal"] ||
-      [scheme isEqualToString:@"vbscript"] ||
-      [scheme isEqualToString:@"diskcopy"]) {
+  // Security: Disallow dangerous / malicious / network-shell schemes
+  static NSSet<NSString*>* kBlockedExternalSchemes = nil;
+  static dispatch_once_t kBlockedSchemesOnce;
+  dispatch_once(&kBlockedSchemesOnce, ^{
+    kBlockedExternalSchemes = [NSSet setWithArray:@[
+      @"javascript", @"applescript", @"osascript", @"terminal", @"vbscript", @"diskcopy",
+      @"smb", @"afp", @"nfs", @"ftp", @"sftp", @"ssh", @"telnet", @"vnc", @"rdp",
+      @"ldap", @"itms-services", @"search-ms", @"ms-msdt", @"shell", @"rlogin",
+      @"x-man-page", @"man", @"help"
+    ]];
+  });
+  if (!scheme.length || [kBlockedExternalSchemes containsObject:scheme]) {
     decisionHandler(WKNavigationActionPolicyCancel);
     return;
   }
@@ -814,7 +820,9 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     return;
   }
 
-  // Security: Disallow arbitrary unknown external application schemes from web content
+  // External application deep links (e.g. figma://, slack://, linear://, zoommtg://, vscode://):
+  // Never silently launch external apps from web content — verify an installed macOS app handles
+  // the scheme and ask the user with a native confirmation sheet (Safari/Chrome pattern).
   if (![scheme isEqualToString:@"http"] &&
       ![scheme isEqualToString:@"https"] &&
       ![scheme isEqualToString:@"about"] &&
@@ -824,8 +832,46 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       ![scheme isEqualToString:@"safari-web-extension"] &&
       ![scheme isEqualToString:@"chrome-extension"] &&
       !targetUrl.isFileURL) {
-    fprintf(stderr, "SLATE_BLOCKED_EXTERNAL_SCHEME scheme=%s\n", scheme.UTF8String ?: "nil");
     decisionHandler(WKNavigationActionPolicyCancel);
+    NSURL* appURL = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:targetUrl];
+    if (!appURL) {
+      fprintf(stderr, "SLATE_BLOCKED_EXTERNAL_SCHEME scheme=%s (no handler)\n", scheme.UTF8String ?: "nil");
+      return;
+    }
+    // Never hand off a deep link to a terminal/script runner even if registered for a custom scheme.
+    NSString* appName = [[NSFileManager defaultManager] displayNameAtPath:appURL.path];
+    if (!appName.length) appName = appURL.URLByDeletingPathExtension.lastPathComponent ?: scheme;
+    NSString* lowerApp = appName.lowercaseString;
+    if ([lowerApp isEqualToString:@"terminal"] || [lowerApp isEqualToString:@"script editor"] ||
+        [lowerApp isEqualToString:@"automator"]) {
+      fprintf(stderr, "SLATE_BLOCKED_EXTERNAL_SCHEME scheme=%s (disallowed app=%s)\n",
+              scheme.UTF8String ?: "nil", appName.UTF8String ?: "nil");
+      return;
+    }
+    static BOOL sExternalAppPromptActive = NO;
+    if (sExternalAppPromptActive) return;
+    sExternalAppPromptActive = YES;
+    NSString* pageHost = webView.URL.host.length ? webView.URL.host : @"This page";
+    NSWindow* hostWindow = webView.window ?: NSApp.keyWindow;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSAlert* alert = [[NSAlert alloc] init];
+      alert.alertStyle = NSAlertStyleInformational;
+      alert.messageText = [NSString stringWithFormat:@"Open %@?", appName];
+      alert.informativeText = [NSString stringWithFormat:@"%@ wants to open this application.", pageHost];
+      [alert addButtonWithTitle:[NSString stringWithFormat:@"Open %@", appName]];
+      [alert addButtonWithTitle:@"Cancel"];
+      void (^finish)(NSModalResponse) = ^(NSModalResponse resp) {
+        sExternalAppPromptActive = NO;
+        if (resp == NSAlertFirstButtonReturn) {
+          [[NSWorkspace sharedWorkspace] openURL:targetUrl];
+        }
+      };
+      if (hostWindow) {
+        [alert beginSheetModalForWindow:hostWindow completionHandler:finish];
+      } else {
+        finish([alert runModal]);
+      }
+    });
     return;
   }
 
