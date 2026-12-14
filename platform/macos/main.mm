@@ -7121,21 +7121,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   _omniboxCard=[[SlateOmniboxCard alloc] initWithDelegate:nil];
   _omniboxCard.translatesAutoresizingMaskIntoConstraints=NO;
   [_brandGroup addSubview:_omniboxCard];
-  const CGFloat glyphWidth=52.0;
+  const CGFloat glyphWidth=48.0;
   NSSize glyphSize=_brandGlyph.image.size;
-  const CGFloat glyphHeight=glyphSize.width>0 ? glyphWidth*glyphSize.height/glyphSize.width : 71.0;
+  const CGFloat glyphHeight=glyphSize.width>0 ? round(glyphWidth*glyphSize.height/glyphSize.width) : 64.0;
   [NSLayoutConstraint activateConstraints:@[
    [_brandGlyph.centerXAnchor constraintEqualToAnchor:_brandGroup.centerXAnchor],
    [_brandGlyph.topAnchor constraintEqualToAnchor:_brandGroup.topAnchor],
    [_brandGlyph.widthAnchor constraintEqualToConstant:glyphWidth],
-   [_brandGlyph.heightAnchor constraintEqualToConstant:0],
+   [_brandGlyph.heightAnchor constraintEqualToConstant:glyphHeight],
    [_omniboxCard.centerXAnchor constraintEqualToAnchor:_brandGroup.centerXAnchor],
-   [_omniboxCard.topAnchor constraintEqualToAnchor:_brandGroup.topAnchor],
+   [_omniboxCard.topAnchor constraintEqualToAnchor:_brandGlyph.bottomAnchor constant:24.0],
    [_omniboxCard.widthAnchor constraintEqualToAnchor:_brandGroup.widthAnchor],
    [_omniboxCard.heightAnchor constraintEqualToConstant:kFieldHeight],
    [_omniboxCard.bottomAnchor constraintEqualToAnchor:_brandGroup.bottomAnchor]
   ]];
-  _brandGlyph.hidden=YES;
+  _brandGlyph.alphaValue=0.08;
+  _brandGlyph.hidden=NO;
   _greeting.hidden=YES;
  }
  return self;
