@@ -7115,24 +7115,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   _brandGlyph=[[NSImageView alloc] initWithFrame:NSZeroRect];
   _brandGlyph.image=BrowserGlyphImage();
   _brandGlyph.imageScaling=NSImageScaleProportionallyUpOrDown;
-  _brandGlyph.translatesAutoresizingMaskIntoConstraints=NO;
+  _brandGlyph.translatesAutoresizingMaskIntoConstraints=YES;
   _brandGlyph.accessibilityLabel=@"Slate";
-  [_brandGroup addSubview:_brandGlyph];
+  [self addSubview:_brandGlyph];
   _omniboxCard=[[SlateOmniboxCard alloc] initWithDelegate:nil];
   _omniboxCard.translatesAutoresizingMaskIntoConstraints=NO;
   [_brandGroup addSubview:_omniboxCard];
-  const CGFloat glyphWidth=48.0;
-  NSSize glyphSize=_brandGlyph.image.size;
-  const CGFloat glyphHeight=glyphSize.width>0 ? round(glyphWidth*glyphSize.height/glyphSize.width) : 64.0;
   [NSLayoutConstraint activateConstraints:@[
-   [_brandGlyph.centerXAnchor constraintEqualToAnchor:_brandGroup.centerXAnchor],
-   [_brandGlyph.topAnchor constraintEqualToAnchor:_brandGroup.topAnchor],
-   [_brandGlyph.widthAnchor constraintEqualToConstant:glyphWidth],
-   [_brandGlyph.heightAnchor constraintEqualToConstant:glyphHeight],
-   [_omniboxCard.centerXAnchor constraintEqualToAnchor:_brandGroup.centerXAnchor],
-   [_omniboxCard.topAnchor constraintEqualToAnchor:_brandGlyph.bottomAnchor constant:24.0],
-   [_omniboxCard.widthAnchor constraintEqualToAnchor:_brandGroup.widthAnchor],
-   [_omniboxCard.heightAnchor constraintEqualToConstant:kFieldHeight],
+   [_omniboxCard.leadingAnchor constraintEqualToAnchor:_brandGroup.leadingAnchor],
+   [_omniboxCard.trailingAnchor constraintEqualToAnchor:_brandGroup.trailingAnchor],
+   [_omniboxCard.topAnchor constraintEqualToAnchor:_brandGroup.topAnchor],
    [_omniboxCard.bottomAnchor constraintEqualToAnchor:_brandGroup.bottomAnchor]
   ]];
   _brandGlyph.alphaValue=0.14;
@@ -7313,14 +7305,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    : NSHeight(self.bounds);
 
   const CGFloat cardW=MIN(kFieldWidth, MAX(0.0, w-28.0));
+  const CGFloat glyphWidth=44.0;
   const NSSize glyphSize=self.brandGlyph.image.size;
-  const CGFloat glyphHeight=glyphSize.width>0 ? 52.0*glyphSize.height/glyphSize.width : 64.0;
+  const CGFloat glyphHeight=glyphSize.width>0 ? round(glyphWidth*glyphSize.height/glyphSize.width) : 58.0;
   const CGFloat groupH=kFieldHeight;
   const CGFloat maxY=MAX(48.0, visibleHeight-groupH-32.0);
   const CGFloat groupY=MIN(maxY, MAX(48.0, round((visibleHeight-groupH)/2.0-30.0)));
   self.brandGroup.frame=NSMakeRect((w-cardW)/2.0,groupY,cardW,groupH);
   [self.brandGroup layoutSubtreeIfNeeded];
   [self.omniboxCard layoutSubtreeIfNeeded];
+  if(self.brandGlyph) {
+   const BOOL hasGreeting = (self.greeting && !self.greeting.hidden && self.greeting.stringValue.length > 0);
+   self.brandGlyph.hidden = hasGreeting;
+   if(!hasGreeting) {
+    self.brandGlyph.frame = NSMakeRect(round((w - glyphWidth) / 2.0), round(groupY - glyphHeight - 24.0), glyphWidth, glyphHeight);
+   }
+  }
   if(self.greeting && !self.greeting.hidden && self.greeting.stringValue.length>0) {
    [self.greeting sizeToFit];
    NSRect greet=self.greeting.frame;
