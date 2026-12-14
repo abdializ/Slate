@@ -294,6 +294,9 @@ NSColor* AdaptedCustomAccent(NSColor* base, BOOL dark) {
  NSColor* srgb=[base colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: base;
  CGFloat h=0, s=0, b=0, a=1;
  [srgb getHue:&h saturation:&s brightness:&b alpha:&a];
+ // Preserve true pitch black and true pure white verbatim without lifting or dimming to gray.
+ if(b <= 0.08 && s <= 0.12) return srgb;
+ if(b >= 0.94 && s <= 0.08) return srgb;
  if(dark) {
   // Always produce a deep, rich dark-mode surface preserving the chosen hue.
   CGFloat darkS = MIN(s, 0.42);
@@ -318,7 +321,7 @@ NSColor* ChromeAccent(NSString* ident, NSString* hex, BOOL dark) {
  if([ident isEqualToString:@"slate"])
   return dark ? ColorSRGB(0.106,0.122,0.149) : ColorSRGB(0.914,0.929,0.949);
  if([ident isEqualToString:@"graphite"])
-  return dark ? ColorSRGB(0.102,0.102,0.114) : ColorSRGB(0.925,0.925,0.937);
+  return dark ? ColorSRGB(0.0,0.0,0.0) : ColorSRGB(1.0,1.0,1.0);
  if([ident isEqualToString:@"sand"])
   return dark ? ColorSRGB(0.133,0.122,0.106) : ColorSRGB(0.949,0.929,0.902);
  if([ident isEqualToString:@"sky"])
@@ -9695,9 +9698,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.barInk=InkOn(bar);
   self.barMuted=MutedInkOn(bar);
  } else {
-  bar=[fill blendedColorWithFraction:isDark?0.35:0.20 ofColor:plate] ?: fill;
-  self.barInk=isDark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.95] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.92];
-  self.barMuted=isDark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.60] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.58];
+  NSColor* fillSrgb=[fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: fill;
+  CGFloat fh=0, fs=0, fb=0, fa=1;
+  [fillSrgb getHue:&fh saturation:&fs brightness:&fb alpha:&fa];
+  const BOOL pureExtreme = (fb <= 0.04 && fs <= 0.12) || (fb >= 0.96 && fs <= 0.08);
+  bar=pureExtreme ? fill : ([fill blendedColorWithFraction:isDark?0.35:0.20 ofColor:plate] ?: fill);
+  self.barInk=InkOn(bar);
+  self.barMuted=MutedInkOn(bar);
  }
  if(home) {
   // Clean, solid canvas for the home screen (no vertical gradient); the Aurora renders softly on top.

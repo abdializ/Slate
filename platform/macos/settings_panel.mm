@@ -761,7 +761,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
   NSArray* palette = @[
     @{@"id":@"slate",    @"title":@"Slate",      @"color":[NSColor colorWithSRGBRed:0.39 green:0.45 blue:0.55 alpha:1]},
-    @{@"id":@"graphite", @"title":@"Graphite",   @"color":[NSColor colorWithSRGBRed:0.32 green:0.32 blue:0.36 alpha:1]},
+    @{@"id":@"graphite", @"title":@"Graphite",   @"color":[NSColor colorWithSRGBRed:0.05 green:0.05 blue:0.06 alpha:1]},
     @{@"id":@"sand",     @"title":@"Warm Stone", @"color":[NSColor colorWithSRGBRed:0.66 green:0.60 blue:0.52 alpha:1]},
     @{@"id":@"sky",      @"title":@"Mist Blue",  @"color":[NSColor colorWithSRGBRed:0.29 green:0.51 blue:0.72 alpha:1]},
     @{@"id":@"sage",     @"title":@"Eucalyptus", @"color":[NSColor colorWithSRGBRed:0.36 green:0.55 blue:0.45 alpha:1]},
