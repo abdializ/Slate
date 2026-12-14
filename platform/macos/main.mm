@@ -4282,12 +4282,14 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 @interface SlateSpacePillButton : NSButton
 @property(weak) SlateDelegate* owner;
 @property(strong) NSView* dotView;
+@property(strong) NSImageView* iconView;
 @property(strong) NSTextField* nameLabel;
 @property(strong) NSImageView* chevronView;
 @property(strong) NSColor* inkColor;
 @property(strong) NSTrackingArea* hoverArea;
+@property CGFloat fullTextWidth;
 @property BOOL hovered;
-- (void)configureWithName:(NSString*)name dotColor:(NSColor*)dotColor ink:(NSColor*)ink;
+- (void)configureWithName:(NSString*)name icon:(NSString*)iconName dotColor:(NSColor*)dotColor ink:(NSColor*)ink;
 @end
 
 @implementation SlateSpacePillButton
@@ -4306,6 +4308,11 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.dotView.wantsLayer = YES;
   self.dotView.layer.cornerRadius = 3.5;
   [self addSubview:self.dotView];
+
+  self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 14.0, 14.0)];
+  self.iconView.imageScaling = NSImageScaleProportionallyDown;
+  self.iconView.hidden = YES;
+  [self addSubview:self.iconView];
 
   self.nameLabel = [NSTextField labelWithString:@""];
   self.nameLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
@@ -4360,22 +4367,27 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   ? [ink colorWithAlphaComponent:0.09].CGColor
   : NSColor.clearColor.CGColor;
 }
-- (void)configureWithName:(NSString*)name dotColor:(NSColor*)dotColor ink:(NSColor*)ink {
+- (void)configureWithName:(NSString*)name icon:(NSString*)iconName dotColor:(NSColor*)dotColor ink:(NSColor*)ink {
  self.inkColor = ink ?: NSColor.labelColor;
  self.dotView.layer.backgroundColor = (dotColor ?: NSColor.controlAccentColor).CGColor;
- self.nameLabel.stringValue = name.length ? name : @"Space";
+ NSString* label = name.length ? name : @"Space";
+ self.nameLabel.stringValue = label;
  self.nameLabel.textColor = [self.inkColor colorWithAlphaComponent:0.92];
+ NSDictionary* attrs = @{ NSFontAttributeName: self.nameLabel.font ?: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold] };
+ self.fullTextWidth = ceil([label sizeWithAttributes:attrs].width);
+ NSString* sym = iconName.length ? iconName : @"square.stack.3d.up.fill";
+ NSImage* symImg = SlateCachedSymbol(sym, label, 12.5, NSFontWeightMedium) ?: SlateCachedSymbol(@"square.stack.3d.up.fill", label, 12.5, NSFontWeightMedium);
+ self.iconView.image = symImg;
+ self.iconView.contentTintColor = [self.inkColor colorWithAlphaComponent:0.88];
  self.chevronView.contentTintColor = [self.inkColor colorWithAlphaComponent:0.45];
  [self updateHoverAppearance];
  [self invalidateIntrinsicContentSize];
  [self setNeedsLayout:YES];
 }
 - (NSSize)intrinsicContentSize {
- NSString* text = self.nameLabel.stringValue.length ? self.nameLabel.stringValue : @"Space";
- NSDictionary* attrs = @{ NSFontAttributeName: self.nameLabel.font ?: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold] };
- const CGFloat textW = ceil([text sizeWithAttributes:attrs].width);
+ const CGFloat textW = self.fullTextWidth > 0 ? self.fullTextWidth : 38.0;
  // padL(6) + dot(7) + gap(6) + text + gap(4) + chevron(9) + padR(6) + safety(2)
- return NSMakeSize(MAX(48.0, 6.0 + 7.0 + 6.0 + textW + 4.0 + 9.0 + 6.0 + 2.0), 24.0);
+ return NSMakeSize(MAX(40.0, 6.0 + 7.0 + 6.0 + textW + 4.0 + 9.0 + 6.0 + 2.0), 24.0);
 }
 - (void)layout {
  [super layout];
@@ -4389,16 +4401,37 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  const CGFloat dotGap = 6.0;
  const CGFloat chevronW = 9.0;
  const CGFloat chevronGap = 4.0;
- const BOOL showChevron = (w >= 56.0);
+ const CGFloat fullNeeded = padL + dotSize + dotGap + self.fullTextWidth + chevronGap + chevronW + padR;
+ const BOOL compactIconOnly = (w + 2.0 < fullNeeded);
 
- self.dotView.frame = NSMakeRect(padL, round((h - dotSize) * 0.5), dotSize, dotSize);
- self.chevronView.hidden = !showChevron;
- if(showChevron) {
-  self.chevronView.frame = NSMakeRect(w - padR - chevronW, round((h - 10.0) * 0.5), chevronW, 10.0);
+ if(compactIconOnly) {
+  // Never show ugly truncated names like "Per..." — switch cleanly to the Space icon + chevron.
+  self.dotView.hidden = YES;
+  self.nameLabel.hidden = YES;
+  self.iconView.hidden = NO;
+  const CGFloat iconSize = 14.0;
+  const BOOL showChevron = (w >= 34.0);
+  self.chevronView.hidden = !showChevron;
+  if(showChevron) {
+   const CGFloat groupW = iconSize + 3.0 + chevronW;
+   const CGFloat startX = round((w - groupW) * 0.5);
+   self.iconView.frame = NSMakeRect(startX, round((h - iconSize) * 0.5), iconSize, iconSize);
+   self.chevronView.frame = NSMakeRect(startX + iconSize + 3.0, round((h - 10.0) * 0.5), chevronW, 10.0);
+  } else {
+   self.iconView.frame = NSMakeRect(round((w - iconSize) * 0.5), round((h - iconSize) * 0.5), iconSize, iconSize);
+  }
+  return;
  }
 
+ self.iconView.hidden = YES;
+ self.dotView.hidden = NO;
+ self.nameLabel.hidden = NO;
+ self.chevronView.hidden = NO;
+ self.dotView.frame = NSMakeRect(padL, round((h - dotSize) * 0.5), dotSize, dotSize);
+ self.chevronView.frame = NSMakeRect(w - padR - chevronW, round((h - 10.0) * 0.5), chevronW, 10.0);
+
  const CGFloat titleX = padL + dotSize + dotGap;
- const CGFloat rightLimit = showChevron ? (w - padR - chevronW - chevronGap) : (w - padR);
+ const CGFloat rightLimit = w - padR - chevronW - chevronGap;
  const CGFloat titleW = MAX(0.0, rightLimit - titleX);
  const CGFloat titleH = 17.0;
  self.nameLabel.frame = NSMakeRect(titleX, round((h - titleH) * 0.5), titleW, titleH);
@@ -11265,7 +11298,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSColor* ink = self.accentInk ?: NSColor.labelColor;
  NSColor* dotColor = [SlateSpacesManager swatchColorForAccentId:cur.accentId hex:cur.accentHex];
  if([self.sidebarSpacePill isKindOfClass:SlateSpacePillButton.class]) {
-  [(SlateSpacePillButton*)self.sidebarSpacePill configureWithName:cur.name ?: @"Space" dotColor:dotColor ink:ink];
+  [(SlateSpacePillButton*)self.sidebarSpacePill configureWithName:cur.name ?: @"Space" icon:cur.icon dotColor:dotColor ink:ink];
  }
  self.sidebarSpacePill.toolTip = [NSString stringWithFormat:@"%@ — click to switch Spaces (⌃1–⌃9), right-click to customize", cur.name ?: @"Space"];
 }
