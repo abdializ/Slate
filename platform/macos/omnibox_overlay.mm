@@ -71,7 +71,7 @@ static NSUInteger CharacterCount(NSString* text) {
  _delegate=delegate; _typed=@""; _prevField=@"";
  self.wantsLayer=YES; self.layer.masksToBounds=NO;
  _breath=[CALayer layer]; _breath.shadowOpacity=0.07; _breath.shadowRadius=26; _breath.shadowOffset=CGSizeZero;
- _surface=[CALayer layer]; _surface.cornerRadius=12; _surface.cornerCurve=kCACornerCurveContinuous;
+ _surface=[CALayer layer]; _surface.cornerRadius=22; _surface.cornerCurve=kCACornerCurveContinuous;
  _surface.borderWidth=0.75; _surface.shadowOpacity=0.0; _surface.shadowRadius=18;
  _surface.shadowOffset=CGSizeMake(0,-4); _surface.shadowColor=NSColor.blackColor.CGColor;
  [self.layer addSublayer:_breath]; [self.layer addSublayer:_surface];
