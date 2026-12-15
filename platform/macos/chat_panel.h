@@ -112,6 +112,7 @@ FOUNDATION_EXPORT void SlateChatClearBrowsingMemory(void);
 @interface SlateChatPanel : NSView
 
 @property (nonatomic, readonly) BOOL isOpen;
+@property (nonatomic, assign) BOOL fullPageMode;
 @property (nonatomic, assign) BOOL autoContextEnabled;
 @property (nonatomic, assign) SlateAIProvider provider;
 @property (nonatomic, assign) CGFloat plateCornerRadius;
@@ -176,6 +177,9 @@ FOUNDATION_EXPORT void SlateChatClearBrowsingMemory(void);
 
 /// Starts a fresh conversation and resets per-conversation context tracking.
 - (void)startNewChat;
+
+/// Programmatically populates and submits a prompt (used by omnibox "Ask Slate AI" -> full-page chat tab).
+- (void)submitPrompt:(NSString *)prompt;
 
 /// Reloads/refreshes local Codex CLI discovery and status.
 - (void)reloadChat;

@@ -6571,6 +6571,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 
   self.plateView.frame = self.bounds;
   self.surfaceScrim.frame = self.plateView.bounds;
+  self.resizeHandle.hidden = self.fullPageMode;
   self.resizeHandle.frame = NSMakeRect(0.0, 0.0, kChatResizeEdgeWidth, h);
 
   // Floating minimal top bar (zero divider line): [✎] [🧠]    [Model ▾]    [×]
@@ -6578,20 +6579,22 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   const CGFloat topBtnY = round((kChatBarHeight - 28.0) * 0.5);
   self.composeBtn.frame = NSMakeRect(12.0, topBtnY, 28.0, 28.0);
   self.memoryBtn.frame = NSMakeRect(42.0, topBtnY, 28.0, 28.0);
+  self.closeBtn.hidden = self.fullPageMode;
   self.closeBtn.frame = NSMakeRect(w - 12.0 - 28.0, topBtnY, 28.0, 28.0);
 
   const CGFloat centerX = 76.0;
-  const CGFloat centerMaxW = MAX(60.0, NSMinX(self.closeBtn.frame) - centerX - 8.0);
+  const CGFloat centerMaxW = MAX(60.0, (self.fullPageMode ? (w - 76.0) : NSMinX(self.closeBtn.frame)) - centerX - 8.0);
   const CGFloat pillW = [self.modelPillBtn preferredWidthMax:centerMaxW];
   const CGFloat idealPillX = round((w - pillW) * 0.5);
-  const CGFloat pillX = MIN(MAX(idealPillX, centerX), MAX(centerX, NSMinX(self.closeBtn.frame) - pillW - 6.0));
+  const CGFloat pillX = MIN(MAX(idealPillX, centerX), MAX(centerX, (self.fullPageMode ? (w - 16.0) : NSMinX(self.closeBtn.frame)) - pillW - 6.0));
   self.modelPillBtn.frame = NSMakeRect(pillX, round((kChatBarHeight - 26.0) * 0.5), pillW, 26.0);
   self.statusLabel.frame = NSMakeRect(centerX, round((kChatBarHeight - 15.0) * 0.5), centerMaxW, 15.0);
 
-  // Floating Composer Card (with rich Favicon Page Card + inline input/send row)
-  const CGFloat pad = 12.0;
-  const CGFloat cardW = MAX(140.0, w - pad * 2.0);
-  const BOOL showCard = [self showsLivePageCard];
+  // Floating Composer Card (centered 760pt column in full-page tab mode)
+  const CGFloat pad = self.fullPageMode ? 20.0 : 12.0;
+  const CGFloat cardW = self.fullPageMode ? MIN(760.0, MAX(320.0, w - 48.0)) : MAX(140.0, w - pad * 2.0);
+  const CGFloat colX = self.fullPageMode ? round((w - cardW) * 0.5) : pad;
+  const BOOL showCard = !self.fullPageMode && [self showsLivePageCard];
   const BOOL hasExtraAtts = (self.pendingAttachments.count > 0);
 
   CGFloat innerY = 10.0;
@@ -6627,7 +6630,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   const CGFloat textH = [self desiredComposerTextHeightForWidth:textW];
   const CGFloat cardH = innerY + textH + 10.0;
   const CGFloat cardY = h - pad - cardH;
-  self.composerCard.frame = NSMakeRect(pad, cardY, cardW, cardH);
+  self.composerCard.frame = NSMakeRect(colX, cardY, cardW, cardH);
 
   self.composerScroll.frame = NSMakeRect(textX, innerY, textW, textH);
   self.composerText.frame = NSMakeRect(0.0, 0.0, textW, textH);
@@ -6640,12 +6643,12 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
   self.attachFileBtn.frame = NSMakeRect(NSMinX(self.snapBtn.frame) - 3.0 - 26.0, ctrlBottomY + 2.0, 26.0, 26.0);
   self.contextMenuBtn.frame = NSMakeRect(NSMinX(self.attachFileBtn.frame) - 3.0 - 26.0, ctrlBottomY + 2.0, 26.0, 26.0);
 
-  // Transcript ScrollView & Empty State
+  // Transcript ScrollView & Empty State (centered column in full-page tab mode)
   const CGFloat bodyTop = kChatBarHeight;
   const CGFloat bodyBottom = cardY - 10.0;
   const CGFloat bodyH = MAX(40.0, bodyBottom - bodyTop);
-  self.scrollView.frame = NSMakeRect(0.0, bodyTop, w, bodyH);
-  self.emptyStateView.frame = self.scrollView.frame;
+  self.scrollView.frame = self.fullPageMode ? NSMakeRect(colX, bodyTop, cardW, bodyH) : NSMakeRect(0.0, bodyTop, w, bodyH);
+  self.emptyStateView.frame = NSMakeRect(0.0, bodyTop, w, bodyH);
 
   const BOOL empty = (self.messages.count == 0);
   self.emptyStateView.hidden = !empty;
@@ -7264,6 +7267,19 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
   if (self.window && self.composerText) {
     [self.window makeFirstResponder:self.composerText];
   }
+}
+
+- (void)submitPrompt:(NSString *)prompt {
+  NSString *trimmed = [prompt stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (!trimmed.length) {
+    [self focusComposer];
+    return;
+  }
+  self.composerText.string = trimmed;
+  [self composerTextDidChange];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self sendOrStopClicked:nil];
+  });
 }
 
 - (void)startNewChat {

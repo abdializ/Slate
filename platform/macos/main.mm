@@ -9509,20 +9509,32 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.plateLeading.constant = inset;
   self.plateLeading.active = YES;
  }
+ const auto* activeTabForChat = model.find([self activeBrowserTab]);
+ const BOOL fullPageChat = (activeTabForChat && activeTabForChat->url.rfind("slate://chat", 0) == 0);
+ if(fullPageChat && !self.chatPanel) {
+  [self ensureChatPanel];
+ }
  const CGFloat chatGap = 8.0;
- const CGFloat maxChatW = MAX(320.0, floor(NSWidth(self.window.contentView.bounds) * 0.45));
- const CGFloat effectiveChatW = MIN(MAX(self.chatPanelWidth, 320.0), MIN(620.0, maxChatW));
+ const CGFloat contentW = NSWidth(self.window.contentView.bounds);
+ const CGFloat maxChatW = MAX(320.0, floor(contentW * 0.45));
+ const CGFloat effectiveChatW = fullPageChat
+  ? MAX(320.0, contentW - self.plateLeading.constant - inset)
+  : MIN(MAX(self.chatPanelWidth, 320.0), MIN(620.0, maxChatW));
  if(!self.chatPanelAnimating) {
-  self.plateTrailing.constant = self.chatPanelOpen ? -(inset + effectiveChatW + chatGap) : -inset;
+  self.plateTrailing.constant = (!fullPageChat && self.chatPanelOpen) ? -(inset + effectiveChatW + chatGap) : -inset;
  }
  self.plateBottom.constant = -inset;
  if(self.chatPanel) {
+  self.chatPanel.fullPageMode = fullPageChat;
   self.chatPanelWidthConstraint.constant = effectiveChatW;
   if(!self.chatPanelAnimating) {
-   self.chatPanelTrailingConstraint.constant = self.chatPanelOpen ? -inset : (effectiveChatW + inset + 12.0);
+   self.chatPanelTrailingConstraint.constant = (fullPageChat || self.chatPanelOpen) ? -inset : (effectiveChatW + inset + 12.0);
+   self.chatPanel.hidden = !(fullPageChat || self.chatPanelOpen);
+   if(fullPageChat) self.chatPanel.alphaValue = 1.0;
   }
   self.chatPanel.plateCornerRadius = isFs ? 8.0 : kPlateRadius;
   [self.chatPanel updateChromeAppearance];
+  [self.chatPanel setNeedsLayout:YES];
  }
  if(showStrip) {
   self.addWidth.constant=26;
@@ -16799,8 +16811,46 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [self scheduleSave];
  } catch(const std::exception&) { NSBeep(); }
 }
+- (void)openSlateAIChatTabWithPrompt:(NSString*)rawPrompt {
+ NSString* prompt = [rawPrompt stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+ NSString* lower = prompt.lowercaseString;
+ if([lower hasPrefix:@"slate://chat"]) {
+  NSURLComponents* comps = [NSURLComponents componentsWithString:prompt];
+  NSString* q = @"";
+  for(NSURLQueryItem* qi in comps.queryItems) {
+   if([qi.name isEqualToString:@"q"] && qi.value.length) { q = qi.value; break; }
+  }
+  prompt = [q stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+ } else if([lower hasPrefix:@"@ai "]) {
+  prompt = [[prompt substringFromIndex:4] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ } else if([lower hasPrefix:@"? "]) {
+  prompt = [[prompt substringFromIndex:2] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ }
+ NSString* title = prompt.length ? (prompt.length > 42 ? [[prompt substringToIndex:42] stringByAppendingString:@"…"] : prompt) : @"Slate AI";
+ const auto cur = model.selected();
+ const auto* curTab = model.find(cur);
+ TabId tid = cur;
+ if(curTab && curTab->url == "about:blank") {
+  model.update(cur, "slate://chat", title.UTF8String);
+ } else {
+  [self rememberSwitcherTab:cur];
+  tid = model.add("slate://chat", NO);
+  model.update(tid, "slate://chat", title.UTF8String);
+ }
+ [self activateTab:tid];
+ [self ensureChatPanel];
+ [self.chatPanel setPanelOpen:YES];
+ [self.chatPanel updateActiveTabId:tid title:title url:@"slate://chat" favicon:nil incognito:NO];
+ [self refresh];
+ [self scheduleSave];
+ [self.chatPanel submitPrompt:prompt];
+}
 - (void)openUrl:(NSString*)url incognito:(BOOL)incognito {
  if(self.quitting || !url.length) return;
+ if([url.lowercaseString hasPrefix:@"slate://chat"]) {
+  [self openSlateAIChatTabWithPrompt:url];
+  return;
+ }
  if(SlateDetachedTabWindow* window=[self activeDetachedWindow]) { [self addTabInWindow:window url:std::string(url.UTF8String) incognito:incognito]; return; }
  try {
   [self rememberSwitcherTab:model.selected()];
@@ -17794,6 +17844,13 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 - (void)navigate:(id)sender {
  if(self.quitting || model.closing(model.selected())) return;
  NSString* text=[self.address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ NSString* lowerText=text.lowercaseString;
+ if([lowerText hasPrefix:@"slate://chat"] || [lowerText hasPrefix:@"@ai "] || [lowerText hasPrefix:@"? "]) {
+  [self hideSuggestions];
+  [self dismissOmniboxOverlay];
+  [self openSlateAIChatTabWithPrompt:text];
+  return;
+ }
  NSString* command=self.addressEnding ? nil : [SlateOmniboxServices commandFor:text];
  if(command) { [self hideSuggestions]; [self runAddressCommand:command]; return; }
  if(!text.length) {
@@ -18120,6 +18177,25 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  }
 
  for(NSDictionary* offer in offers) [items addObject:[SlateSuggestion offer:offer]];
+
+ // Always offer an immersive "Ask Slate AI" option for non-URL queries in the omnibox.
+ NSString* trimmedQ = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ if(trimmedQ.length >= 2 && ![trimmedQ containsString:@"://"]) {
+  NSString* lowerQ = trimmedQ.lowercaseString;
+  const BOOL explicitAI = [lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "];
+  NSString* aiPrompt = explicitAI ? [[trimmedQ substringFromIndex:( [lowerQ hasPrefix:@"@ai "] ? 4 : 2 )] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : trimmedQ;
+  if(aiPrompt.length) {
+   NSString* encoded = [aiPrompt stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @"";
+   NSString* aiUrl = [@"slate://chat?q=" stringByAppendingString:encoded];
+   SlateSuggestion* aiRow = [SlateSuggestion search:[@"Ask Slate AI · " stringByAppendingString:aiPrompt] query:aiUrl];
+   if(explicitAI) {
+    [items insertObject:aiRow atIndex:0];
+   } else {
+    const NSUInteger idx = MIN((NSUInteger)1, items.count);
+    [items insertObject:aiRow atIndex:idx];
+   }
+  }
+ }
  return items;
 }
 - (NSString*)completionForCard:(SlateOmniboxCard*)card query:(NSString*)query {
