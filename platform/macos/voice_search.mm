@@ -1,5 +1,6 @@
-// Native macOS Speech.framework + AVAudioEngine voice search with adaptive VAD endpointing,
-// contextual web vocabulary biasing, online-to-on-device fallback, and Slate AI wake routing.
+// Native macOS Speech.framework + AVAudioEngine voice dictation with seamless pause continuation,
+// adaptive audio level metering, contextual web vocabulary biasing, and online-to-on-device fallback.
+// Never auto-submits on pauses: the user always decides when to search Google or ask Slate AI.
 #import "platform/macos/voice_search.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
@@ -7,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <mutex>
 
 namespace {
 
@@ -17,6 +19,8 @@ struct VoiceTapState {
   std::atomic<float> noiseFloor{0.008f};
   std::atomic<float> smoothedLevel{0.0f};
   std::atomic<int> warmupFrames{0};
+  std::mutex requestMutex;
+  SFSpeechAudioBufferRecognitionRequest* __strong currentRequest = nil;
 };
 
 NSArray<NSString*>* DefaultVoiceContextualStrings(void) {
@@ -25,7 +29,7 @@ NSArray<NSString*>* DefaultVoiceContextualStrings(void) {
     @"YouTube", @"GitHub", @"Google", @"Wikipedia", @"Reddit",
     @"LinkedIn", @"Twitch", @"ChatGPT", @"Gemini", @"Figma",
     @"ESPN", @"Netflix", @"Amazon", @"Gmail", @"Instagram",
-    @"Spotify", @"Hacker News", @"Stack Overflow", @"Wikipedia",
+    @"Spotify", @"Hacker News", @"Stack Overflow",
     @"Notion", @"Linear", @"Claude", @"Perplexity"
   ];
 }
@@ -64,17 +68,6 @@ NSDictionary<NSString*, NSString*>* KnownVoiceSiteMap(void) {
   return map;
 }
 
-NSUInteger WordCount(NSString* text) {
-  __block NSUInteger words = 0;
-  [text enumerateSubstringsInRange:NSMakeRange(0, text.length)
-                           options:NSStringEnumerationByWords
-                        usingBlock:^(NSString* _Nullable s, NSRange r, NSRange e, BOOL* stop) {
-                          (void)s; (void)r; (void)e; (void)stop;
-                          ++words;
-                        }];
-  return words;
-}
-
 BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString* __autoreleasing* outRest) {
   NSString* lower = input.lowercaseString;
   for (NSString* prefix in prefixes) {
@@ -86,7 +79,6 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
       NSUInteger idx = prefix.length;
       if (idx < input.length) {
         unichar boundary = [input characterAtIndex:idx];
-        // Require a word/punctuation boundary so "hey slateboard" does not trigger.
         if ([[NSCharacterSet alphanumericCharacterSet] characterIsMember:boundary]) continue;
       }
       NSString* tail = [input substringFromIndex:idx];
@@ -103,21 +95,25 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 
 @interface SlateVoiceSearch () <SFSpeechRecognizerDelegate> {
   NSUInteger _sessionId;
+  NSUInteger _segmentGen;
   BOOL _active;
-  BOOL _finalizing;
+  BOOL _stopping;
   BOOL _preferOnDevice;
+  BOOL _forceOnDevice;
   BOOL _triedOnDeviceFallback;
+  NSInteger _consecutiveEmptyErrors;
   NSArray<NSString*>* _contextualHints;
+  NSString* _committedPrefix;
+  NSString* _currentSegment;
   SFSpeechRecognizer* _recognizer;
   SFSpeechAudioBufferRecognitionRequest* _recognitionRequest;
   SFSpeechRecognitionTask* _recognitionTask;
   AVAudioEngine* _audioEngine;
   std::shared_ptr<VoiceTapState> _tapState;
-  NSTimer* _endpointTimer;
-  NSTimer* _finalizeTimer;
+  NSTimer* _idleGuardTimer;
+  NSTimer* _stopGraceTimer;
   double _startTime;
-  double _lastTranscriptTime;
-  NSString* _latestTranscript;
+  double _lastSpeechActivityTime;
   id _audioConfigObserver;
 }
 @end
@@ -133,7 +129,15 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 }
 
 - (NSString*)latestTranscript {
-  return _latestTranscript;
+  return [SlateVoiceSearch joinPrefix:_committedPrefix withSegment:_currentSegment];
+}
+
++ (NSString*)joinPrefix:(NSString*)prefix withSegment:(NSString*)segment {
+  NSString* p = [prefix stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  NSString* s = [segment stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  if (!p.length) return s;
+  if (!s.length) return p;
+  return [[p stringByAppendingString:@" "] stringByAppendingString:s];
 }
 
 + (NSString*)normalizeSpokenTranscript:(NSString*)raw sendToAI:(BOOL*)outSendToAI {
@@ -197,21 +201,26 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 }
 
 - (void)startWithPreferOnDevice:(BOOL)preferOnDevice
+                  initialPrefix:(NSString*)initialPrefix
                 contextualHints:(NSArray<NSString*>*)hints {
   if (_active) {
     [self cancel];
   }
 
   ++_sessionId;
+  ++_segmentGen;
   const NSUInteger mine = _sessionId;
   _active = YES;
-  _finalizing = NO;
+  _stopping = NO;
   _preferOnDevice = preferOnDevice;
+  _forceOnDevice = preferOnDevice;
   _triedOnDeviceFallback = NO;
+  _consecutiveEmptyErrors = 0;
   _contextualHints = [hints copy];
-  _latestTranscript = nil;
+  _committedPrefix = [initialPrefix stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  _currentSegment = @"";
   _startTime = CACurrentMediaTime();
-  _lastTranscriptTime = 0.0;
+  _lastSpeechActivityTime = _startTime;
 
   if (self.onStateChanged) self.onStateChanged(YES, @"Starting mic…");
 
@@ -249,7 +258,7 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 - (void)ensureSpeechAuthorizationForSession:(NSUInteger)mine {
   SFSpeechRecognizerAuthorizationStatus speechStatus = [SFSpeechRecognizer authorizationStatus];
   if (speechStatus == SFSpeechRecognizerAuthorizationStatusAuthorized) {
-    [self beginAudioCaptureForSession:mine forceOnDevice:_preferOnDevice];
+    [self beginAudioCaptureForSession:mine];
     return;
   }
   if (speechStatus == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
@@ -264,7 +273,7 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
                           settingsURL:@"x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"];
           return;
         }
-        [strongSelf beginAudioCaptureForSession:mine forceOnDevice:strongSelf->_preferOnDevice];
+        [strongSelf beginAudioCaptureForSession:mine];
       });
     }];
     return;
@@ -274,8 +283,8 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
             settingsURL:@"x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"];
 }
 
-- (void)beginAudioCaptureForSession:(NSUInteger)mine forceOnDevice:(BOOL)forceOnDevice {
-  if (!_active || _sessionId != mine) return;
+- (void)beginAudioCaptureForSession:(NSUInteger)mine {
+  if (!_active || _stopping || _sessionId != mine) return;
 
   [self tearDownAudioAndTaskKeepingActive:YES];
 
@@ -291,30 +300,6 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
   }
   recognizer.delegate = self;
   _recognizer = recognizer;
-
-  SFSpeechAudioBufferRecognitionRequest* request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
-  request.shouldReportPartialResults = YES;
-  request.taskHint = SFSpeechRecognitionTaskHintSearch;
-  if (@available(macOS 13.0, *)) {
-    request.addsPunctuation = YES;
-  }
-  if (forceOnDevice && recognizer.supportsOnDeviceRecognition) {
-    request.requiresOnDeviceRecognition = YES;
-  } else {
-    request.requiresOnDeviceRecognition = NO;
-  }
-
-  // Merge default web/Slate vocabulary with dynamic contextual hints (open tabs & bookmarks).
-  NSMutableOrderedSet<NSString*>* vocab = [NSMutableOrderedSet orderedSetWithArray:DefaultVoiceContextualStrings()];
-  for (NSString* hint in _contextualHints) {
-    NSString* trimmed = [hint stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (trimmed.length >= 2 && trimmed.length <= 42) {
-      [vocab addObject:trimmed];
-      if (vocab.count >= 80) break;
-    }
-  }
-  request.contextualStrings = vocab.array;
-  _recognitionRequest = request;
 
   AVAudioEngine* engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode* inputNode = nil;
@@ -340,6 +325,7 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
   _tapState = tapState;
   _audioEngine = engine;
   _startTime = CACurrentMediaTime();
+  _lastSpeechActivityTime = _startTime;
 
   __weak SlateVoiceSearch* weakSelf = self;
   @try {
@@ -351,7 +337,15 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
                          block:^(AVAudioPCMBuffer* _Nonnull buffer, AVAudioTime* _Nonnull when) {
                            (void)when;
                            if (!tapState->accepting.load(std::memory_order_acquire)) return;
-                           [request appendAudioPCMBuffer:buffer];
+
+                           SFSpeechAudioBufferRecognitionRequest* req = nil;
+                           {
+                             std::lock_guard<std::mutex> lock(tapState->requestMutex);
+                             req = tapState->currentRequest;
+                           }
+                           if (req) {
+                             [req appendAudioPCMBuffer:buffer];
+                           }
 
                            const AVAudioFrameCount n = buffer.frameLength;
                            const AVAudioChannelCount chCount = buffer.format.channelCount;
@@ -418,7 +412,7 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
                              tapState->lastLevelEmitTime.store(now, std::memory_order_relaxed);
                              dispatch_async(dispatch_get_main_queue(), ^{
                                SlateVoiceSearch* strongSelf = weakSelf;
-                               if (!strongSelf || !strongSelf->_active || strongSelf->_finalizing || strongSelf->_sessionId != mine) return;
+                               if (!strongSelf || !strongSelf->_active || strongSelf->_stopping || strongSelf->_sessionId != mine) return;
                                if (strongSelf.onAudioLevel) strongSelf.onAudioLevel((CGFloat)smoothed);
                              });
                            }
@@ -457,135 +451,184 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
                 (void)note;
                 SlateVoiceSearch* strongSelf = weakSelf;
                 if (!strongSelf || !strongSelf->_active || strongSelf->_sessionId != mine) return;
-                if (strongSelf->_latestTranscript.length) {
-                  [strongSelf finishAndSubmit];
-                } else {
-                  [strongSelf cancel];
-                }
+                [strongSelf stopListening];
               }];
 
-  _recognitionTask = [recognizer recognitionTaskWithRequest:request
-                                              resultHandler:^(SFSpeechRecognitionResult* _Nullable result,
-                                                              NSError* _Nullable error) {
+  [self startRecognitionSegmentForSession:mine];
+
+  // Safety ceiling only: stops mic cleanly (without submitting) if left completely silent for 90s.
+  _idleGuardTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                     target:self
+                                                   selector:@selector(checkIdleSafetyCeiling:)
+                                                   userInfo:@(mine)
+                                                    repeats:YES];
+  [[NSRunLoop mainRunLoop] addTimer:_idleGuardTimer forMode:NSRunLoopCommonModes];
+
+  if (self.onStateChanged) self.onStateChanged(YES, @"Listening…");
+}
+
+- (void)startRecognitionSegmentForSession:(NSUInteger)mine {
+  if (!_active || _stopping || _sessionId != mine || !_recognizer || !_tapState) return;
+
+  ++_segmentGen;
+  const NSUInteger segGen = _segmentGen;
+
+  // Tear down any previous segment request/task cleanly before swapping.
+  if (_tapState) {
+    std::lock_guard<std::mutex> lock(_tapState->requestMutex);
+    _tapState->currentRequest = nil;
+  }
+  if (_recognitionRequest) {
+    [_recognitionRequest endAudio];
+    _recognitionRequest = nil;
+  }
+  if (_recognitionTask) {
+    [_recognitionTask cancel];
+    _recognitionTask = nil;
+  }
+  _currentSegment = @"";
+
+  SFSpeechAudioBufferRecognitionRequest* request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
+  request.shouldReportPartialResults = YES;
+  request.taskHint = SFSpeechRecognitionTaskHintSearch;
+  if (@available(macOS 13.0, *)) {
+    request.addsPunctuation = YES;
+  }
+  request.requiresOnDeviceRecognition = (_forceOnDevice && _recognizer.supportsOnDeviceRecognition);
+
+  NSMutableOrderedSet<NSString*>* vocab = [NSMutableOrderedSet orderedSetWithArray:DefaultVoiceContextualStrings()];
+  for (NSString* hint in _contextualHints) {
+    NSString* trimmed = [hint stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length >= 2 && trimmed.length <= 42) {
+      [vocab addObject:trimmed];
+      if (vocab.count >= 80) break;
+    }
+  }
+  request.contextualStrings = vocab.array;
+  _recognitionRequest = request;
+
+  {
+    std::lock_guard<std::mutex> lock(_tapState->requestMutex);
+    _tapState->currentRequest = request;
+  }
+
+  __weak SlateVoiceSearch* weakSelf = self;
+  _recognitionTask = [_recognizer recognitionTaskWithRequest:request
+                                               resultHandler:^(SFSpeechRecognitionResult* _Nullable result,
+                                                               NSError* _Nullable error) {
     dispatch_async(dispatch_get_main_queue(), ^{
       SlateVoiceSearch* strongSelf = weakSelf;
-      if (!strongSelf || !strongSelf->_active || strongSelf->_sessionId != mine) return;
+      if (!strongSelf || !strongSelf->_active || strongSelf->_sessionId != mine || strongSelf->_segmentGen != segGen) {
+        return;
+      }
 
       if (result) {
         NSString* formatted = [result.bestTranscription.formattedString
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (formatted.length > 0) {
-          BOOL changed = ![formatted isEqualToString:strongSelf->_latestTranscript ?: @""];
-          strongSelf->_latestTranscript = [formatted copy];
-          if (changed) {
-            strongSelf->_lastTranscriptTime = CACurrentMediaTime();
-            if (!strongSelf->_finalizing && strongSelf.onPartialTranscript) {
-              strongSelf.onPartialTranscript(formatted);
-            }
+          strongSelf->_consecutiveEmptyErrors = 0;
+          strongSelf->_lastSpeechActivityTime = CACurrentMediaTime();
+          BOOL changed = ![formatted isEqualToString:strongSelf->_currentSegment ?: @""];
+          strongSelf->_currentSegment = [formatted copy];
+          if (changed && strongSelf.onTranscriptUpdated) {
+            strongSelf.onTranscriptUpdated([strongSelf latestTranscript]);
           }
         }
         if (result.isFinal) {
-          [strongSelf completeSubmissionIfAvailable];
+          if (strongSelf->_stopping) {
+            [strongSelf finishStopWithCurrentTranscript];
+          } else {
+            // Apple ended this recognition segment (e.g. long thinking pause or 60s task window).
+            // Preserve everything spoken so far and seamlessly open the next segment without submitting!
+            strongSelf->_committedPrefix = [[strongSelf latestTranscript] copy];
+            strongSelf->_currentSegment = @"";
+            [strongSelf startRecognitionSegmentForSession:mine];
+          }
           return;
         }
       }
 
       if (error) {
-        // If we already captured words, commit them cleanly instead of discarding on a trailing recognizer error.
-        if (strongSelf->_latestTranscript.length > 0) {
-          [strongSelf completeSubmissionIfAvailable];
+        if (strongSelf->_stopping) {
+          [strongSelf finishStopWithCurrentTranscript];
           return;
         }
 
         const NSInteger code = error.code;
-        const BOOL isCancelOrNoSpeech = (code == 216 || code == 209 || code == 1110 || code == 203);
+        const BOOL isSilenceOrSegmentReset = (code == 203 || code == 1110 || code == 216 || code == 209 || code == 301);
+
+        // If we already captured words in this segment, fold them into prefix and keep listening smoothly!
+        if (strongSelf->_currentSegment.length > 0) {
+          strongSelf->_committedPrefix = [[strongSelf latestTranscript] copy];
+          strongSelf->_currentSegment = @"";
+          strongSelf->_consecutiveEmptyErrors = 0;
+          [strongSelf startRecognitionSegmentForSession:mine];
+          return;
+        }
 
         // Transparently fall back once to on-device recognition when network recognition fails offline.
-        if (!isCancelOrNoSpeech && !strongSelf->_triedOnDeviceFallback && !forceOnDevice &&
+        if (!isSilenceOrSegmentReset && !strongSelf->_triedOnDeviceFallback && !strongSelf->_forceOnDevice &&
             strongSelf->_recognizer.supportsOnDeviceRecognition) {
           strongSelf->_triedOnDeviceFallback = YES;
-          [strongSelf beginAudioCaptureForSession:mine forceOnDevice:YES];
+          strongSelf->_forceOnDevice = YES;
+          [strongSelf startRecognitionSegmentForSession:mine];
           return;
         }
 
-        if (isCancelOrNoSpeech) {
-          [strongSelf cancel];
+        // Apple's recognizer fires "No speech detected" (1110 / 203) if the user pauses silently to think.
+        // Keep the mic open cleanly so they can resume speaking whenever they're ready!
+        if (isSilenceOrSegmentReset) {
+          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SlateVoiceSearch* s2 = weakSelf;
+            if (!s2 || !s2->_active || s2->_stopping || s2->_sessionId != mine || s2->_segmentGen != segGen) return;
+            [s2 startRecognitionSegmentForSession:mine];
+          });
           return;
         }
 
-        [strongSelf failWithMessage:error.localizedDescription ?: @"Voice recognition encountered an error."
-                    suggestSettings:NO
-                        settingsURL:nil];
+        strongSelf->_consecutiveEmptyErrors += 1;
+        if (strongSelf->_consecutiveEmptyErrors >= 2) {
+          [strongSelf failWithMessage:error.localizedDescription ?: @"Voice recognition encountered an error."
+                      suggestSettings:NO
+                          settingsURL:nil];
+        } else {
+          [strongSelf startRecognitionSegmentForSession:mine];
+        }
       }
     });
   }];
-
-  _endpointTimer = [NSTimer scheduledTimerWithTimeInterval:0.15
-                                                    target:self
-                                                  selector:@selector(checkEndpointing:)
-                                                  userInfo:@(mine)
-                                                   repeats:YES];
-  [[NSRunLoop mainRunLoop] addTimer:_endpointTimer forMode:NSRunLoopCommonModes];
-
-  if (self.onStateChanged) self.onStateChanged(YES, @"Listening…");
 }
 
-- (void)checkEndpointing:(NSTimer*)timer {
+- (void)checkIdleSafetyCeiling:(NSTimer*)timer {
   NSUInteger mine = [timer.userInfo unsignedIntegerValue];
-  if (!_active || _finalizing || _sessionId != mine) return;
+  if (!_active || _stopping || _sessionId != mine) return;
 
   const double now = CACurrentMediaTime();
   const double lastVoice = _tapState ? _tapState->lastVoiceTime.load(std::memory_order_relaxed) : 0.0;
+  const double lastActivity = std::fmax(_lastSpeechActivityTime, lastVoice);
 
-  if (_latestTranscript.length == 0) {
-    // Wait up to 6.5s for initial speech, or 4.0s after an unrecognized non-speech sound.
-    if (lastVoice == 0.0 && (now - _startTime) >= 6.5) {
-      [self cancel];
-    } else if (lastVoice > 0.0 && (now - lastVoice) >= 4.0 && (now - _startTime) >= 4.5) {
-      [self cancel];
-    }
-    return;
-  }
-
-  const double sinceTranscript = _lastTranscriptTime > 0.0 ? (now - _lastTranscriptTime) : 0.0;
-  const double sinceVoice = lastVoice > 0.0 ? (now - lastVoice) : sinceTranscript;
-
-  // Hard cap: even in a noisy room, submit 2.6s after the last recognized word update.
-  if (sinceTranscript >= 2.6) {
-    [self finishAndSubmit];
-    return;
-  }
-
-  // Adaptive end-of-speech pause: snappy for 1-2 word sites/commands or completed questions,
-  // slightly more forgiving for multi-word queries so users can pause naturally mid-sentence.
-  const NSUInteger words = WordCount(_latestTranscript);
-  const BOOL hasTerminalPunct = [_latestTranscript hasSuffix:@"?"] || [_latestTranscript hasSuffix:@"!"];
-  const double requiredSilence = (words <= 2 || hasTerminalPunct) ? 1.20 : 1.55;
-
-  if (sinceTranscript >= requiredSilence && sinceVoice >= (requiredSilence * 0.85)) {
-    [self finishAndSubmit];
+  // Only stop automatically if left completely silent for 90 seconds (and never auto-submit).
+  if (now - lastActivity >= 90.0) {
+    [self stopListening];
   }
 }
 
-- (void)finishAndSubmit {
-  if (!_active || _finalizing) return;
+- (void)stopListening {
+  if (!_active || _stopping) return;
 
-  if (_latestTranscript.length == 0) {
-    [self cancel];
-    return;
-  }
-
-  _finalizing = YES;
+  _stopping = YES;
   const NSUInteger mine = _sessionId;
 
-  if (_endpointTimer) {
-    [_endpointTimer invalidate];
-    _endpointTimer = nil;
+  if (_idleGuardTimer) {
+    [_idleGuardTimer invalidate];
+    _idleGuardTimer = nil;
   }
 
   // Stop audio capture immediately so macOS clears the mic indicator right away.
   if (_tapState) {
     _tapState->accepting.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(_tapState->requestMutex);
+    _tapState->currentRequest = nil;
   }
   if (_audioConfigObserver) {
     [NSNotificationCenter.defaultCenter removeObserver:_audioConfigObserver];
@@ -601,34 +644,27 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 
   if (self.onAudioLevel) self.onAudioLevel(0.0);
 
-  // Give Apple's recognizer up to 160ms to deliver a refined final hypothesis after endAudio.
+  // Brief 120ms grace window for Apple to flush the last trailing word into the omnibox, then stop cleanly.
   __weak SlateVoiceSearch* weakSelf = self;
-  _finalizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.16
-                                                   repeats:NO
-                                                     block:^(NSTimer* _Nonnull t) {
+  _stopGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.12
+                                                    repeats:NO
+                                                      block:^(NSTimer* _Nonnull t) {
     (void)t;
     SlateVoiceSearch* strongSelf = weakSelf;
     if (!strongSelf || !strongSelf->_active || strongSelf->_sessionId != mine) return;
-    [strongSelf completeSubmissionIfAvailable];
+    [strongSelf finishStopWithCurrentTranscript];
   }];
-  [[NSRunLoop mainRunLoop] addTimer:_finalizeTimer forMode:NSRunLoopCommonModes];
+  [[NSRunLoop mainRunLoop] addTimer:_stopGraceTimer forMode:NSRunLoopCommonModes];
 }
 
-- (void)completeSubmissionIfAvailable {
+- (void)finishStopWithCurrentTranscript {
   if (!_active) return;
-  NSString* raw = [_latestTranscript copy];
+  NSString* finalCombined = [[self latestTranscript] copy] ?: @"";
   [self tearDownAudioAndTaskKeepingActive:NO];
 
   if (self.onAudioLevel) self.onAudioLevel(0.0);
   if (self.onStateChanged) self.onStateChanged(NO, nil);
-
-  if (raw.length > 0 && self.onFinalTranscript) {
-    BOOL sendToAI = NO;
-    NSString* cleaned = [SlateVoiceSearch normalizeSpokenTranscript:raw sendToAI:&sendToAI];
-    if (cleaned.length > 0 || sendToAI) {
-      self.onFinalTranscript(cleaned, sendToAI);
-    }
-  }
+  if (self.onDidStop) self.onDidStop(finalCombined);
 }
 
 - (void)cancel {
@@ -653,22 +689,28 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 - (void)tearDownAudioAndTaskKeepingActive:(BOOL)keepActive {
   if (!keepActive) {
     ++_sessionId;
+    ++_segmentGen;
     _active = NO;
-    _finalizing = NO;
-    _latestTranscript = nil;
+    _stopping = NO;
+    _committedPrefix = nil;
+    _currentSegment = nil;
     _contextualHints = nil;
   }
 
-  if (_endpointTimer) {
-    [_endpointTimer invalidate];
-    _endpointTimer = nil;
+  if (_idleGuardTimer) {
+    [_idleGuardTimer invalidate];
+    _idleGuardTimer = nil;
   }
-  if (_finalizeTimer) {
-    [_finalizeTimer invalidate];
-    _finalizeTimer = nil;
+  if (_stopGraceTimer) {
+    [_stopGraceTimer invalidate];
+    _stopGraceTimer = nil;
   }
   if (_tapState) {
     _tapState->accepting.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(_tapState->requestMutex);
+      _tapState->currentRequest = nil;
+    }
     _tapState.reset();
   }
   if (_audioConfigObserver) {
@@ -697,13 +739,9 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
 
 - (void)speechRecognizer:(SFSpeechRecognizer*)speechRecognizer availabilityDidChange:(BOOL)available {
   (void)speechRecognizer;
-  if (!available && _active && !_finalizing) {
+  if (!available && _active && !_stopping) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (self->_latestTranscript.length) {
-        [self finishAndSubmit];
-      } else {
-        [self cancel];
-      }
+      [self stopListening];
     });
   }
 }

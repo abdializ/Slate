@@ -137,7 +137,7 @@ static NSUInteger CharacterCount(NSString* text) {
  _voiceBtn.target=self;
  _voiceBtn.action=@selector(voiceButtonClicked:);
  _voiceBtn.hidden=YES;
- _voiceBtn.toolTip=@"Voice Search (say \"Hey Slate\" for AI)";
+ _voiceBtn.toolTip=@"Voice input (Return for Google, ⇧Return for Slate AI)";
  [_voiceBtn setAccessibilityLabel:@"Voice search"];
  [self addSubview:_voiceBtn];
  __weak SlateOmniboxCard* weakSelf=self;
@@ -167,7 +167,7 @@ static NSUInteger CharacterCount(NSString* text) {
 - (void)setVoiceListening:(BOOL)listening statusHint:(NSString*)statusHint {
  _voiceListening=listening;
  _voiceStatusHint=[statusHint copy];
- _voiceBtn.toolTip=listening ? @"Stop listening and search (Esc to cancel)" : @"Voice Search (say \"Hey Slate\" for AI)";
+ _voiceBtn.toolTip=listening ? @"Stop listening (Return for Google, ⇧Return for Slate AI)" : @"Voice input (Return for Google, ⇧Return for Slate AI)";
  [_voiceBtn setAccessibilityLabel:listening ? @"Stop voice search" : @"Voice search"];
  [CATransaction begin];
  [CATransaction setDisableActions:YES];

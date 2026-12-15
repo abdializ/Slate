@@ -868,7 +868,6 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(copy) NSString* homeSignature;
 @property(strong) SlateVoiceSearch* voiceSearch;
 @property(weak) SlateOmniboxCard* voiceTargetCard;
-@property BOOL voiceForceAI;
 @property(strong) SlateDownloadButton* downloadButton;
 @property(strong) NSLayoutConstraint* downloadTrailingTitle;
 @property(strong) NSLayoutConstraint* downloadCenterTitle;
@@ -16888,6 +16887,10 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   prompt = [[prompt substringFromIndex:4] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
  } else if([lower hasPrefix:@"? "]) {
   prompt = [[prompt substringFromIndex:2] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ } else {
+  BOOL wakeAI = NO;
+  NSString* stripped = [SlateVoiceSearch normalizeSpokenTranscript:prompt sendToAI:&wakeAI];
+  if(wakeAI) prompt = stripped;
  }
  NSString* title = prompt.length ? (prompt.length > 42 ? [[prompt substringToIndex:42] stringByAppendingString:@"…"] : prompt) : @"Slate AI";
  const auto cur = model.selected();
@@ -18262,8 +18265,14 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  NSString* trimmedQ = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
  if(trimmedQ.length >= 2 && ![trimmedQ containsString:@"://"]) {
   NSString* lowerQ = trimmedQ.lowercaseString;
-  const BOOL explicitAI = [lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "];
-  NSString* aiPrompt = explicitAI ? [[trimmedQ substringFromIndex:( [lowerQ hasPrefix:@"@ai "] ? 4 : 2 )] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : trimmedQ;
+  BOOL voiceWakeAI = NO;
+  NSString* voicePrompt = [SlateVoiceSearch normalizeSpokenTranscript:trimmedQ sendToAI:&voiceWakeAI];
+  const BOOL explicitAI = [lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "] || voiceWakeAI;
+  NSString* aiPrompt = voiceWakeAI
+   ? voicePrompt
+   : (([lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "])
+      ? [[trimmedQ substringFromIndex:([lowerQ hasPrefix:@"@ai "] ? 4 : 2)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+      : trimmedQ);
   if(aiPrompt.length) {
    NSString* encoded = [aiPrompt stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @"";
    NSString* aiUrl = [@"slate://chat?q=" stringByAppendingString:encoded];
@@ -19882,55 +19891,19 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [self.voiceTargetCard setVoiceListening:NO statusHint:nil];
   self.voiceTargetCard = nil;
  }
- self.voiceForceAI = NO;
 }
 - (void)cancelVoiceForOmniboxCard:(SlateOmniboxCard*)card {
  if (!card || self.voiceTargetCard == card) {
   [self stopVoiceSearch];
  }
 }
-- (void)submitVoiceTranscript:(NSString*)transcript sendToAI:(BOOL)sendToAI forCard:(SlateOmniboxCard*)card {
- NSString* trimmed = [transcript stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
- SlateOmniboxCard* activeCard = card ?: self.homeBoard.omniboxCard;
- if (sendToAI) {
-  activeCard.searchSite = nil;
-  [activeCard setText:@"" selectAll:NO];
-  [self hideSuggestions];
-  [self dismissOmniboxOverlay];
-  [self openSlateAIChatTabWithPrompt:trimmed];
-  return;
- }
- if (!trimmed.length) return;
- const auto target = ResolveSearchAddress(trimmed.UTF8String ?: "", YES, activeCard.searchSite[@"template"]);
- if (target.kind == slate::InputKind::Invalid || target.url.empty()) {
-  [activeCard shake];
-  return;
- }
- SlateDetachedTabWindow* detached = [self detachedTabForWindow:activeCard.window];
- activeCard.searchSite = nil;
- [activeCard setText:@"" selectAll:NO];
- [self hideSuggestions];
- [self dismissOmniboxOverlay];
- if (detached) {
-  [self navigateDetachedTab:detached.tabId toURL:target.url];
- } else {
-  self.address.stringValue = Text(target.url);
-  [self navigate:nil];
- }
-}
 - (void)toggleVoiceForOmniboxCard:(SlateOmniboxCard*)card {
  if (!card) return;
- const NSEventModifierFlags mods = NSApp.currentEvent.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
- const BOOL shiftHeld = (mods & NSEventModifierFlagShift) != 0;
 
  if (self.voiceSearch.active) {
   if (self.voiceTargetCard == card) {
-   if (shiftHeld) self.voiceForceAI = YES;
-   if (self.voiceSearch.latestTranscript.length > 0) {
-    [self.voiceSearch finishAndSubmit];
-   } else {
-    [self stopVoiceSearch];
-   }
+   // Stop listening cleanly without auto-submitting so the user chooses Google or Slate AI.
+   [self.voiceSearch stopListening];
    return;
   }
   [self stopVoiceSearch];
@@ -19941,7 +19914,6 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  }
 
  self.voiceTargetCard = card;
- self.voiceForceAI = shiftHeld;
 
  __weak SlateDelegate* weakSelf = self;
  __weak SlateOmniboxCard* weakCard = card;
@@ -19956,30 +19928,31 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   SlateOmniboxCard* c = weakCard;
   if (c) [c setVoiceAudioLevel:level];
  };
- self.voiceSearch.onPartialTranscript = ^(NSString* transcript) {
+ self.voiceSearch.onTranscriptUpdated = ^(NSString* transcript) {
   SlateDelegate* s = weakSelf;
   SlateOmniboxCard* c = weakCard;
   if (!s || !c) return;
   [c setText:transcript selectAll:NO];
   [s showSuggestionsForCard:c query:transcript];
  };
- self.voiceSearch.onFinalTranscript = ^(NSString* transcript, BOOL sendToAI) {
+ self.voiceSearch.onDidStop = ^(NSString* finalTranscript) {
   SlateDelegate* s = weakSelf;
   SlateOmniboxCard* c = weakCard;
-  if (!s) return;
-  const BOOL routeAI = sendToAI || s.voiceForceAI;
-  s.voiceForceAI = NO;
-  [s submitVoiceTranscript:transcript sendToAI:routeAI forCard:c];
+  if (!s || !c) return;
+  if (finalTranscript.length > 0) {
+   [c setText:finalTranscript selectAll:NO];
+   [s showSuggestionsForCard:c query:finalTranscript];
+   [c focusSelectingAll:NO];
+  }
  };
  self.voiceSearch.onError = ^(NSString* message, BOOL suggestSettings, NSString* settingsURL) {
   SlateDelegate* s = weakSelf;
   SlateOmniboxCard* c = weakCard;
   if (!s) return;
-  s.voiceForceAI = NO;
   NSAlert* alert = [[NSAlert alloc] init];
   alert.alertStyle = NSAlertStyleInformational;
-  alert.messageText = @"Voice Search Unavailable";
-  alert.informativeText = message ?: @"Could not start voice search.";
+  alert.messageText = @"Voice Input Unavailable";
+  alert.informativeText = message ?: @"Could not start voice input.";
   if (suggestSettings && settingsURL.length) {
    [alert addButtonWithTitle:@"Open System Settings"];
    [alert addButtonWithTitle:@"Cancel"];
@@ -20000,14 +19973,23 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   }
  };
 
- [card setText:@"" selectAll:NO];
- [self hideSuggestions];
+ // If existing text is present and not fully selected, continue dictating after it smoothly.
+ NSString* existing = [card.typedText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+ NSTextView* editor = [card.field.currentEditor isKindOfClass:NSTextView.class] ? (NSTextView*)card.field.currentEditor : nil;
+ BOOL allSelected = editor && card.field.stringValue.length > 0 && editor.selectedRange.length >= card.field.stringValue.length;
+ if (allSelected) {
+  existing = @"";
+  [card setText:@"" selectAll:NO];
+  [self hideSuggestions];
+ }
  [card focusSelectingAll:NO];
 
  const TabId curId = [self activeBrowserTab];
  const auto* curTab = model.find(curId);
  const BOOL isIncog = curTab && curTab->incognito;
- [self.voiceSearch startWithPreferOnDevice:isIncog contextualHints:[self voiceContextualHints]];
+ [self.voiceSearch startWithPreferOnDevice:isIncog
+                             initialPrefix:existing
+                           contextualHints:[self voiceContextualHints]];
 }
 - (void)controlTextDidChange:(NSNotification*)notification {
  if(notification.object!=self.address) return;

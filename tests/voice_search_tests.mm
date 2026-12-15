@@ -48,7 +48,16 @@ int main(void) {
     out = [SlateVoiceSearch normalizeSpokenTranscript:@"U.S." sendToAI:&ai];
     Check(!ai && [out isEqualToString:@"U.S."], "Abbreviation period preserved");
 
-    puts("PASS: voice search normalization, AI wake routing, and domain cleanup");
+    // 5. Multi-segment pause continuation joins prefix and next phrase cleanly
+    Check([[SlateVoiceSearch joinPrefix:@"what is the weather" withSegment:@"in Chicago"]
+              isEqualToString:@"what is the weather in Chicago"],
+          "Joining prefix and next spoken segment adds single space");
+    Check([[SlateVoiceSearch joinPrefix:@"" withSegment:@"best ramen"] isEqualToString:@"best ramen"],
+          "Empty prefix returns segment");
+    Check([[SlateVoiceSearch joinPrefix:@"best ramen" withSegment:@""] isEqualToString:@"best ramen"],
+          "Empty segment preserves existing prefix across pause");
+
+    puts("PASS: voice search normalization, AI wake routing, domain cleanup, and pause joining");
   }
   return 0;
 }
