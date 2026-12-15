@@ -133,6 +133,9 @@ FOUNDATION_EXPORT void SlateChatClearBrowsingMemory(void);
 /// Invoked when the user clicks a link in a response or opens chatgpt.com in a full browser tab.
 @property (nonatomic, copy, nullable) void (^onOpenInNewTab)(NSString *url);
 
+/// Optional browser-level site resolver for "open <site/bookmark>" commands (falls back to built-in parser).
+@property (nonatomic, copy, nullable) NSString * _Nullable (^onResolveDirectOpenURL)(NSString *prompt);
+
 /// Kept for source compatibility with Space data-store hooks (no WebView is created).
 @property (nonatomic, copy, nullable) WKWebsiteDataStore * _Nullable (^dataStoreProvider)(void);
 

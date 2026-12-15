@@ -43,6 +43,12 @@ NSDictionary<NSString*, NSString*>* KnownVoiceSiteMap(void) {
       @"github": @"github.com",
       @"google": @"google.com",
       @"gmail": @"mail.google.com",
+      @"google mail": @"mail.google.com",
+      @"google docs": @"docs.google.com",
+      @"google drive": @"drive.google.com",
+      @"google sheets": @"sheets.google.com",
+      @"google calendar": @"calendar.google.com",
+      @"google maps": @"maps.google.com",
       @"reddit": @"reddit.com",
       @"twitch": @"twitch.tv",
       @"netflix": @"netflix.com",
@@ -52,6 +58,7 @@ NSDictionary<NSString*, NSString*>* KnownVoiceSiteMap(void) {
       @"twitter": @"x.com",
       @"x": @"x.com",
       @"chatgpt": @"chatgpt.com",
+      @"openai": @"openai.com",
       @"gemini": @"gemini.google.com",
       @"figma": @"figma.com",
       @"amazon": @"amazon.com",
@@ -60,12 +67,145 @@ NSDictionary<NSString*, NSString*>* KnownVoiceSiteMap(void) {
       @"notion": @"notion.so",
       @"linear": @"linear.app",
       @"claude": @"claude.ai",
+      @"anthropic": @"anthropic.com",
       @"perplexity": @"perplexity.ai",
       @"apple": @"apple.com",
-      @"cnn": @"cnn.com"
+      @"icloud": @"icloud.com",
+      @"outlook": @"outlook.live.com",
+      @"cnn": @"cnn.com",
+      @"bbc": @"bbc.com",
+      @"nytimes": @"nytimes.com",
+      @"new york times": @"nytimes.com",
+      @"discord": @"discord.com",
+      @"slack": @"slack.com",
+      @"facebook": @"facebook.com",
+      @"tiktok": @"tiktok.com",
+      @"whatsapp": @"web.whatsapp.com",
+      @"hacker news": @"news.ycombinator.com",
+      @"stack overflow": @"stackoverflow.com",
+      @"peacock": @"peacocktv.com",
+      @"paramount plus": @"paramountplus.com",
+      @"disney plus": @"disneyplus.com",
+      @"hulu": @"hulu.com",
+      @"max": @"max.com",
+      @"vercel": @"vercel.com",
+      @"cloudflare": @"cloudflare.com",
+      @"supabase": @"supabase.com",
+      @"stripe": @"stripe.com",
+      @"chess": @"chess.com"
     };
   });
   return map;
+}
+
+NSString* CollapseSpokenDots(NSString* input) {
+  static NSRegularExpression* dotDomainRe = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    dotDomainRe = [NSRegularExpression
+        regularExpressionWithPattern:@"\\b([a-zA-Z0-9-]+)\\s+dot\\s+(com|org|net|io|ai|dev|edu|gov|co|app|gg|tv|me|us|uk|ca|so|to|xyz|news|live|fm|ly)\\b"
+                             options:NSRegularExpressionCaseInsensitive
+                               error:nil];
+  });
+  if (!dotDomainRe || !input.length) return input ?: @"";
+  return [dotDomainRe stringByReplacingMatchesInString:input
+                                               options:0
+                                                 range:NSMakeRange(0, input.length)
+                                          withTemplate:@"$1.$2"];
+}
+
+NSString* StripTrailingSentencePunctuation(NSString* input) {
+  NSString* text = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  while (text.length > 1) {
+    unichar c = [text characterAtIndex:text.length - 1];
+    if (c == '?' || c == '!') {
+      text = [[text substringToIndex:text.length - 1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+      continue;
+    }
+    if (c == '.' && ![text hasSuffix:@".."]) {
+      NSString* withoutDot = [text substringToIndex:text.length - 1];
+      BOOL looksLikeAbbrev = (withoutDot.length >= 2 && [withoutDot characterAtIndex:withoutDot.length - 2] == '.');
+      if (!looksLikeAbbrev) {
+        text = [withoutDot stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        continue;
+      }
+    }
+    break;
+  }
+  return text;
+}
+
+BOOL IsValidDomainHost(NSString* host) {
+  if (host.length < 3 || host.length > 253) return NO;
+  NSString* lower = host.lowercaseString;
+  if ([lower isEqualToString:@"localhost"]) return YES;
+  if ([lower hasPrefix:@"."] || [lower hasSuffix:@"."] || [lower containsString:@".."]) return NO;
+  NSArray<NSString*>* labels = [lower componentsSeparatedByString:@"."];
+  if (labels.count < 2) return NO;
+  NSCharacterSet* allowedLabel = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+  for (NSString* label in labels) {
+    if (!label.length || label.length > 63) return NO;
+    if ([label hasPrefix:@"-"] || [label hasSuffix:@"-"]) return NO;
+    if ([label rangeOfCharacterFromSet:allowedLabel.invertedSet].location != NSNotFound) return NO;
+  }
+  NSString* tld = labels.lastObject;
+  if (tld.length < 2 || tld.length > 24) return NO;
+  NSCharacterSet* letters = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz"];
+  if ([tld rangeOfCharacterFromSet:letters.invertedSet].location != NSNotFound) return NO;
+  return YES;
+}
+
+NSString* _Nullable NormalizeDirectURLToken(NSString* token) {
+  NSString* t = StripTrailingSentencePunctuation(token);
+  if (!t.length || [t rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
+    return nil;
+  }
+  NSString* lower = t.lowercaseString;
+  // Block non-HTTP(S) schemes explicitly.
+  NSRange colon = [lower rangeOfString:@":"];
+  if (colon.location != NSNotFound) {
+    BOOL hasHttp = [lower hasPrefix:@"https://"] || [lower hasPrefix:@"http://"];
+    BOOL looksLikeHostPort = !hasHttp && [lower rangeOfString:@"://"].location == NSNotFound &&
+                             colon.location > 0 && colon.location + 1 < lower.length &&
+                             [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:[lower characterAtIndex:colon.location + 1]];
+    if (!hasHttp && !looksLikeHostPort) return nil;
+  }
+
+  NSString* candidate = ([lower hasPrefix:@"https://"] || [lower hasPrefix:@"http://"])
+      ? t
+      : ([lower hasPrefix:@"localhost"] ? [@"http://" stringByAppendingString:t] : [@"https://" stringByAppendingString:t]);
+  NSURLComponents* comps = [NSURLComponents componentsWithString:candidate];
+  if (!comps || !comps.host.length || comps.user.length || comps.password.length) return nil;
+  if (!IsValidDomainHost(comps.host)) return nil;
+  // Preserve lowercase scheme and host while keeping path case intact.
+  comps.scheme = comps.scheme.lowercaseString;
+  comps.host = comps.host.lowercaseString;
+  return comps.URL.absoluteString;
+}
+
+NSString* StripTrailingNavFiller(NSString* input) {
+  NSString* text = StripTrailingSentencePunctuation(input);
+  NSArray<NSString*>* suffixes = @[
+    @"in a new tab", @"in new tab", @"in slate", @"for me", @"right now",
+    @"please", @"website", @"webpage", @"site", @"page", @"now"
+  ];
+  BOOL changed = YES;
+  while (changed && text.length) {
+    changed = NO;
+    NSString* lower = text.lowercaseString;
+    for (NSString* suf in suffixes) {
+      if (lower.length > suf.length + 1 && [lower hasSuffix:suf]) {
+        NSUInteger cut = text.length - suf.length;
+        unichar prev = [text characterAtIndex:cut - 1];
+        if (![[NSCharacterSet alphanumericCharacterSet] characterIsMember:prev]) {
+          text = StripTrailingSentencePunctuation([text substringToIndex:cut]);
+          changed = YES;
+          break;
+        }
+      }
+    }
+  }
+  return text;
 }
 
 BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString* __autoreleasing* outRest) {
@@ -158,20 +298,7 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
   }
 
   // 2. Collapse spoken domains like "reddit dot com" -> "reddit.com".
-  static NSRegularExpression* dotDomainRe = nil;
-  static dispatch_once_t onceToken;
-  dispatch_once(&onceToken, ^{
-    dotDomainRe = [NSRegularExpression
-        regularExpressionWithPattern:@"\\b([a-zA-Z0-9-]+)\\s+dot\\s+(com|org|net|io|ai|dev|edu|gov|co|app|gg|tv)\\b"
-                             options:NSRegularExpressionCaseInsensitive
-                               error:nil];
-  });
-  if (dotDomainRe) {
-    text = [dotDomainRe stringByReplacingMatchesInString:text
-                                                 options:0
-                                                   range:NSMakeRange(0, text.length)
-                                            withTemplate:@"$1.$2"];
-  }
+  text = CollapseSpokenDots(text);
 
   // 3. Strip lone trailing period from dictation (preserves "?", "!", "...", and abbreviations like "U.S.").
   if (text.length > 1 && [text hasSuffix:@"."] && ![text hasSuffix:@".."]) {
@@ -198,6 +325,106 @@ BOOL StripLeadingPrefix(NSString* input, NSArray<NSString*>* prefixes, NSString*
   }
 
   return text;
+}
+
++ (nullable NSString*)extractOpenTargetPhrase:(NSString*)raw {
+  NSString* text = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  if (!text.length || text.length > 160) return nil;
+
+  // Strip optional assistant / polite conversational wrappers.
+  NSString* rest = text;
+  NSArray<NSString*>* assistantPrefixes = @[
+    @"hey slate ai", @"hey, slate ai", @"ask slate ai",
+    @"hey slate", @"hey, slate", @"okay slate", @"ok slate",
+    @"ask slate", @"slate ai", @"slate"
+  ];
+  NSString* afterAssist = nil;
+  if (StripLeadingPrefix(rest, assistantPrefixes, &afterAssist) && afterAssist.length) {
+    rest = afterAssist;
+  }
+
+  NSArray<NSString*>* politePrefixes = @[
+    @"can you please", @"could you please", @"would you please", @"will you please",
+    @"can you just", @"could you just", @"please just",
+    @"can you", @"could you", @"would you", @"will you",
+    @"please", @"i want to", @"i'd like to", @"i would like to", @"let's", @"just"
+  ];
+  for (int pass = 0; pass < 2; ++pass) {
+    NSString* afterPolite = nil;
+    if (StripLeadingPrefix(rest, politePrefixes, &afterPolite) && afterPolite.length) {
+      rest = afterPolite;
+    } else {
+      break;
+    }
+  }
+
+  NSArray<NSString*>* navVerbs = @[
+    @"open up", @"open", @"go to", @"goto", @"navigate to",
+    @"take me to", @"bring up", @"pull up", @"visit", @"launch", @"load", @"head to"
+  ];
+  NSString* target = nil;
+  if (!StripLeadingPrefix(rest, navVerbs, &target) || !target.length) {
+    return nil;
+  }
+
+  target = StripTrailingNavFiller(target);
+  if (!target.length) return nil;
+
+  // Reject compound multi-action requests like "open x.com and summarize my feed".
+  NSString* lowerTarget = target.lowercaseString;
+  if ([lowerTarget containsString:@" and "] || [lowerTarget containsString:@" then "] ||
+      [lowerTarget containsString:@" to see "] || [lowerTarget containsString:@" to check "]) {
+    return nil;
+  }
+
+  return target;
+}
+
++ (nullable NSString*)directNavigationURLForCommand:(NSString*)raw {
+  NSString* text = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  if (!text.length || text.length > 160) return nil;
+
+  // Path 1: Explicit open/navigate command ("open x.com", "can you open youtube?", "go to github.com/foo").
+  NSString* target = [self extractOpenTargetPhrase:text];
+  if (target.length) {
+    NSString* collapsed = CollapseSpokenDots(target);
+    NSString* direct = NormalizeDirectURLToken(collapsed);
+    if (direct.length) return direct;
+
+    // Strip optional leading "the " / "my " for known site names ("open my github", "open the youtube").
+    NSString* siteKey = collapsed.lowercaseString;
+    NSString* afterArticle = nil;
+    if (StripLeadingPrefix(siteKey, @[@"the", @"my"], &afterArticle) && afterArticle.length) {
+      NSString* directAfterArticle = NormalizeDirectURLToken(afterArticle);
+      if (directAfterArticle.length) return directAfterArticle;
+      siteKey = afterArticle.lowercaseString;
+    }
+    NSString* mapped = KnownVoiceSiteMap()[siteKey];
+    if (mapped.length) {
+      return [@"https://" stringByAppendingString:mapped];
+    }
+    return nil;
+  }
+
+  // Path 2: Bare spoken/typed domain ("x dot com", "X.com.", "reddit dot com").
+  NSString* collapsedBare = CollapseSpokenDots(text);
+  NSString* bareURL = NormalizeDirectURLToken(collapsedBare);
+  if (bareURL.length) return bareURL;
+
+  return nil;
+}
+
++ (BOOL)promptHasExplicitOpenIntent:(NSString*)raw {
+  if (!raw.length) return NO;
+  static NSRegularExpression* re = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    re = [NSRegularExpression
+        regularExpressionWithPattern:@"\\b(?:open(?:\\s+up)?|go\\s+to|goto|navigate\\s+to|take\\s+me\\s+to|pull\\s+up|bring\\s+up|visit|launch|load|head\\s+to)\\b"
+                             options:NSRegularExpressionCaseInsensitive
+                               error:nil];
+  });
+  return re && [re firstMatchInString:raw options:0 range:NSMakeRange(0, raw.length)] != nil;
 }
 
 - (void)startWithPreferOnDevice:(BOOL)preferOnDevice

@@ -17178,6 +17178,10 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   }
   [s openUrl:url incognito:NO];
  };
+ panel.onResolveDirectOpenURL = ^NSString*(NSString* prompt) {
+  SlateDelegate* s = weakSelf;
+  return s ? [s resolveDirectOpenURL:prompt] : [SlateVoiceSearch directNavigationURLForCommand:prompt];
+ };
  panel.onExtractActivePage = ^(void(^completion)(SlateChatPageContext*)) {
   SlateDelegate* s = weakSelf;
   if(!s) { if(completion) completion(nil); return; }
@@ -17940,6 +17944,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   if([self.address respondsToSelector:@selector(shake)]) [(id)self.address shake];
   return;
  }
+ if(NSString* directURL = [self resolveDirectOpenURL:text]) {
+  text = directURL;
+ }
  const auto decision=ResolveSearchAddress(text.UTF8String ?: "");
  if(decision.kind==slate::InputKind::Invalid || decision.url.empty()) {
   NSBeep();
@@ -18261,13 +18268,32 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 
  for(NSDictionary* offer in offers) [items addObject:[SlateSuggestion offer:offer]];
 
+ // Surface explicit "open <site>" or spoken domain commands (e.g. "open x.com", "x dot com") at Row 0.
+ NSString* directOpenURL = !activeScope ? [self resolveDirectOpenURL:query] : nil;
+ if(directOpenURL.length) {
+  NSURL* parsedDirect = [NSURL URLWithString:directOpenURL];
+  NSString* host = parsedDirect.host ?: directOpenURL;
+  if([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
+  SlateSuggestion* existingFirst = items.firstObject;
+  BOOL alreadyTopURL = existingFirst &&
+   (existingFirst.kind == SlateSuggestionKindURL || existingFirst.kind == SlateSuggestionKindOpen) &&
+   [[existingFirst.query lowercaseString] containsString:host.lowercaseString];
+  if(!alreadyTopURL) {
+   SlateSuggestion* openRow = [SlateSuggestion url:[@"Open " stringByAppendingString:host]
+                                          subtitle:directOpenURL
+                                             query:directOpenURL];
+   openRow.payload = @{@"kind": @"url", @"url": directOpenURL};
+   [items insertObject:openRow atIndex:0];
+  }
+ }
+
  // Always offer an immersive "Ask Slate AI" option for non-URL queries in the omnibox.
  NSString* trimmedQ = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
  if(trimmedQ.length >= 2 && ![trimmedQ containsString:@"://"]) {
   NSString* lowerQ = trimmedQ.lowercaseString;
   BOOL voiceWakeAI = NO;
   NSString* voicePrompt = [SlateVoiceSearch normalizeSpokenTranscript:trimmedQ sendToAI:&voiceWakeAI];
-  const BOOL explicitAI = [lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "] || voiceWakeAI;
+  const BOOL explicitAI = ([lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "] || voiceWakeAI) && !directOpenURL.length;
   NSString* aiPrompt = voiceWakeAI
    ? voicePrompt
    : (([lowerQ hasPrefix:@"@ai "] || [lowerQ hasPrefix:@"? "])
@@ -19834,6 +19860,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  }
 
  NSString* text=picked ? (picked.payload[@"url"] ?: picked.query) : (card.searchSite ? card.typedText : card.field.stringValue);
+ if(!picked && !card.searchSite && text.length) {
+  if(NSString* directURL = [self resolveDirectOpenURL:text]) text = directURL;
+ }
  if(!text.length && self.summoning) { [self dismissOmniboxOverlay]; return; }
  const auto target=ResolveSearchAddress(text.UTF8String ?: "",YES,picked.payload[@"url"] ? nil : card.searchSite[@"template"]);
  if(target.kind==slate::InputKind::Invalid || target.url.empty()) { [card shake]; return; }
@@ -19851,6 +19880,38 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 }
 - (void)submitOverlay:(SlateOmniboxOverlay*)overlay {
  [self submitOmniboxCard:overlay.card];
+}
+- (NSString*)resolveDirectOpenURL:(NSString*)raw {
+ NSString* direct = [SlateVoiceSearch directNavigationURLForCommand:raw];
+ if (direct.length) return direct;
+
+ // Fall back to matching a saved bookmark or open tab when the user says "open <site name>".
+ NSString* phrase = [SlateVoiceSearch extractOpenTargetPhrase:raw];
+ if (!phrase.length || phrase.length > 42) return nil;
+ NSString* needle = phrase.lowercaseString;
+ if ([needle hasPrefix:@"the "] && needle.length > 4) needle = [needle substringFromIndex:4];
+ if ([needle hasPrefix:@"my "] && needle.length > 3) needle = [needle substringFromIndex:3];
+
+ NSMutableArray<SlateBookmark*>* stack = [NSMutableArray arrayWithArray:[SlateBookmarks sharedStore].roots ?: @[]];
+ while (stack.count) {
+  SlateBookmark* node = stack.firstObject;
+  [stack removeObjectAtIndex:0];
+  if (node.isFolder) {
+   if (node.children.count) [stack addObjectsFromArray:node.children];
+   continue;
+  }
+  if (!node.url.length) continue;
+  NSString* lowerURL = node.url.lowercaseString;
+  if (![lowerURL hasPrefix:@"https://"] && ![lowerURL hasPrefix:@"http://"]) continue;
+  NSString* titleLower = [node.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+  if (titleLower.length && [titleLower isEqualToString:needle]) return node.url;
+  NSURL* u = [NSURL URLWithString:node.url];
+  NSString* host = u.host.lowercaseString;
+  if ([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
+  NSString* root = [[host componentsSeparatedByString:@"."] firstObject];
+  if (root.length >= 3 && [root isEqualToString:needle]) return node.url;
+ }
+ return nil;
 }
 - (NSArray<NSString*>*)voiceContextualHints {
  NSMutableOrderedSet<NSString*>* hints = [NSMutableOrderedSet orderedSet];

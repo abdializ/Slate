@@ -30,6 +30,17 @@ NS_ASSUME_NONNULL_BEGIN
 // Cleans spoken punctuation/URLs ("reddit dot com") and detects "Hey Slate / Ask Slate" AI prefixes.
 + (NSString*)normalizeSpokenTranscript:(NSString*)raw sendToAI:(nullable BOOL*)outSendToAI;
 
+// Resolves natural open/navigate commands ("open x.com", "can you open youtube?", "x dot com")
+// into a safe canonical http(s) URL, or returns nil for general searches/questions.
++ (nullable NSString*)directNavigationURLForCommand:(NSString*)raw;
+
+// Extracts the target phrase after an explicit open/visit verb (e.g. "open Blackboard" -> "Blackboard")
+// for optional bookmark/tab matching, or nil if the prompt is not a simple open command.
++ (nullable NSString*)extractOpenTargetPhrase:(NSString*)raw;
+
+// Returns YES if a user prompt contains an explicit request to open/visit a website.
++ (BOOL)promptHasExplicitOpenIntent:(NSString*)raw;
+
 @end
 
 NS_ASSUME_NONNULL_END
