@@ -16241,6 +16241,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  // FAST PATH: if the target tab is already loaded, flip page visibility IMMEDIATELY
  // before secondary chrome (extensions/zoom/pip/menus) so Tab Switch -> Shown is < 3ms!
  if(runtimes.contains(identifier)) {
+  if(self.chatPanel && self.chatPanel.fullPageMode) [self applyTabLayout:NO];
   if(!self.splitInstalling) [self presentWorkspacePages];
   if(previous != identifier && (getenv("SLATE_PERF_TRACE") || getenv("SLATE_BENCH_CLEAN"))) {
    fprintf(stderr, "SLATE_PERF tab_switch_ms=%.2f\n", (CACurrentMediaTime() - switchStart) * 1000.0);
@@ -16291,7 +16292,20 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  }
  const auto* incoming=model.find(identifier);
  [self updateZoomMenu];
+ if(incoming && incoming->url.rfind("slate://chat", 0) == 0) {
+  if(!self.splitInstalling) [self presentWorkspacePages];
+  [self ensureChatPanel];
+  [self.chatPanel updateActiveTabId:identifier
+                              title:incoming->title.empty() ? @"Slate AI" : Text(incoming->title)
+                                url:@"slate://chat"
+                            favicon:nil
+                          incognito:incoming->incognito];
+  [self applyTabLayout:NO];
+  [self scheduleRefresh]; [self scheduleSave];
+  return;
+ }
  if(incoming && incoming->url=="about:blank") {
+  if(self.chatPanel && self.chatPanel.fullPageMode) [self applyTabLayout:NO];
   if(!self.splitInstalling) [self presentWorkspacePages];
   if(previous != identifier && (getenv("SLATE_PERF_TRACE") || getenv("SLATE_BENCH_CLEAN"))) {
    fprintf(stderr, "SLATE_PERF tab_switch_ms=%.2f\n", (CACurrentMediaTime() - switchStart) * 1000.0);
@@ -16299,6 +16313,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [self scheduleRefresh]; [self scheduleSave];
   return;
  }
+ if(self.chatPanel && self.chatPanel.fullPageMode) [self applyTabLayout:NO];
  [self ensureRuntimeForTab:identifier];
  if(!self.splitInstalling) [self presentWorkspacePages];
  [self scheduleRefresh]; [self scheduleSave];
@@ -16841,6 +16856,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  [self ensureChatPanel];
  [self.chatPanel setPanelOpen:YES];
  [self.chatPanel updateActiveTabId:tid title:title url:@"slate://chat" favicon:nil incognito:NO];
+ [self applyTabLayout:NO];
  [self refresh];
  [self scheduleSave];
  [self.chatPanel submitPrompt:prompt];
@@ -17845,7 +17861,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  if(self.quitting || model.closing(model.selected())) return;
  NSString* text=[self.address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
  NSString* lowerText=text.lowercaseString;
- if([lowerText hasPrefix:@"slate://chat"] || [lowerText hasPrefix:@"@ai "] || [lowerText hasPrefix:@"? "]) {
+ NSEventModifierFlags navMods = NSApp.currentEvent.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+ const BOOL shiftOnly = (navMods & NSEventModifierFlagShift) != 0 && (navMods & NSEventModifierFlagCommand) == 0 && (navMods & NSEventModifierFlagOption) == 0 && (navMods & NSEventModifierFlagControl) == 0;
+ if([lowerText hasPrefix:@"slate://chat"] || [lowerText hasPrefix:@"@ai "] || [lowerText hasPrefix:@"? "] || (shiftOnly && text.length)) {
   [self hideSuggestions];
   [self dismissOmniboxOverlay];
   [self openSlateAIChatTabWithPrompt:text];
@@ -19682,6 +19700,17 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  BOOL hasShift=(modifiers & NSEventModifierFlagShift)!=0;
  BOOL hasOpt=(modifiers & NSEventModifierFlagOption)!=0 && !self.summoning;
  BOOL hasCtrl=(modifiers & NSEventModifierFlagControl)!=0 && !self.summoning;
+
+ // Shift+Return sends the query directly to a full-page Slate AI chat tab
+ if(hasShift && !hasCmd && !hasOpt && !hasCtrl && !card.searchSite) {
+  NSString* rawTyped=[card.typedText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if(rawTyped.length) {
+   card.searchSite=nil; [card setText:@"" selectAll:NO];
+   [self hideSuggestions]; [self dismissOmniboxOverlay];
+   [self openSlateAIChatTabWithPrompt:rawTyped];
+   return;
+  }
+ }
 
  // Shift+Cmd+Enter forces verbatim search of typed text (bypasses inline completion & URL fixup)
  if(hasCmd && hasShift && !card.searchSite) {
