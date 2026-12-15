@@ -10439,6 +10439,39 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    if(fabs(self.sidebarHeaderHeight.constant - kSidebarHeaderHeight) > 0.5) self.sidebarHeaderHeight.constant = kSidebarHeaderHeight;
   }
  }
+ // Keep full-page Slate AI top-left buttons clear of the macOS traffic lights in every layout
+ // (collapsed horizontal tabs, collapsed/peeking vertical tabs, and fullscreen).
+ if(self.chatPanel) {
+  CGFloat chatClearance = 0.0;
+  if(self.chatPanel.fullPageMode && !self.chatPanel.hidden) {
+   if(fullScreen && self.trafficCluster && !self.trafficCluster.hidden) {
+    NSRect r = [self.trafficCluster convertRect:self.trafficCluster.bounds toView:self.chatPanel];
+    if(NSMinY(r) < 48.0 && NSMaxY(r) > 0.0 && NSMaxX(r) > 0.0) {
+     chatClearance = MAX(chatClearance, ceil(NSMaxX(r) + 12.0));
+    }
+   } else if(!SlateLightsAreOutsideWindow(self.window)) {
+    for(NSWindowButton kind : {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
+     NSButton* button = [self.window standardWindowButton:kind];
+     if(!button || !button.superview || button.hidden || button.hiddenOrHasHiddenAncestor || button.alphaValue <= 0.01) continue;
+     NSRect r = [button.superview convertRect:button.frame toView:self.chatPanel];
+     if(NSMinY(r) < 48.0 && NSMaxY(r) > 0.0 && NSMaxX(r) > 0.0) {
+      chatClearance = MAX(chatClearance, ceil(NSMaxX(r) + 12.0));
+     }
+    }
+    // Fallback when chatPanel hasn't completed its first frame pass yet
+    if(chatClearance == 0.0 && rightEdge > 0.0 && bottomFromTop > 0.0 && bottomFromTop < 60.0) {
+     const CGFloat overlap = rightEdge - self.plateLeading.constant;
+     if(overlap > 0.0 && ![self stripRevealed]) {
+      chatClearance = ceil(overlap + 12.0);
+     }
+    }
+   }
+  }
+  if(fabs(self.chatPanel.topLeftInset - chatClearance) > 0.5) {
+   self.chatPanel.topLeftInset = chatClearance;
+   [self.chatPanel setNeedsLayout:YES];
+  }
+ }
  if(self.sidebarSpacePillLeading && self.verticalTabs && ![self sidebarIconRail]) {
   const BOOL lightsInHeader = (fullScreen || !SlateLightsAreOutsideWindow(self.window)) && rightEdge > 0;
   if(lightsInHeader) {
@@ -17112,7 +17145,18 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  };
  panel.onOpenInNewTab = ^(NSString* url) {
   SlateDelegate* s = weakSelf;
-  if(s && url.length) [s openUrl:url incognito:NO];
+  if(!s || !url.length) return;
+  // Open in a new adjacent full tab without replacing the current Slate AI tab.
+  const TabId opener = [s activeBrowserTab];
+  if(opener && !s.quitting) {
+   try {
+    [s rememberSwitcherTab:opener];
+    const auto identifier = model.add_adjacent(url.UTF8String, opener, NO);
+    [s activateTab:identifier];
+    return;
+   } catch(const std::exception&) {}
+  }
+  [s openUrl:url incognito:NO];
  };
  panel.onExtractActivePage = ^(void(^completion)(SlateChatPageContext*)) {
   SlateDelegate* s = weakSelf;

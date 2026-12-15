@@ -113,6 +113,7 @@ FOUNDATION_EXPORT void SlateChatClearBrowsingMemory(void);
 
 @property (nonatomic, readonly) BOOL isOpen;
 @property (nonatomic, assign) BOOL fullPageMode;
+@property (nonatomic, assign) CGFloat topLeftInset;
 @property (nonatomic, assign) BOOL autoContextEnabled;
 @property (nonatomic, assign) SlateAIProvider provider;
 @property (nonatomic, assign) CGFloat plateCornerRadius;
