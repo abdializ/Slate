@@ -6,6 +6,7 @@
 #import "platform/macos/chat_panel.h"
 #import "platform/macos/chat_markdown.h"
 #import "platform/macos/voice_search.h"
+#include "engine/webkit_shields.h"
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
@@ -6173,9 +6174,122 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 
 @end
 
+// MARK: - Interactive Draggable Split Divider & Editable Address Field for Half-Page Browser Tab
+
+static void *kPreviewKVOContext = &kPreviewKVOContext;
+static NSString *const kPreviewSplitRatioDefaultsKey = @"SlateAIChatSplitRatio";
+
+@interface SlateChatPreviewDivider : NSView
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, assign) BOOL dragging;
+@property (nonatomic, assign) BOOL darkSurface;
+@property (nonatomic, strong, nullable) NSColor *accentColor;
+@property (nonatomic, copy, nullable) void (^onDragToWindowPoint)(NSPoint windowPt);
+@property (nonatomic, copy, nullable) dispatch_block_t onDragEnded;
+@property (nonatomic, copy, nullable) dispatch_block_t onDoubleClick;
+@property (nonatomic, copy, nullable) dispatch_block_t onExpandToFullTab;
+@property (nonatomic, copy, nullable) dispatch_block_t onCloseSideTab;
+@end
+
+@implementation SlateChatPreviewDivider {
+  NSTrackingArea *_track;
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (_track) [self removeTrackingArea:_track];
+  _track = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                          owner:self
+                                       userInfo:nil];
+  [self addTrackingArea:_track];
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self setNeedsDisplay:YES]; }
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  const CGFloat midX = floor(NSMidX(self.bounds));
+  const CGFloat h = NSHeight(self.bounds);
+  NSColor *ink = self.darkSurface ? NSColor.whiteColor : NSColor.blackColor;
+
+  // Crisp subtle hairline along full height
+  [[ink colorWithAlphaComponent:self.darkSurface ? 0.10 : 0.085] setFill];
+  NSRectFill(NSMakeRect(midX, 0.0, 1.0, h));
+
+  if (self.hovered || self.dragging) {
+    NSColor *accent = self.accentColor ?: NSColor.controlAccentColor;
+    [[accent colorWithAlphaComponent:self.dragging ? 0.92 : 0.72] setFill];
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(midX - 1.5, 16.0, 3.0, MAX(0.0, h - 32.0))
+                                                         xRadius:1.5
+                                                         yRadius:1.5];
+    [pill fill];
+  } else {
+    [[ink colorWithAlphaComponent:self.darkSurface ? 0.24 : 0.18] setFill];
+    const CGFloat handleH = MIN(42.0, MAX(0.0, h - 24.0));
+    NSBezierPath *grip = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(midX - 1.0, floor((h - handleH) * 0.5), 2.0, handleH)
+                                                         xRadius:1.0
+                                                         yRadius:1.0];
+    [grip fill];
+  }
+}
+- (void)mouseDown:(NSEvent *)event {
+  if (event.clickCount >= 2) {
+    if (self.onDoubleClick) self.onDoubleClick();
+    return;
+  }
+  self.dragging = YES;
+  [self setNeedsDisplay:YES];
+}
+- (void)mouseDragged:(NSEvent *)event {
+  if (self.onDragToWindowPoint) self.onDragToWindowPoint(event.locationInWindow);
+}
+- (void)mouseUp:(NSEvent *)event {
+  (void)event;
+  self.dragging = NO;
+  [self setNeedsDisplay:YES];
+  if (self.onDragEnded) self.onDragEnded();
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+  (void)event;
+  NSMenu *menu = [[NSMenu alloc] init];
+  NSMenuItem *even = [menu addItemWithTitle:@"Even Split (50 / 50)" action:@selector(menuEven:) keyEquivalent:@""];
+  even.target = self;
+  NSMenuItem *exp = [menu addItemWithTitle:@"Open in Full Tab" action:@selector(menuExpand:) keyEquivalent:@""];
+  exp.target = self;
+  [menu addItem:[NSMenuItem separatorItem]];
+  NSMenuItem *close = [menu addItemWithTitle:@"Close Side Tab" action:@selector(menuClose:) keyEquivalent:@""];
+  close.target = self;
+  return menu;
+}
+- (void)menuEven:(id)sender { (void)sender; if (self.onDoubleClick) self.onDoubleClick(); }
+- (void)menuExpand:(id)sender { (void)sender; if (self.onExpandToFullTab) self.onExpandToFullTab(); }
+- (void)menuClose:(id)sender { (void)sender; if (self.onCloseSideTab) self.onCloseSideTab(); }
+@end
+
+@interface SlateChatPreviewAddressField : NSTextField
+@property (nonatomic, copy, nullable) void (^onFocusChanged)(BOOL focused);
+@end
+
+@implementation SlateChatPreviewAddressField
+- (BOOL)becomeFirstResponder {
+  BOOL ok = [super becomeFirstResponder];
+  if (ok && self.onFocusChanged) self.onFocusChanged(YES);
+  return ok;
+}
+- (void)textDidEndEditing:(NSNotification *)notification {
+  [super textDidEndEditing:notification];
+  if (self.onFocusChanged) self.onFocusChanged(NO);
+}
+@end
+
 // MARK: - SlateChatPanel
 
-@interface SlateChatPanel () <NSURLSessionDataDelegate, NSDraggingDestination, WKNavigationDelegate, WKUIDelegate> {
+@interface SlateChatPanel () <NSURLSessionDataDelegate, NSDraggingDestination, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate> {
   BOOL _isOpen;
   BOOL _autoContextEnabled;
   BOOL _activeTabProtected;
@@ -6258,15 +6372,25 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 @property (nonatomic, strong, nullable) NSMutableData *sseLineBuffer;
 @property (nonatomic, strong, nullable) NSMutableData *httpErrorBody;
 
-// Inline Half-Page Split Link Preview (Full-Page slate://chat mode)
+// Interactive Half-Page Browser Tab (Full-Page slate://chat mode)
 @property (nonatomic, assign) BOOL previewOpen;
+@property (nonatomic, assign) BOOL previewKVORegistered;
+@property (nonatomic, assign) BOOL previewAddressFocused;
+@property (nonatomic, assign) BOOL previewSplitSnapped;
+@property (nonatomic, assign) CGFloat previewSplitRatio;
 @property (nonatomic, copy, nullable) NSString *previewURL;
-@property (nonatomic, strong, nullable) NSView *previewDivider;
+@property (nonatomic, strong, nullable) SlateChatPreviewDivider *previewDivider;
 @property (nonatomic, strong, nullable) SlateChatFlippedView *previewContainer;
 @property (nonatomic, strong, nullable) SlateChatFlippedView *previewHeader;
+@property (nonatomic, strong, nullable) NSView *previewHeaderDivider;
+@property (nonatomic, strong, nullable) NSView *previewProgressBar;
 @property (nonatomic, strong, nullable) SlateChatIconButton *previewBackBtn;
 @property (nonatomic, strong, nullable) SlateChatIconButton *previewFwdBtn;
-@property (nonatomic, strong, nullable) NSTextField *previewHostLabel;
+@property (nonatomic, strong, nullable) SlateChatIconButton *previewReloadBtn;
+@property (nonatomic, strong, nullable) NSView *previewAddressWell;
+@property (nonatomic, strong, nullable) NSImageView *previewLockIcon;
+@property (nonatomic, strong, nullable) SlateChatPreviewAddressField *previewAddressField;
+@property (nonatomic, strong, nullable) SlateChatIconButton *previewCopyLinkBtn;
 @property (nonatomic, strong, nullable) SlateChatIconButton *previewExpandBtn;
 @property (nonatomic, strong, nullable) SlateChatIconButton *previewCloseBtn;
 @property (nonatomic, strong, nullable) WKWebView *previewWebView;
@@ -6300,6 +6424,9 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 
     NSNumber *savedProvider = [NSUserDefaults.standardUserDefaults objectForKey:kProviderDefaultsKey];
     _provider = savedProvider ? (SlateAIProvider)savedProvider.integerValue : SlateAIProviderCodexSubscription;
+
+    NSNumber *savedRatio = [NSUserDefaults.standardUserDefaults objectForKey:kPreviewSplitRatioDefaultsKey];
+    self.previewSplitRatio = savedRatio ? MIN(0.74, MAX(0.28, savedRatio.doubleValue)) : 0.50;
 
     self.plateView = [[SlateChatFlippedView alloc] initWithFrame:self.bounds];
     self.plateView.wantsLayer = YES;
@@ -6822,38 +6949,203 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
 
 - (void)ensurePreviewViews {
   if (self.previewContainer) return;
-  self.previewDivider = [[NSView alloc] initWithFrame:NSZeroRect];
-  self.previewDivider.wantsLayer = YES;
-  self.previewDivider.hidden = YES;
-  [self.plateView addSubview:self.previewDivider];
+  __weak SlateChatPanel *weakSelf = self;
 
+  self.previewDivider = [[SlateChatPreviewDivider alloc] initWithFrame:NSZeroRect];
+  self.previewDivider.hidden = YES;
+  self.previewDivider.onDragToWindowPoint = ^(NSPoint winPt) {
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    NSPoint local = [s convertPoint:winPt fromView:nil];
+    const CGFloat totalW = NSWidth(s.bounds);
+    if (totalW < 580.0) return;
+    const CGFloat minChatW = 280.0;
+    const CGFloat minTabW = 280.0;
+    CGFloat clampedX = MIN(MAX(local.x, minChatW), totalW - minTabW);
+    CGFloat ratio = MIN(0.74, MAX(0.28, clampedX / totalW));
+    // Gentle magnetic snap to exact 50/50 split with macOS haptic feedback
+    if (fabs(ratio - 0.50) < 0.014) {
+      if (!s.previewSplitSnapped) {
+        s.previewSplitSnapped = YES;
+        [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                         performanceTime:NSHapticFeedbackPerformanceTimeNow];
+      }
+      ratio = 0.50;
+    } else {
+      s.previewSplitSnapped = NO;
+    }
+    if (fabs(ratio - s.previewSplitRatio) > 0.0005) {
+      s.previewSplitRatio = ratio;
+      [s setNeedsLayout:YES];
+      [s layoutSubtreeIfNeeded];
+      [s layoutTranscriptMessages];
+    }
+  };
+  self.previewDivider.onDragEnded = ^{
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    s.previewSplitSnapped = NO;
+    [NSUserDefaults.standardUserDefaults setDouble:s.previewSplitRatio forKey:kPreviewSplitRatioDefaultsKey];
+  };
+  self.previewDivider.onDoubleClick = ^{
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    s.previewSplitRatio = 0.50;
+    [NSUserDefaults.standardUserDefaults setDouble:0.50 forKey:kPreviewSplitRatioDefaultsKey];
+    [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                     performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    [s setNeedsLayout:YES];
+    [s layoutSubtreeIfNeeded];
+    [s layoutTranscriptMessages];
+  };
+  self.previewDivider.onExpandToFullTab = ^{
+    [weakSelf previewExpandClicked:nil];
+  };
+  self.previewDivider.onCloseSideTab = ^{
+    [weakSelf closeHalfPagePreview];
+  };
+
+  // Keep previewContainer unmasked (no cornerRadius / masksToBounds) so WKWebView hardware video never flickers.
   self.previewContainer = [[SlateChatFlippedView alloc] initWithFrame:NSZeroRect];
   self.previewContainer.wantsLayer = YES;
+  self.previewContainer.layer.masksToBounds = NO;
   self.previewContainer.hidden = YES;
   [self.plateView addSubview:self.previewContainer];
+  // Place divider above previewContainer so its full 11pt grab handle is effortless to hit from either side.
+  [self.plateView addSubview:self.previewDivider];
 
   self.previewHeader = [[SlateChatFlippedView alloc] initWithFrame:NSZeroRect];
   self.previewHeader.wantsLayer = YES;
   [self.previewContainer addSubview:self.previewHeader];
 
+  self.previewHeaderDivider = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.previewHeaderDivider.wantsLayer = YES;
+  [self.previewHeader addSubview:self.previewHeaderDivider];
+
+  self.previewProgressBar = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.previewProgressBar.wantsLayer = YES;
+  self.previewProgressBar.alphaValue = 0.0;
+  [self.previewHeader addSubview:self.previewProgressBar];
+
   self.previewBackBtn = [[SlateChatIconButton alloc] initWithSymbol:@"chevron.left" size:12.0 toolTip:@"Back" target:self action:@selector(previewBackClicked:)];
   self.previewFwdBtn = [[SlateChatIconButton alloc] initWithSymbol:@"chevron.right" size:12.0 toolTip:@"Forward" target:self action:@selector(previewForwardClicked:)];
-  self.previewExpandBtn = [[SlateChatIconButton alloc] initWithSymbol:@"arrow.up.right" size:12.5 toolTip:@"Open in full tab" target:self action:@selector(previewExpandClicked:)];
-  self.previewCloseBtn = [[SlateChatIconButton alloc] initWithSymbol:@"xmark" size:11.5 toolTip:@"Close preview" target:self action:@selector(closeHalfPagePreview)];
-  [self.previewHeader addSubview:self.previewBackBtn];
-  [self.previewHeader addSubview:self.previewFwdBtn];
-  [self.previewHeader addSubview:self.previewExpandBtn];
-  [self.previewHeader addSubview:self.previewCloseBtn];
+  self.previewReloadBtn = [[SlateChatIconButton alloc] initWithSymbol:@"arrow.clockwise" size:11.5 toolTip:@"Reload" target:self action:@selector(previewReloadClicked:)];
+  self.previewCopyLinkBtn = [[SlateChatIconButton alloc] initWithSymbol:@"link" size:11.5 toolTip:@"Copy Link" target:self action:@selector(previewCopyLinkClicked:)];
+  self.previewExpandBtn = [[SlateChatIconButton alloc] initWithSymbol:@"arrow.up.right" size:12.0 toolTip:@"Open in Full Tab" target:self action:@selector(previewExpandClicked:)];
+  self.previewCloseBtn = [[SlateChatIconButton alloc] initWithSymbol:@"xmark" size:11.5 toolTip:@"Close Side Tab" target:self action:@selector(closeHalfPagePreview)];
+  for (NSView *v in @[self.previewBackBtn, self.previewFwdBtn, self.previewReloadBtn, self.previewCopyLinkBtn, self.previewExpandBtn, self.previewCloseBtn]) {
+    [self.previewHeader addSubview:v];
+  }
 
-  self.previewHostLabel = [NSTextField labelWithString:@""];
-  self.previewHostLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-  self.previewHostLabel.alignment = NSTextAlignmentCenter;
-  self.previewHostLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-  self.previewHostLabel.drawsBackground = NO;
-  self.previewHostLabel.bezeled = NO;
-  self.previewHostLabel.editable = NO;
-  self.previewHostLabel.selectable = NO;
-  [self.previewHeader addSubview:self.previewHostLabel];
+  self.previewAddressWell = [[SlateChatFlippedView alloc] initWithFrame:NSZeroRect];
+  self.previewAddressWell.wantsLayer = YES;
+  self.previewAddressWell.layer.cornerRadius = 14.0;
+  self.previewAddressWell.layer.borderWidth = 0.75;
+  if (@available(macOS 11.0, *)) self.previewAddressWell.layer.cornerCurve = kCACornerCurveContinuous;
+  [self.previewAddressWell addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(previewAddressWellClicked:)]];
+  [self.previewHeader addSubview:self.previewAddressWell];
+
+  self.previewLockIcon = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  self.previewLockIcon.imageScaling = NSImageScaleProportionallyDown;
+  [self.previewAddressWell addSubview:self.previewLockIcon];
+
+  self.previewAddressField = [[SlateChatPreviewAddressField alloc] initWithFrame:NSZeroRect];
+  self.previewAddressField.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+  self.previewAddressField.bordered = NO;
+  self.previewAddressField.drawsBackground = NO;
+  self.previewAddressField.focusRingType = NSFocusRingTypeNone;
+  self.previewAddressField.editable = YES;
+  self.previewAddressField.selectable = YES;
+  self.previewAddressField.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.previewAddressField.cell.usesSingleLineMode = YES;
+  self.previewAddressField.cell.wraps = NO;
+  self.previewAddressField.cell.scrollable = YES;
+  self.previewAddressField.placeholderString = @"Search or enter website";
+  self.previewAddressField.delegate = self;
+  self.previewAddressField.onFocusChanged = ^(BOOL focused) {
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    s.previewAddressFocused = focused;
+    if (focused) {
+      NSString *fullURL = s.previewWebView.URL.absoluteString.length ? s.previewWebView.URL.absoluteString : (s.previewURL ?: @"");
+      s.previewAddressField.stringValue = fullURL;
+      s.previewAddressField.alignment = NSTextAlignmentLeft;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        NSText *ed = s.previewAddressField.currentEditor;
+        if (ed) ed.selectedRange = NSMakeRange(0, fullURL.length);
+      });
+    } else {
+      [s syncPreviewNavState];
+    }
+    [s updatePreviewChromeColors];
+  };
+  [self.previewAddressWell addSubview:self.previewAddressField];
+}
+
+- (void)detachPreviewKVO {
+  if (!self.previewWebView || !self.previewKVORegistered) return;
+  for (NSString *kp in @[@"estimatedProgress", @"loading", @"URL", @"title", @"canGoBack", @"canGoForward"]) {
+    @try { [self.previewWebView removeObserver:self forKeyPath:kp context:kPreviewKVOContext]; } @catch (NSException *ex) { (void)ex; }
+  }
+  self.previewKVORegistered = NO;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+  if (context != kPreviewKVOContext) {
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self syncPreviewNavState];
+    [self updatePreviewProgressBar];
+  });
+}
+
+- (void)updatePreviewProgressBar {
+  if (!self.previewProgressBar || !self.previewHeader) return;
+  const BOOL loading = self.previewWebView.isLoading;
+  const double prog = self.previewWebView.estimatedProgress;
+  const CGFloat headerW = NSWidth(self.previewHeader.bounds);
+  const CGFloat barW = loading ? MAX(18.0, round(headerW * MIN(1.0, MAX(0.08, prog)))) : headerW;
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+    ctx.duration = loading ? 0.14 : 0.22;
+    self.previewProgressBar.animator.frame = NSMakeRect(0.0, NSHeight(self.previewHeader.bounds) - 2.0, barW, 2.0);
+    self.previewProgressBar.animator.alphaValue = loading ? 0.92 : 0.0;
+  }];
+}
+
+- (void)updatePreviewChromeColors {
+  if (!self.previewContainer) return;
+  const BOOL dark = [self panelIsDark];
+  NSColor *baseInk = dark ? NSColor.whiteColor : NSColor.blackColor;
+  NSColor *accent = ReadableChatAccent(self.chromeAccentColor, dark);
+  NSColor *panelTint = self.barColor
+      ? self.barColor
+      : (dark ? [NSColor colorWithCalibratedWhite:0.08 alpha:1.0] : [NSColor colorWithCalibratedWhite:0.985 alpha:1.0]);
+
+  self.previewDivider.darkSurface = dark;
+  self.previewDivider.accentColor = accent;
+  [self.previewDivider setNeedsDisplay:YES];
+
+  self.previewContainer.layer.backgroundColor = panelTint.CGColor;
+  self.previewHeader.layer.backgroundColor = panelTint.CGColor;
+  self.previewHeaderDivider.layer.backgroundColor = [baseInk colorWithAlphaComponent:dark ? 0.10 : 0.09].CGColor;
+  self.previewProgressBar.layer.backgroundColor = accent.CGColor;
+
+  self.previewAddressWell.layer.backgroundColor = [baseInk colorWithAlphaComponent:self.previewAddressFocused
+      ? (dark ? 0.095 : 0.065)
+      : (dark ? 0.055 : 0.042)].CGColor;
+  self.previewAddressWell.layer.borderColor = self.previewAddressFocused
+      ? [accent colorWithAlphaComponent:dark ? 0.65 : 0.55].CGColor
+      : [baseInk colorWithAlphaComponent:dark ? 0.11 : 0.09].CGColor;
+
+  self.previewAddressField.textColor = [baseInk colorWithAlphaComponent:self.previewAddressFocused ? 0.94 : 0.78];
+  self.previewLockIcon.contentTintColor = [baseInk colorWithAlphaComponent:0.52];
+
+  for (SlateChatIconButton *btn in @[self.previewBackBtn, self.previewFwdBtn, self.previewReloadBtn, self.previewCopyLinkBtn, self.previewExpandBtn, self.previewCloseBtn]) {
+    btn.darkSurface = dark;
+    [btn syncLook];
+  }
 }
 
 - (void)openHalfPagePreviewURL:(NSString *)urlStr {
@@ -6871,20 +7163,30 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
       WKWebsiteDataStore *ds = self.dataStoreProvider();
       if (ds) cfg.websiteDataStore = ds;
     }
+    cfg.applicationNameForUserAgent = @"Version/18.0 Safari/605.1.15";
     cfg.preferences.elementFullscreenEnabled = YES;
+    @try { [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException *ex) { (void)ex; }
+    slate::WebKitShields::Shared().ApplyToUserContentController(cfg.userContentController, false);
+
     WKWebView *wv = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
     wv.navigationDelegate = self;
     wv.UIDelegate = self;
     wv.allowsBackForwardNavigationGestures = YES;
+    wv.allowsMagnification = YES;
     self.previewWebView = wv;
+    for (NSString *kp in @[@"estimatedProgress", @"loading", @"URL", @"title", @"canGoBack", @"canGoForward"]) {
+      [wv addObserver:self forKeyPath:kp options:NSKeyValueObservingOptionNew context:kPreviewKVOContext];
+    }
+    self.previewKVORegistered = YES;
     [self.previewContainer addSubview:wv];
   }
+  slate::WebKitShields::Shared().UpdateControllerForURL(self.previewWebView.configuration.userContentController, url);
   self.previewURL = urlStr;
   self.previewOpen = YES;
+  // Disable layer masking on plateView while WKWebView is attached so video never flickers.
+  self.plateView.layer.masksToBounds = NO;
   self.previewDivider.hidden = NO;
   self.previewContainer.hidden = NO;
-  NSString *host = ShortDisplayHost(urlStr);
-  self.previewHostLabel.stringValue = host.length ? host : urlStr;
   [self.previewWebView loadRequest:[NSURLRequest requestWithURL:url]];
   [self syncPreviewNavState];
   [self updateChromeAppearance];
@@ -6896,7 +7198,9 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
 - (void)closeHalfPagePreview {
   if (!self.previewOpen && !self.previewWebView) return;
   self.previewOpen = NO;
+  self.previewAddressFocused = NO;
   self.previewURL = nil;
+  [self detachPreviewKVO];
   if (self.previewWebView) {
     [self.previewWebView stopLoading];
     self.previewWebView.navigationDelegate = nil;
@@ -6904,11 +7208,19 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
     [self.previewWebView removeFromSuperview];
     self.previewWebView = nil;
   }
+  self.plateView.layer.masksToBounds = YES;
   self.previewDivider.hidden = YES;
   self.previewContainer.hidden = YES;
   [self setNeedsLayout:YES];
   [self layoutSubtreeIfNeeded];
   [self layoutTranscriptMessages];
+}
+
+- (void)previewAddressWellClicked:(id)sender {
+  (void)sender;
+  if (self.previewAddressField && !self.previewAddressFocused) {
+    [self.window makeFirstResponder:self.previewAddressField];
+  }
 }
 
 - (void)previewBackClicked:(id)sender {
@@ -6921,6 +7233,30 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
   if (self.previewWebView.canGoForward) [self.previewWebView goForward];
 }
 
+- (void)previewReloadClicked:(id)sender {
+  (void)sender;
+  if (!self.previewWebView) return;
+  if (self.previewWebView.isLoading) [self.previewWebView stopLoading];
+  else [self.previewWebView reload];
+}
+
+- (void)previewCopyLinkClicked:(id)sender {
+  (void)sender;
+  NSString *liveURL = self.previewWebView.URL.absoluteString.length ? self.previewWebView.URL.absoluteString : self.previewURL;
+  if (!liveURL.length) return;
+  NSPasteboard *pb = [NSPasteboard generalPasteboard];
+  [pb clearContents];
+  [pb setString:liveURL forType:NSPasteboardTypeString];
+  self.previewCopyLinkBtn.image = ChatSymbol(@"checkmark", 11.5, NSFontWeightSemibold);
+  __weak SlateChatPanel *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    SlateChatPanel *s = weakSelf;
+    if (s && s.previewCopyLinkBtn) {
+      s.previewCopyLinkBtn.image = ChatSymbol(@"link", 11.5, NSFontWeightMedium);
+    }
+  });
+}
+
 - (void)previewExpandClicked:(id)sender {
   (void)sender;
   NSString *liveURL = self.previewWebView.URL.absoluteString.length ? self.previewWebView.URL.absoluteString : self.previewURL;
@@ -6930,29 +7266,112 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
   }
 }
 
+- (void)navigatePreviewFromAddressInput:(NSString *)rawInput {
+  NSString *trimmed = [rawInput stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  if (!trimmed.length) {
+    [self syncPreviewNavState];
+    return;
+  }
+  NSString *resolved = self.onResolveDirectOpenURL
+      ? self.onResolveDirectOpenURL(trimmed)
+      : [SlateVoiceSearch directNavigationURLForCommand:trimmed];
+  if (!resolved.length) {
+    NSString *encoded = [trimmed stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @"";
+    resolved = [@"https://www.google.com/search?q=" stringByAppendingString:encoded];
+  }
+  [self.window makeFirstResponder:self.previewWebView];
+  [self openHalfPagePreviewURL:resolved];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+  if (control != self.previewAddressField) return NO;
+  (void)textView;
+  if (commandSelector == @selector(insertNewline:)) {
+    [self navigatePreviewFromAddressInput:self.previewAddressField.stringValue];
+    return YES;
+  }
+  if (commandSelector == @selector(cancelOperation:)) {
+    [self.window makeFirstResponder:self.previewWebView];
+    [self syncPreviewNavState];
+    return YES;
+  }
+  return NO;
+}
+
 - (void)syncPreviewNavState {
   if (!self.previewBackBtn || !self.previewFwdBtn) return;
-  self.previewBackBtn.alphaValue = self.previewWebView.canGoBack ? 1.0 : 0.32;
-  self.previewFwdBtn.alphaValue = self.previewWebView.canGoForward ? 1.0 : 0.32;
-  NSString *cur = self.previewWebView.URL.absoluteString ?: self.previewURL ?: @"";
-  NSString *host = ShortDisplayHost(cur);
-  if (host.length) self.previewHostLabel.stringValue = host;
+  const BOOL canBack = self.previewWebView.canGoBack;
+  const BOOL canFwd = self.previewWebView.canGoForward;
+  const BOOL loading = self.previewWebView.isLoading;
+  self.previewBackBtn.alphaValue = canBack ? 1.0 : 0.30;
+  self.previewBackBtn.enabled = canBack;
+  self.previewFwdBtn.alphaValue = canFwd ? 1.0 : 0.30;
+  self.previewFwdBtn.enabled = canFwd;
+  if (self.previewReloadBtn) {
+    self.previewReloadBtn.image = ChatSymbol(loading ? @"xmark" : @"arrow.clockwise", 11.0, NSFontWeightMedium);
+    self.previewReloadBtn.toolTip = loading ? @"Stop Loading" : @"Reload";
+  }
+
+  NSString *cur = self.previewWebView.URL.absoluteString.length ? self.previewWebView.URL.absoluteString : (self.previewURL ?: @"");
+  if (cur.length) self.previewURL = cur;
+  const BOOL isSecure = [cur.lowercaseString hasPrefix:@"https://"];
+  if (self.previewLockIcon) {
+    self.previewLockIcon.image = ChatSymbol(isSecure ? @"lock.fill" : @"globe", 9.5, NSFontWeightMedium);
+  }
+  if (!self.previewAddressFocused && self.previewAddressField) {
+    NSString *host = ShortDisplayHost(cur);
+    self.previewAddressField.stringValue = host.length ? host : cur;
+    self.previewAddressField.alignment = NSTextAlignmentCenter;
+    self.previewAddressField.toolTip = self.previewWebView.title.length
+        ? [NSString stringWithFormat:@"%@ — %@", self.previewWebView.title, cur]
+        : cur;
+  }
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+  NSURL *target = navigationAction.request.URL;
+  NSString *sch = target.scheme.lowercaseString ?: @"";
+  if (target && !([sch isEqualToString:@"http"] || [sch isEqualToString:@"https"] || [sch isEqualToString:@"about"])) {
+    decisionHandler(WKNavigationActionPolicyCancel);
+    return;
+  }
+  // Cmd+Click or Middle-Click inside the half-tab promotes the link to a full adjacent Slate tab
+  const BOOL cmdClick = (navigationAction.navigationType == WKNavigationTypeLinkActivated) &&
+                        ((navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0 || navigationAction.buttonNumber == 2);
+  if (cmdClick && target.absoluteString.length && self.onOpenInNewTab) {
+    self.onOpenInNewTab(target.absoluteString);
+    decisionHandler(WKNavigationActionPolicyCancel);
+    return;
+  }
+  if (target) {
+    slate::WebKitShields::Shared().UpdateControllerForURL(webView.configuration.userContentController, target);
+  }
+  decisionHandler(WKNavigationActionPolicyAllow);
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
-  (void)webView; (void)navigation;
+  (void)navigation;
+  if (webView.URL) {
+    slate::WebKitShields::Shared().UpdateControllerForURL(webView.configuration.userContentController, webView.URL);
+  }
   [self syncPreviewNavState];
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
   (void)webView; (void)navigation;
   [self syncPreviewNavState];
+  [self updatePreviewProgressBar];
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)navigationAction windowFeatures:(WKWindowFeatures *)windowFeatures {
   (void)configuration; (void)windowFeatures;
   if (navigationAction.request.URL) {
-    [webView loadRequest:navigationAction.request];
+    const BOOL cmdClick = (navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0;
+    if (cmdClick && self.onOpenInNewTab) {
+      self.onOpenInNewTab(navigationAction.request.URL.absoluteString);
+    } else {
+      [webView loadRequest:navigationAction.request];
+    }
   }
   return nil;
 }
@@ -6968,30 +7387,45 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
   self.resizeHandle.hidden = self.fullPageMode;
   self.resizeHandle.frame = NSMakeRect(0.0, 0.0, kChatResizeEdgeWidth, h);
 
-  // Half-page split preview when a link is opened inside full-page Slate AI mode
-  const BOOL showSplitPreview = self.fullPageMode && self.previewOpen && self.previewContainer && !self.previewContainer.hidden && w >= 620.0;
-  const CGFloat chatW = showSplitPreview ? round(w * 0.48) : w;
+  // Resizable interactive half-page browser tab when a link is opened inside full-page Slate AI mode
+  const BOOL showSplitPreview = self.fullPageMode && self.previewOpen && self.previewContainer && !self.previewContainer.hidden && w >= 580.0;
+  const CGFloat dividerVisualW = 7.0;
+  const CGFloat dividerHitW = 11.0;
+  const CGFloat rawChatW = round(w * (self.previewSplitRatio > 0.1 ? self.previewSplitRatio : 0.50));
+  const CGFloat chatW = showSplitPreview ? MIN(MAX(rawChatW, 280.0), MAX(280.0, w - 280.0 - dividerVisualW)) : w;
 
   if (showSplitPreview) {
-    const CGFloat previewX = chatW;
+    const CGFloat previewX = chatW + dividerVisualW;
     const CGFloat previewW = MAX(240.0, w - previewX);
-    const CGFloat hdrH = 40.0;
+    const CGFloat hdrH = 44.0;
     self.previewDivider.hidden = NO;
-    self.previewDivider.frame = NSMakeRect(previewX, 0.0, 1.0, h);
-    self.previewContainer.frame = NSMakeRect(previewX + 1.0, 0.0, MAX(1.0, previewW - 1.0), h);
+    self.previewDivider.frame = NSMakeRect(chatW - 2.0, 0.0, dividerHitW, h);
+    self.previewContainer.frame = NSMakeRect(previewX, 0.0, previewW, h);
     const CGFloat innerW = NSWidth(self.previewContainer.bounds);
     self.previewHeader.frame = NSMakeRect(0.0, 0.0, innerW, hdrH);
+    self.previewHeaderDivider.frame = NSMakeRect(0.0, hdrH - 0.5, innerW, 0.5);
+
     const CGFloat btnY = round((hdrH - 26.0) * 0.5);
-    self.previewBackBtn.frame = NSMakeRect(10.0, btnY, 26.0, 26.0);
-    self.previewFwdBtn.frame = NSMakeRect(38.0, btnY, 26.0, 26.0);
-    self.previewCloseBtn.frame = NSMakeRect(innerW - 10.0 - 26.0, btnY, 26.0, 26.0);
-    self.previewExpandBtn.frame = NSMakeRect(NSMinX(self.previewCloseBtn.frame) - 6.0 - 26.0, btnY, 26.0, 26.0);
-    const CGFloat hostX = 72.0;
-    const CGFloat hostW = MAX(40.0, NSMinX(self.previewExpandBtn.frame) - hostX - 8.0);
-    self.previewHostLabel.frame = NSMakeRect(hostX, round((hdrH - 16.0) * 0.5), hostW, 16.0);
+    self.previewBackBtn.frame = NSMakeRect(8.0, btnY, 26.0, 26.0);
+    self.previewFwdBtn.frame = NSMakeRect(34.0, btnY, 26.0, 26.0);
+    self.previewReloadBtn.frame = NSMakeRect(60.0, btnY, 26.0, 26.0);
+
+    self.previewCloseBtn.frame = NSMakeRect(innerW - 8.0 - 26.0, btnY, 26.0, 26.0);
+    self.previewExpandBtn.frame = NSMakeRect(NSMinX(self.previewCloseBtn.frame) - 4.0 - 26.0, btnY, 26.0, 26.0);
+    self.previewCopyLinkBtn.frame = NSMakeRect(NSMinX(self.previewExpandBtn.frame) - 4.0 - 26.0, btnY, 26.0, 26.0);
+
+    const CGFloat addrX = 94.0;
+    const CGFloat addrMaxW = MAX(80.0, NSMinX(self.previewCopyLinkBtn.frame) - addrX - 8.0);
+    const CGFloat addrH = 28.0;
+    const CGFloat addrY = round((hdrH - addrH) * 0.5);
+    self.previewAddressWell.frame = NSMakeRect(addrX, addrY, addrMaxW, addrH);
+    self.previewLockIcon.frame = NSMakeRect(10.0, round((addrH - 12.0) * 0.5), 12.0, 12.0);
+    self.previewAddressField.frame = NSMakeRect(26.0, round((addrH - 17.0) * 0.5), MAX(36.0, addrMaxW - 36.0), 17.0);
+
     if (self.previewWebView) {
       self.previewWebView.frame = NSMakeRect(0.0, hdrH, innerW, MAX(1.0, h - hdrH));
     }
+    [self updatePreviewProgressBar];
   } else if (self.previewDivider) {
     self.previewDivider.hidden = YES;
   }
@@ -7017,7 +7451,7 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
   // Floating Composer Card (centered 760pt column in full-page tab mode; half-width when split preview is open)
   const CGFloat pad = self.fullPageMode ? (showSplitPreview ? 14.0 : 20.0) : 12.0;
   const CGFloat cardW = self.fullPageMode
-    ? (showSplitPreview ? MAX(220.0, chatW - pad * 2.0) : MIN(760.0, MAX(320.0, chatW - 48.0)))
+    ? (showSplitPreview ? MIN(760.0, MAX(220.0, chatW - pad * 2.0)) : MIN(760.0, MAX(320.0, chatW - 48.0)))
     : MAX(140.0, chatW - pad * 2.0);
   const CGFloat colX = self.fullPageMode ? round((chatW - cardW) * 0.5) : pad;
   const BOOL showCard = !self.fullPageMode && [self showsLivePageCard];
@@ -7239,14 +7673,7 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
     [btn syncLook];
   }
   if (self.previewContainer) {
-    self.previewDivider.layer.backgroundColor = [baseInk colorWithAlphaComponent:dark ? 0.12 : 0.10].CGColor;
-    self.previewContainer.layer.backgroundColor = panelTint.CGColor;
-    self.previewHeader.layer.backgroundColor = [baseInk colorWithAlphaComponent:dark ? 0.035 : 0.025].CGColor;
-    self.previewHostLabel.textColor = [baseInk colorWithAlphaComponent:0.74];
-    for (SlateChatIconButton *btn in @[self.previewBackBtn, self.previewFwdBtn, self.previewExpandBtn, self.previewCloseBtn]) {
-      btn.darkSurface = dark;
-      [btn syncLook];
-    }
+    [self updatePreviewChromeColors];
     [self syncPreviewNavState];
   }
   [self layoutAttachmentChips];
