@@ -855,6 +855,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSButton* chatPanelButton;
 @property(strong) SlateChatPanel* chatPanel;
 @property(strong) NSLayoutConstraint* chatPanelWidthConstraint;
+@property(strong) NSLayoutConstraint* chatPanelFullLeadingConstraint;
 @property(strong) NSLayoutConstraint* chatPanelTrailingConstraint;
 @property(strong) NSMenuItem* chatPanelMenuItem;
 @property BOOL chatPanelOpen;
@@ -9436,7 +9437,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.sidebar.wantsLayer=YES;
  const BOOL dark=[self isDarkAppearance];
  if(peekingOverlay) {
-  [root addSubview:self.sidebar positioned:NSWindowAbove relativeTo:self.chromePlate];
+  [root addSubview:self.sidebar positioned:NSWindowAbove relativeTo:nil];
   if(self.resizeHandle && self.resizeHandle.superview==root) {
    [root addSubview:self.resizeHandle positioned:NSWindowAbove relativeTo:self.sidebar];
   }
@@ -9517,16 +9518,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const CGFloat chatGap = 8.0;
  const CGFloat contentW = NSWidth(self.window.contentView.bounds);
  const CGFloat maxChatW = MAX(320.0, floor(contentW * 0.45));
- const CGFloat effectiveChatW = fullPageChat
-  ? MAX(320.0, contentW - self.plateLeading.constant - inset)
-  : MIN(MAX(self.chatPanelWidth, 320.0), MIN(620.0, maxChatW));
+ const CGFloat effectiveChatW = MIN(MAX(self.chatPanelWidth, 320.0), MIN(620.0, maxChatW));
  if(!self.chatPanelAnimating) {
   self.plateTrailing.constant = (!fullPageChat && self.chatPanelOpen) ? -(inset + effectiveChatW + chatGap) : -inset;
  }
  self.plateBottom.constant = -inset;
  if(self.chatPanel) {
   self.chatPanel.fullPageMode = fullPageChat;
-  self.chatPanelWidthConstraint.constant = effectiveChatW;
+  if(fullPageChat) {
+   self.chatPanelWidthConstraint.active = NO;
+   self.chatPanelFullLeadingConstraint.active = YES;
+  } else {
+   self.chatPanelFullLeadingConstraint.active = NO;
+   self.chatPanelWidthConstraint.constant = effectiveChatW;
+   self.chatPanelWidthConstraint.active = YES;
+  }
   if(!self.chatPanelAnimating) {
    self.chatPanelTrailingConstraint.constant = (fullPageChat || self.chatPanelOpen) ? -inset : (effectiveChatW + inset + 12.0);
    self.chatPanel.hidden = !(fullPageChat || self.chatPanelOpen);
@@ -10460,8 +10466,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
     }
     // Fallback when chatPanel hasn't completed its first frame pass yet
     if(chatClearance == 0.0 && rightEdge > 0.0 && bottomFromTop > 0.0 && bottomFromTop < 60.0) {
-     const CGFloat overlap = rightEdge - self.plateLeading.constant;
-     if(overlap > 0.0 && ![self stripRevealed]) {
+     const CGFloat plateLeft = self.chromePlate ? NSMinX(self.chromePlate.frame) : self.plateLeading.constant;
+     const CGFloat overlap = rightEdge - plateLeft;
+     if(overlap > 0.0 && ![self stripRevealed] && ![self sidebarRevealed]) {
       chatClearance = ceil(overlap + 12.0);
      }
     }
@@ -17108,6 +17115,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 
  const CGFloat initialInset = isFs ? 5.0 : kPlateInset;
  self.chatPanelWidthConstraint = [panel.widthAnchor constraintEqualToConstant:initialW];
+ self.chatPanelFullLeadingConstraint = [panel.leadingAnchor constraintEqualToAnchor:self.chromePlate.leadingAnchor];
+ self.chatPanelFullLeadingConstraint.active = NO;
  self.chatPanelTrailingConstraint = [panel.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:(initialW + initialInset + 12.0)];
  panel.alphaValue = 0.0;
  [NSLayoutConstraint activateConstraints:@[
