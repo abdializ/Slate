@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Slate Updates</title><link>https://github.com/abdializ/Slate</link><description>Signed updates for Slate on macOS</description><item><title>Slate 0.6.2.2</title><pubDate>Tue, 15 Dec 2026 04:06:44 +0000</pubDate><sparkle:version>20261214.1</sparkle:version><sparkle:shortVersionString>0.6.2.2</sparkle:shortVersionString><sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion><description>&lt;pre&gt;# Slate 0.6.2.2
+
+## Highlights
+- **Custom New Tab Backgrounds:** Set any photo (PNG, JPG, HEIC, WebP, GIF, TIFF) as your New Tab background via the bottom-right photo button or **Settings → Appearance**, with automatic luminance-adaptive contrast for the Slate icon and Apple-style capsule omnibox.
+- **Minimalist Slate Web Inspector (`⌥⌘I`):** Built-in Slate-native Inspector (Elements picker &amp;amp; live CSS tweaks, Console REPL, Network monitor, Storage viewer) plus 1-click access to the full native WebKit Inspector and right-click **Inspect Element**.
+- **First-Launch Intro Experience:** Bundled the full-screen, translucent `Slate-Orbit-IV` intro launch (replayable anytime via **Slate → Replay Intro…** or **Settings → About**).
+- **External App Deep Links:** Full support for `figma://`, `slack://`, `linear://`, `notion://`, `zoommtg://`, `vscode://`, and other macOS app handoffs with a native confirmation sheet.
+- **Native Per-Tab WebKit Mute:** Silences all frames, iframes, Shadow DOM players, and WebAudio at the WebKit audio-mixer level so muted tabs never leak sound when another tab plays audio.
+- **Twitch Live Chat Stability:** Removed external live-chat DOM pruning that could trigger React commit crashes and unmount Twitch chat.
+- **UI &amp;amp; Theme Polish:** True pitch black (`#000000`) and pure white (`#FFFFFF`) are now Slate&amp;#x27;s default Dark/Light accent (flipping cleanly between modes), plus instant adaptive omnibox theme syncing (including BFCache back-navigation), high-contrast Slate AI chat cursor/send controls, compact icon-only Space pill when sidebar space is tight, and cleaner Slate AI message headers.
+&lt;/pre&gt;</description><enclosure url="https://github.com/abdializ/Slate/releases/download/v0.6.2.2/Slate-0.6.2.2.zip" length="9767338" type="application/octet-stream" os="macos" sparkle:edSignature="/QgjTpBhfa1KOCxo1lN2ej5+wXarSfBSsvpOj6rHNH98sXqpCy9HjF9D3CunHUhNOO+p0ih6f2MO/iN7cGOqCQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: EwUgBs0hupq/g3INpOLk5VjfLHpsZEhxOmgrcXWWSOszmdVtLdR2NkypMGz+M+6bZkTYXaoPEJvIfQgo3wdaAQ==
+length: 2801
+-->
