@@ -2589,6 +2589,7 @@ void SlateChatClearBrowsingMemory(void) {
 @interface SlateChatIconButton : NSButton
 @property (nonatomic, assign) BOOL hovered;
 @property (nonatomic, assign) BOOL darkSurface;
+@property (nonatomic, strong, nullable) NSColor *activeTintColor;
 @property (nonatomic, strong) NSTrackingArea *hoverArea;
 - (void)syncLook;
 @end
@@ -2626,6 +2627,11 @@ void SlateChatClearBrowsingMemory(void) {
 - (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self syncLook]; }
 - (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self syncLook]; }
 - (void)syncLook {
+  if (self.activeTintColor) {
+    self.contentTintColor = self.activeTintColor;
+    self.layer.backgroundColor = [self.activeTintColor colorWithAlphaComponent:self.hovered ? 0.24 : 0.16].CGColor;
+    return;
+  }
   NSColor *base = self.darkSurface ? NSColor.whiteColor : NSColor.blackColor;
   if (self.hovered) {
     self.contentTintColor = [base colorWithAlphaComponent:0.94];
@@ -6312,6 +6318,12 @@ static NSString *const kPreviewSplitRatioDefaultsKey = @"SlateAIChatSplitRatio";
 @property (nonatomic, strong) SlateChatIconButton *contextMenuBtn;
 @property (nonatomic, strong) SlateChatIconButton *attachFileBtn;
 @property (nonatomic, strong) SlateChatIconButton *snapBtn;
+@property (nonatomic, strong) SlateChatIconButton *voiceBtn;
+@property (nonatomic, strong) CALayer *voicePulseRing;
+@property (nonatomic, strong, nullable) SlateVoiceSearch *voiceSearch;
+@property (nonatomic, assign) BOOL voiceListening;
+@property (nonatomic, assign) BOOL voiceUpdatingText;
+@property (nonatomic, copy, nullable) NSString *voiceStatusHint;
 @property (nonatomic, strong) SlateChatIconButton *memoryBtn;
 @property (nonatomic, strong) NSTextField *statusLabel;
 @property (nonatomic, strong) SlateChatIconButton *composeBtn;
@@ -6616,7 +6628,12 @@ static NSString *const kPreviewSplitRatioDefaultsKey = @"SlateAIChatSplitRatio";
     self.composerText.textContainer.widthTracksTextView = YES;
 
     self.composerText.onSubmit = ^{ [weakSelf sendCurrentInput]; };
-    self.composerText.onCancel = ^{ [weakSelf stopGeneration]; };
+    self.composerText.onCancel = ^{
+      SlateChatPanel *s = weakSelf;
+      if (!s) return;
+      if (s.voiceListening) [s stopComposerVoice];
+      else [s stopGeneration];
+    };
     self.composerText.onTextChanged = ^{ [weakSelf composerTextDidChange]; };
     self.composerText.onFocusChanged = ^(BOOL focused) {
       SlateChatPanel *s = weakSelf;
@@ -6633,7 +6650,7 @@ static NSString *const kPreviewSplitRatioDefaultsKey = @"SlateAIChatSplitRatio";
     self.composerScroll.documentView = self.composerText;
     [self.composerCard addSubview:self.composerScroll];
 
-    // Sleek inline actions on the right of the input row: [+] [📎] [📷] [↑]
+    // Sleek inline actions on the right of the input row: [+] [📎] [📷] [🎙] [↑]
     self.contextMenuBtn = [[SlateChatIconButton alloc] initWithSymbol:@"plus"
                                                                  size:13.0
                                                               toolTip:@"Attach Page, Tabs, Memory & Settings"
@@ -6649,9 +6666,20 @@ static NSString *const kPreviewSplitRatioDefaultsKey = @"SlateAIChatSplitRatio";
                                                        toolTip:@"Attach screenshot of active tab"
                                                         target:self
                                                         action:@selector(attachScreenshotClicked:)];
+    self.voicePulseRing = [CALayer layer];
+    self.voicePulseRing.cornerRadius = 13.0;
+    self.voicePulseRing.hidden = YES;
+    [self.composerCard.layer addSublayer:self.voicePulseRing];
+
+    self.voiceBtn = [[SlateChatIconButton alloc] initWithSymbol:@"mic"
+                                                           size:13.0
+                                                        toolTip:@"Voice input (pauses won't auto-send)"
+                                                         target:self
+                                                         action:@selector(toggleComposerVoiceClicked:)];
     [self.composerCard addSubview:self.contextMenuBtn];
     [self.composerCard addSubview:self.attachFileBtn];
     [self.composerCard addSubview:self.snapBtn];
+    [self.composerCard addSubview:self.voiceBtn];
 
     // Accept native macOS Drag & Drop of files, PDFs, code, and screenshots anywhere on the AI panel!
     [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
@@ -7483,8 +7511,10 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
     self.attachmentsBar.hidden = YES;
   }
 
-  // Inline bottom input row: [Ask a question about this page...]  [+] [📎] [📷] [↑]
-  const CGFloat controlsW = 26.0 + 3.0 + 26.0 + 3.0 + 26.0 + 8.0 + 30.0 + 10.0; // +, clip, cam, send, rightPad
+  // Inline bottom input row: [Ask a question about this page...]  [+] [📎] [📷] [🎙] [↑]
+  const CGFloat iconSz = (cardW < 340.0) ? 24.0 : 26.0;
+  const CGFloat iconGap = (cardW < 340.0) ? 2.0 : 3.0;
+  const CGFloat controlsW = iconSz * 4.0 + iconGap * 3.0 + 6.0 + 30.0 + 10.0; // +, clip, cam, mic, send, rightPad
   const CGFloat textX = 14.0;
   const CGFloat textW = MAX(72.0, cardW - textX - controlsW - 6.0);
   const CGFloat textH = [self desiredComposerTextHeightForWidth:textW];
@@ -7498,10 +7528,20 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
   self.composerPlaceholder.hidden = self.composerText.string.length > 0;
 
   const CGFloat ctrlBottomY = innerY + textH - 30.0;
+  const CGFloat iconY = ctrlBottomY + round((30.0 - iconSz) * 0.5);
   self.sendStopBtn.frame = NSMakeRect(cardW - 10.0 - 30.0, ctrlBottomY, 30.0, 30.0);
-  self.snapBtn.frame = NSMakeRect(NSMinX(self.sendStopBtn.frame) - 8.0 - 26.0, ctrlBottomY + 2.0, 26.0, 26.0);
-  self.attachFileBtn.frame = NSMakeRect(NSMinX(self.snapBtn.frame) - 3.0 - 26.0, ctrlBottomY + 2.0, 26.0, 26.0);
-  self.contextMenuBtn.frame = NSMakeRect(NSMinX(self.attachFileBtn.frame) - 3.0 - 26.0, ctrlBottomY + 2.0, 26.0, 26.0);
+  self.voiceBtn.frame = NSMakeRect(NSMinX(self.sendStopBtn.frame) - 6.0 - iconSz, iconY, iconSz, iconSz);
+  self.snapBtn.frame = NSMakeRect(NSMinX(self.voiceBtn.frame) - iconGap - iconSz, iconY, iconSz, iconSz);
+  self.attachFileBtn.frame = NSMakeRect(NSMinX(self.snapBtn.frame) - iconGap - iconSz, iconY, iconSz, iconSz);
+  self.contextMenuBtn.frame = NSMakeRect(NSMinX(self.attachFileBtn.frame) - iconGap - iconSz, iconY, iconSz, iconSz);
+  if (self.voicePulseRing) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.voicePulseRing.bounds = CGRectMake(0.0, 0.0, iconSz, iconSz);
+    self.voicePulseRing.cornerRadius = iconSz * 0.5;
+    self.voicePulseRing.position = CGPointMake(NSMidX(self.voiceBtn.frame), NSMidY(self.voiceBtn.frame));
+    [CATransaction commit];
+  }
 
   // Transcript ScrollView & Empty State (centered column in full-page tab mode; left half when split preview is open)
   const CGFloat bodyTop = kChatBarHeight;
@@ -7593,9 +7633,13 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
   const BOOL dark = [self panelIsDark];
   NSColor *baseInk = dark ? NSColor.whiteColor : NSColor.blackColor;
   NSColor *accent = ReadableChatAccent(self.chromeAccentColor, dark);
+  NSColor *voiceCoral = [NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:1.0];
   if (_dragOverActive) {
     self.composerCard.layer.borderWidth = 2.0;
     self.composerCard.layer.borderColor = [accent colorWithAlphaComponent:0.92].CGColor;
+  } else if (self.voiceListening) {
+    self.composerCard.layer.borderWidth = 1.0;
+    self.composerCard.layer.borderColor = [voiceCoral colorWithAlphaComponent:dark ? 0.56 : 0.48].CGColor;
   } else if (_composerFocused) {
     self.composerCard.layer.borderWidth = 1.0;
     self.composerCard.layer.borderColor = [accent colorWithAlphaComponent:dark ? 0.58 : 0.52].CGColor;
@@ -7672,6 +7716,7 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
     btn.darkSurface = dark;
     [btn syncLook];
   }
+  [self syncComposerVoiceButtonLook];
   if (self.previewContainer) {
     [self updatePreviewChromeColors];
     [self syncPreviewNavState];
@@ -7705,8 +7750,172 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
 }
 
 - (void)composerTextDidChange {
+  if (!self.voiceUpdatingText && self.voiceListening) {
+    [self stopComposerVoice];
+  }
   [self updateSendButtonLook];
   [self setNeedsLayout:YES];
+}
+
+// MARK: - Composer Voice Dictation (Sidebar & Full-Page Slate AI)
+
+- (void)syncComposerVoiceButtonLook {
+  if (!self.voiceBtn) return;
+  const BOOL dark = [self panelIsDark];
+  self.voiceBtn.darkSurface = dark;
+  if (self.voiceListening) {
+    NSColor *voiceCoral = [NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:1.0];
+    self.voiceBtn.image = ChatSymbol(@"mic.fill", 13.0, NSFontWeightSemibold);
+    self.voiceBtn.activeTintColor = voiceCoral;
+    [self.voiceBtn syncLook];
+    self.voiceBtn.toolTip = @"Stop voice input (Enter to send, Esc to stop)";
+    self.voicePulseRing.backgroundColor = [voiceCoral colorWithAlphaComponent:0.26].CGColor;
+  } else {
+    self.voiceBtn.image = ChatSymbol(@"mic", 13.0, NSFontWeightMedium);
+    self.voiceBtn.activeTintColor = nil;
+    [self.voiceBtn syncLook];
+    self.voiceBtn.toolTip = @"Voice input (pauses won't auto-send)";
+  }
+}
+
+- (void)setComposerVoiceListening:(BOOL)listening statusHint:(nullable NSString *)statusHint {
+  self.voiceListening = listening;
+  self.voiceStatusHint = statusHint;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.voicePulseRing.hidden = !listening;
+  self.voicePulseRing.transform = CATransform3DIdentity;
+  [CATransaction commit];
+  if (!listening) {
+    [self.voicePulseRing removeAllAnimations];
+  } else if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    if (![self.voicePulseRing animationForKey:@"chatVoicePulse"]) {
+      CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+      pulse.fromValue = @0.22;
+      pulse.toValue = @0.46;
+      pulse.duration = 0.85;
+      pulse.autoreverses = YES;
+      pulse.repeatCount = HUGE_VALF;
+      pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+      [self.voicePulseRing addAnimation:pulse forKey:@"chatVoicePulse"];
+    }
+  }
+  [self syncComposerVoiceButtonLook];
+  [self updateComposerBorder];
+  [self refreshLivePill];
+}
+
+- (void)stopComposerVoice {
+  if (self.voiceSearch.active) {
+    [self.voiceSearch cancel];
+  }
+  if (self.voiceListening) {
+    [self setComposerVoiceListening:NO statusHint:nil];
+  }
+}
+
+- (NSArray<NSString *> *)composerVoiceContextualHints {
+  NSMutableOrderedSet<NSString *> *hints = [NSMutableOrderedSet orderedSet];
+  NSString *host = ShortDisplayHost(self.activeTabURL);
+  if (host.length) [hints addObject:host];
+  if (self.activeTabTitle.length) {
+    [hints addObject:(self.activeTabTitle.length > 42 ? [self.activeTabTitle substringToIndex:42] : self.activeTabTitle)];
+    NSArray<NSString *> *words = [self.activeTabTitle componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet];
+    for (NSString *w in words) {
+      if (w.length >= 3 && w.length <= 28) [hints addObject:w];
+      if (hints.count >= 24) break;
+    }
+  }
+  return hints.array;
+}
+
+- (void)toggleComposerVoiceClicked:(id)sender {
+  (void)sender;
+  if (self.voiceSearch.active) {
+    // Stop cleanly without auto-sending so the user can review/edit or press Return.
+    [self.voiceSearch stopListening];
+    return;
+  }
+  if (!self.voiceSearch) {
+    self.voiceSearch = [[SlateVoiceSearch alloc] init];
+  }
+
+  __weak SlateChatPanel *weakSelf = self;
+  self.voiceSearch.onStateChanged = ^(BOOL listening, NSString *statusHint) {
+    SlateChatPanel *s = weakSelf;
+    if (s) [s setComposerVoiceListening:listening statusHint:statusHint];
+  };
+  self.voiceSearch.onAudioLevel = ^(CGFloat level) {
+    SlateChatPanel *s = weakSelf;
+    if (!s || !s.voiceListening || !s.voicePulseRing) return;
+    CGFloat clamped = MAX(0.0, MIN(1.0, level));
+    CGFloat scale = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1.0 : (1.02 + clamped * 0.48);
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:0.075];
+    s.voicePulseRing.transform = CATransform3DMakeScale(scale, scale, 1.0);
+    [CATransaction commit];
+  };
+  self.voiceSearch.onTranscriptUpdated = ^(NSString *transcript) {
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    s.voiceUpdatingText = YES;
+    s.composerText.string = transcript ?: @"";
+    s.composerText.selectedRange = NSMakeRange(s.composerText.string.length, 0);
+    [s.composerText scrollRangeToVisible:s.composerText.selectedRange];
+    s.voiceUpdatingText = NO;
+    [s updateSendButtonLook];
+    [s setNeedsLayout:YES];
+  };
+  self.voiceSearch.onDidStop = ^(NSString *finalTranscript) {
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    if (finalTranscript.length > 0) {
+      s.voiceUpdatingText = YES;
+      s.composerText.string = finalTranscript;
+      s.composerText.selectedRange = NSMakeRange(finalTranscript.length, 0);
+      [s.composerText scrollRangeToVisible:s.composerText.selectedRange];
+      s.voiceUpdatingText = NO;
+      [s updateSendButtonLook];
+      [s setNeedsLayout:YES];
+    }
+    [s focusComposer];
+  };
+  self.voiceSearch.onError = ^(NSString *message, BOOL suggestSettings, NSString *settingsURL) {
+    SlateChatPanel *s = weakSelf;
+    if (!s) return;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = @"Voice Input Unavailable";
+    alert.informativeText = message ?: @"Could not start voice input.";
+    if (suggestSettings && settingsURL.length) {
+      [alert addButtonWithTitle:@"Open System Settings"];
+      [alert addButtonWithTitle:@"Cancel"];
+    } else {
+      [alert addButtonWithTitle:@"OK"];
+    }
+    void (^handleResp)(NSModalResponse) = ^(NSModalResponse resp) {
+      if (suggestSettings && settingsURL.length && resp == NSAlertFirstButtonReturn) {
+        NSURL *u = [NSURL URLWithString:settingsURL];
+        if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+      }
+    };
+    if (s.window) [alert beginSheetModalForWindow:s.window completionHandler:handleResp];
+    else handleResp([alert runModal]);
+  };
+
+  // Preserve existing draft text (unless all text is selected) so tapping mic appends seamlessly.
+  NSString *existing = [self.composerText.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+  NSRange sel = self.composerText.selectedRange;
+  if (self.composerText.string.length > 0 && sel.length >= self.composerText.string.length) {
+    existing = @"";
+    self.voiceUpdatingText = YES;
+    self.composerText.string = @"";
+    self.voiceUpdatingText = NO;
+  }
+  [self focusComposer];
+  [self.voiceSearch startWithPreferOnDevice:_activeTabIncognito
+                              initialPrefix:existing
+                            contextualHints:[self composerVoiceContextualHints]];
 }
 
 // MARK: - Pending Attachment Chips
@@ -7968,6 +8177,7 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
 
 - (void)switchToSessionForTabId:(uint64_t)newTabId {
   if (self.activeSession && self.activeSession.tabId == newTabId) return;
+  [self stopComposerVoice];
   [self saveActiveSessionState];
 
   // If the user opened Slate on an empty placeholder session (0) with no messages, remove it.
@@ -8058,7 +8268,9 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
 - (void)refreshLivePill {
   NSString *host = ShortDisplayHost(self.activeTabURL);
   [self.pageCard configureTitle:self.activeTabTitle domain:host favicon:self.activeTabFavicon protectedMode:_activeTabProtected];
-  if (_activeTabProtected) {
+  if (self.voiceListening) {
+    self.composerPlaceholder.stringValue = self.voiceStatusHint ?: @"Listening…";
+  } else if (_activeTabProtected) {
     self.emptyTitle.stringValue = @"Ask Slate";
     self.composerPlaceholder.stringValue = @"Ask anything…";
   } else if (_autoContextEnabled && ![self isCurrentPageDismissed]) {
@@ -8077,7 +8289,9 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
 - (void)setPanelOpen:(BOOL)open {
   _isOpen = open;
   self.hidden = !open;
-  if (open) {
+  if (!open) {
+    [self stopComposerVoice];
+  } else {
     [self refreshProviderChip];
     if (_provider == SlateAIProviderCodexSubscription && !self.codexModels.count) {
       [self prefetchCodexModelList];
@@ -8099,6 +8313,7 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
   }
 }
 - (void)teardown {
+  [self stopComposerVoice];
   [self closeHalfPagePreview];
   [self stopGeneration];
   [self closeCodexWebSocket];
@@ -8922,6 +9137,7 @@ static NSColor *ReadableChatAccent(NSColor *raw, BOOL dark) {
 }
 
 - (void)sendCurrentInput {
+  [self stopComposerVoice];
   NSString *text = [self.composerText.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   BOOL hasImage = NO;
   BOOL hasAnyAtt = (self.pendingAttachments.count > 0);
