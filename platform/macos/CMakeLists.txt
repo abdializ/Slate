@@ -37,6 +37,7 @@ add_executable(Slate MACOSX_BUNDLE
   voice_search.mm
   peek_mesh.mm
   peek_overlay.mm
+  chat_markdown.mm
   chat_panel.mm
   inspector_panel.mm
   pdf_overlay.mm
@@ -158,3 +159,9 @@ target_include_directories(voice_search_tests PRIVATE "${PROJECT_SOURCE_DIR}")
 target_compile_options(voice_search_tests PRIVATE -fobjc-arc)
 target_link_libraries(voice_search_tests PRIVATE "-framework Cocoa" "-framework QuartzCore" "-framework AVFoundation" "-framework Speech")
 add_test(NAME voice_search COMMAND voice_search_tests)
+
+add_executable(chat_markdown_tests "${PROJECT_SOURCE_DIR}/tests/chat_markdown_tests.mm" chat_markdown.mm)
+target_include_directories(chat_markdown_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_options(chat_markdown_tests PRIVATE -fobjc-arc)
+target_link_libraries(chat_markdown_tests PRIVATE "-framework Cocoa" "-framework QuartzCore")
+add_test(NAME chat_markdown COMMAND chat_markdown_tests)
