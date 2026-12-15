@@ -65,7 +65,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Websites can request camera access, for example for video calls or identity checks. Slate asks you before allowing it.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Websites can request microphone access, for example for calls. Slate asks you before allowing it.</string>
+	<string>Slate uses your microphone for voice search from the New Tab bar and when websites you approve request microphone access.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Slate uses Speech Recognition to transcribe voice searches and voice questions in the New Tab bar.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Some pages look for devices on your local network. Slate asks you before allowing it.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

@@ -42,6 +42,7 @@
 #import "platform/macos/float_window.h"
 #import "platform/macos/form_relay.h"
 #import "platform/macos/omnibox_overlay.h"
+#import "platform/macos/voice_search.h"
 #import "platform/macos/peek_overlay.h"
 #import "platform/macos/chat_panel.h"
 #import "platform/macos/inspector_panel.h"
@@ -865,6 +866,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSView* homeView;
 @property(strong) SlateHomeBoard* homeBoard;
 @property(copy) NSString* homeSignature;
+@property(strong) SlateVoiceSearch* voiceSearch;
+@property(weak) SlateOmniboxCard* voiceTargetCard;
+@property BOOL voiceForceAI;
 @property(strong) SlateDownloadButton* downloadButton;
 @property(strong) NSLayoutConstraint* downloadTrailingTitle;
 @property(strong) NSLayoutConstraint* downloadCenterTitle;
@@ -7124,6 +7128,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   _brandGlyph.accessibilityLabel=@"Slate";
   [self addSubview:_brandGlyph];
   _omniboxCard=[[SlateOmniboxCard alloc] initWithDelegate:nil];
+  _omniboxCard.showsVoiceButton=YES;
   _omniboxCard.translatesAutoresizingMaskIntoConstraints=NO;
   [_brandGroup addSubview:_omniboxCard];
   [NSLayoutConstraint activateConstraints:@[
@@ -8123,6 +8128,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)performOmniboxPasteAction:(NSDictionary<NSString*,NSString*>*)action card:(SlateOmniboxCard*)card { [self.owner performOmniboxPasteAction:action card:card]; }
 - (void)hideSuggestions { [self.owner hideSuggestions]; }
 - (void)submitOmniboxCard:(SlateOmniboxCard*)card { [self.owner submitOmniboxCard:card]; }
+- (void)toggleVoiceForOmniboxCard:(SlateOmniboxCard*)card { [self.owner toggleVoiceForOmniboxCard:card]; }
+- (void)cancelVoiceForOmniboxCard:(SlateOmniboxCard*)card { [self.owner cancelVoiceForOmniboxCard:card]; }
 - (void)showSiteInformation:(id)sender {
  (void)sender;
  const auto* tab=model.find(self.tabId);
@@ -16227,6 +16234,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   model.cancel_close(identifier);
  }
  [self rememberOmniboxDraft];
+ [self stopVoiceSearch];
  if(self.quitting) { [self scheduleRefresh]; return; }
  if(SlateDetachedTabWindow* detached=self.detachedTabs[@(identifier)]) {
   [detached selectTab:identifier];
@@ -17884,6 +17892,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  return YES;
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
+ [self stopVoiceSearch];
  slate::DropSpareWebView();
  [self.chatPanel teardown];
  [self saveSession];
@@ -18403,6 +18412,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  [self navigate:nil];
 }
 - (void)pickSuggestion:(id)item {
+ [self stopVoiceSearch];
  SlateSuggestion* suggestion=[item isKindOfClass:SlateSuggestion.class] ? item : nil;
  if(!suggestion) return;
  NSEventModifierFlags mods=NSApp.currentEvent.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
@@ -19832,6 +19842,172 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 }
 - (void)submitOverlay:(SlateOmniboxOverlay*)overlay {
  [self submitOmniboxCard:overlay.card];
+}
+- (NSArray<NSString*>*)voiceContextualHints {
+ NSMutableOrderedSet<NSString*>* hints = [NSMutableOrderedSet orderedSet];
+ for (const auto& tab : model.tabs()) {
+  if (hints.count >= 40) break;
+  if (!tab.url.empty() && tab.url != "about:blank") {
+   NSURL* u = [NSURL URLWithString:Text(tab.url)];
+   NSString* host = u.host;
+   if ([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
+   if (host.length >= 3 && host.length <= 36) [hints addObject:host];
+  }
+  if (!tab.title.empty()) {
+   NSString* title = Text(tab.title);
+   if (title.length >= 2 && title.length <= 28) [hints addObject:title];
+  }
+ }
+ NSMutableArray<SlateBookmark*>* stack = [NSMutableArray arrayWithArray:[SlateBookmarks sharedStore].roots ?: @[]];
+ while (stack.count && hints.count < 48) {
+  SlateBookmark* node = stack.firstObject;
+  [stack removeObjectAtIndex:0];
+  if (node.isFolder) {
+   if (node.children.count) [stack addObjectsFromArray:node.children];
+   continue;
+  }
+  if (node.title.length >= 2 && node.title.length <= 28) [hints addObject:node.title];
+  NSURL* u = node.url.length ? [NSURL URLWithString:node.url] : nil;
+  NSString* host = u.host;
+  if ([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
+  if (host.length >= 3 && host.length <= 36) [hints addObject:host];
+ }
+ return hints.array;
+}
+- (void)stopVoiceSearch {
+ if (self.voiceSearch.active) {
+  [self.voiceSearch cancel];
+ }
+ if (self.voiceTargetCard) {
+  [self.voiceTargetCard setVoiceListening:NO statusHint:nil];
+  self.voiceTargetCard = nil;
+ }
+ self.voiceForceAI = NO;
+}
+- (void)cancelVoiceForOmniboxCard:(SlateOmniboxCard*)card {
+ if (!card || self.voiceTargetCard == card) {
+  [self stopVoiceSearch];
+ }
+}
+- (void)submitVoiceTranscript:(NSString*)transcript sendToAI:(BOOL)sendToAI forCard:(SlateOmniboxCard*)card {
+ NSString* trimmed = [transcript stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+ SlateOmniboxCard* activeCard = card ?: self.homeBoard.omniboxCard;
+ if (sendToAI) {
+  activeCard.searchSite = nil;
+  [activeCard setText:@"" selectAll:NO];
+  [self hideSuggestions];
+  [self dismissOmniboxOverlay];
+  [self openSlateAIChatTabWithPrompt:trimmed];
+  return;
+ }
+ if (!trimmed.length) return;
+ const auto target = ResolveSearchAddress(trimmed.UTF8String ?: "", YES, activeCard.searchSite[@"template"]);
+ if (target.kind == slate::InputKind::Invalid || target.url.empty()) {
+  [activeCard shake];
+  return;
+ }
+ SlateDetachedTabWindow* detached = [self detachedTabForWindow:activeCard.window];
+ activeCard.searchSite = nil;
+ [activeCard setText:@"" selectAll:NO];
+ [self hideSuggestions];
+ [self dismissOmniboxOverlay];
+ if (detached) {
+  [self navigateDetachedTab:detached.tabId toURL:target.url];
+ } else {
+  self.address.stringValue = Text(target.url);
+  [self navigate:nil];
+ }
+}
+- (void)toggleVoiceForOmniboxCard:(SlateOmniboxCard*)card {
+ if (!card) return;
+ const NSEventModifierFlags mods = NSApp.currentEvent.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+ const BOOL shiftHeld = (mods & NSEventModifierFlagShift) != 0;
+
+ if (self.voiceSearch.active) {
+  if (self.voiceTargetCard == card) {
+   if (shiftHeld) self.voiceForceAI = YES;
+   if (self.voiceSearch.latestTranscript.length > 0) {
+    [self.voiceSearch finishAndSubmit];
+   } else {
+    [self stopVoiceSearch];
+   }
+   return;
+  }
+  [self stopVoiceSearch];
+ }
+
+ if (!self.voiceSearch) {
+  self.voiceSearch = [[SlateVoiceSearch alloc] init];
+ }
+
+ self.voiceTargetCard = card;
+ self.voiceForceAI = shiftHeld;
+
+ __weak SlateDelegate* weakSelf = self;
+ __weak SlateOmniboxCard* weakCard = card;
+ self.voiceSearch.onStateChanged = ^(BOOL listening, NSString* statusHint) {
+  SlateOmniboxCard* c = weakCard;
+  if (c) [c setVoiceListening:listening statusHint:statusHint];
+  if (!listening && weakSelf && weakSelf.voiceTargetCard == c) {
+   weakSelf.voiceTargetCard = nil;
+  }
+ };
+ self.voiceSearch.onAudioLevel = ^(CGFloat level) {
+  SlateOmniboxCard* c = weakCard;
+  if (c) [c setVoiceAudioLevel:level];
+ };
+ self.voiceSearch.onPartialTranscript = ^(NSString* transcript) {
+  SlateDelegate* s = weakSelf;
+  SlateOmniboxCard* c = weakCard;
+  if (!s || !c) return;
+  [c setText:transcript selectAll:NO];
+  [s showSuggestionsForCard:c query:transcript];
+ };
+ self.voiceSearch.onFinalTranscript = ^(NSString* transcript, BOOL sendToAI) {
+  SlateDelegate* s = weakSelf;
+  SlateOmniboxCard* c = weakCard;
+  if (!s) return;
+  const BOOL routeAI = sendToAI || s.voiceForceAI;
+  s.voiceForceAI = NO;
+  [s submitVoiceTranscript:transcript sendToAI:routeAI forCard:c];
+ };
+ self.voiceSearch.onError = ^(NSString* message, BOOL suggestSettings, NSString* settingsURL) {
+  SlateDelegate* s = weakSelf;
+  SlateOmniboxCard* c = weakCard;
+  if (!s) return;
+  s.voiceForceAI = NO;
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.alertStyle = NSAlertStyleInformational;
+  alert.messageText = @"Voice Search Unavailable";
+  alert.informativeText = message ?: @"Could not start voice search.";
+  if (suggestSettings && settingsURL.length) {
+   [alert addButtonWithTitle:@"Open System Settings"];
+   [alert addButtonWithTitle:@"Cancel"];
+  } else {
+   [alert addButtonWithTitle:@"OK"];
+  }
+  NSWindow* hostWin = c.window ?: s.window;
+  void (^handleResp)(NSModalResponse) = ^(NSModalResponse resp) {
+   if (suggestSettings && settingsURL.length && resp == NSAlertFirstButtonReturn) {
+    NSURL* u = [NSURL URLWithString:settingsURL];
+    if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+   }
+  };
+  if (hostWin) {
+   [alert beginSheetModalForWindow:hostWin completionHandler:handleResp];
+  } else {
+   handleResp([alert runModal]);
+  }
+ };
+
+ [card setText:@"" selectAll:NO];
+ [self hideSuggestions];
+ [card focusSelectingAll:NO];
+
+ const TabId curId = [self activeBrowserTab];
+ const auto* curTab = model.find(curId);
+ const BOOL isIncog = curTab && curTab->incognito;
+ [self.voiceSearch startWithPreferOnDevice:isIncog contextualHints:[self voiceContextualHints]];
 }
 - (void)controlTextDidChange:(NSNotification*)notification {
  if(notification.object!=self.address) return;

@@ -34,6 +34,7 @@ add_executable(Slate MACOSX_BUNDLE
   float_window.mm
   form_relay.mm
   omnibox_overlay.mm
+  voice_search.mm
   peek_mesh.mm
   peek_overlay.mm
   chat_panel.mm
@@ -75,6 +76,8 @@ target_link_libraries(Slate PRIVATE
   "-framework Cocoa"
   "-framework QuartzCore"
   "-framework AudioToolbox"
+  "-framework AVFoundation"
+  "-framework Speech"
   "-framework Security"
   "-framework SecurityInterface"
   "-framework LocalAuthentication"
@@ -149,3 +152,9 @@ target_include_directories(sidebar_hide_geometry_tests PRIVATE "${PROJECT_SOURCE
 target_compile_options(sidebar_hide_geometry_tests PRIVATE -fobjc-arc)
 target_link_libraries(sidebar_hide_geometry_tests PRIVATE "-framework Cocoa")
 add_test(NAME sidebar_hide_geometry COMMAND sidebar_hide_geometry_tests)
+
+add_executable(voice_search_tests "${PROJECT_SOURCE_DIR}/tests/voice_search_tests.mm" voice_search.mm)
+target_include_directories(voice_search_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_options(voice_search_tests PRIVATE -fobjc-arc)
+target_link_libraries(voice_search_tests PRIVATE "-framework Cocoa" "-framework QuartzCore" "-framework AVFoundation" "-framework Speech")
+add_test(NAME voice_search COMMAND voice_search_tests)

@@ -6,6 +6,8 @@
 @interface OmniboxHarness : NSObject <SlateOmniboxDelegate>
 @property(copy) NSString* query;
 @property NSInteger submissions;
+@property NSInteger voiceToggles;
+@property NSInteger voiceCancels;
 @end
 @implementation OmniboxHarness
 - (void)showSuggestionsForCard:(SlateOmniboxCard*)card query:(NSString*)query { self.query=query; }
@@ -13,6 +15,8 @@
 - (void)submitOmniboxCard:(SlateOmniboxCard*)card { ++self.submissions; }
 - (void)moveSuggestionDelta:(NSInteger)delta {}
 - (void)hideSuggestions {}
+- (void)toggleVoiceForOmniboxCard:(SlateOmniboxCard*)card { ++self.voiceToggles; }
+- (void)cancelVoiceForOmniboxCard:(SlateOmniboxCard*)card { ++self.voiceCancels; }
 @end
 static void Check(BOOL value,const char* message) { if(!value) { fprintf(stderr,"FAIL: %s\n",message); exit(1); } }
 static void CaptureOmnibox(NSView* view,NSString* path) {
@@ -101,5 +105,20 @@ int main(int argc,char** argv) { @autoreleasepool {
  NSDate* until=[NSDate dateWithTimeIntervalSinceNow:0.05];
  while([until timeIntervalSinceNow]>0) [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:until];
  Check(arriving.field.currentEditor!=nil,"focus request survives arrival in a window");
- [window close]; puts("PASS: omnibox layout, suffix editing, UTF-16 selection, site chips, hover and focus arrival");
+ // Homepage voice microphone button geometry, hitTest, and Esc cancel
+ SlateOmniboxCard* homeCard=[[SlateOmniboxCard alloc] initWithDelegate:harness];
+ homeCard.frame=NSMakeRect(40,40,560,50);
+ homeCard.showsVoiceButton=YES;
+ [window.contentView addSubview:homeCard];
+ [homeCard layoutSubtreeIfNeeded];
+ Check(NSMaxX(homeCard.field.frame)<=NSWidth(homeCard.bounds)-46.0,"voice button reserves right inset for text field");
+ NSView* micHit=[homeCard hitTest:NSMakePoint(40+560-24,40+25)];
+ Check([micHit isKindOfClass:NSButton.class],"mic icon area hits the voice button instead of the text field");
+ [(NSButton*)micHit performClick:nil];
+ Check(harness.voiceToggles==1,"clicking mic button invokes toggleVoiceForOmniboxCard");
+ [homeCard setVoiceListening:YES statusHint:@"Listening…"];
+ Check(homeCard.voiceListening,"voiceListening reflects active state");
+ [homeCard setVoiceAudioLevel:0.65];
+ Check([homeCard control:homeCard.field textView:(NSTextView*)homeCard.field.currentEditor doCommandBySelector:@selector(cancelOperation:)] && harness.voiceCancels==1,"Esc cancels active voice listening");
+ [window close]; puts("PASS: omnibox layout, suffix editing, UTF-16 selection, site chips, hover, focus arrival and voice mic");
  } return 0; }

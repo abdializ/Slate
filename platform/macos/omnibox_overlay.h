@@ -27,6 +27,8 @@ BOOL SlateOmniboxReducedMotion(void);
 - (void)showSuggestionsForOverlay:(nonnull NSString*)query;
 - (void)submitOverlay:(nonnull SlateOmniboxOverlay*)overlay;
 - (void)omniboxOverlayDidDismiss:(nonnull SlateOmniboxOverlay*)overlay;
+- (void)toggleVoiceForOmniboxCard:(nonnull SlateOmniboxCard*)card;
+- (void)cancelVoiceForOmniboxCard:(nonnull SlateOmniboxCard*)card;
 @end
 
 // Native omnibox input card with inline completion, site-search chip, and keyboard shortcuts.
@@ -43,12 +45,16 @@ BOOL SlateOmniboxReducedMotion(void);
 @property(nonatomic,readonly,nonnull) NSString* typedText;
 @property(nonatomic,readonly) BOOL hasCompletion;
 @property(nonatomic,readonly) BOOL preventInline;
+@property(nonatomic) BOOL showsVoiceButton;
+@property(nonatomic,readonly) BOOL voiceListening;
 - (nonnull instancetype)initWithDelegate:(nullable id<SlateOmniboxDelegate>)delegate;
 - (void)setText:(nonnull NSString*)text selectAll:(BOOL)all;
 - (void)focusSelectingAll:(BOOL)all;
 - (void)activateSite:(nonnull NSDictionary<NSString*,NSString*>*)site;
 - (void)activateSite:(nonnull NSDictionary<NSString*,NSString*>*)site restoreText:(nullable NSString*)restoreText;
 - (void)shake;
+- (void)setVoiceListening:(BOOL)listening statusHint:(nullable NSString*)statusHint;
+- (void)setVoiceAudioLevel:(CGFloat)level;
 - (void)setOverPhotoBackground:(BOOL)overPhoto photoDark:(BOOL)photoDark;
 - (void)applyTheme;
 @end

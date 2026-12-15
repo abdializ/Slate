@@ -52,17 +52,49 @@ static NSUInteger CharacterCount(NSString* text) {
 - (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; if(self.window && self.arrived) { dispatch_block_t action=self.arrived; self.arrived=nil; action(); } }
 @end
 
+@interface SlateOmniboxMicButton : NSButton
+@property(nonatomic,readonly) BOOL hovered;
+@property(nonatomic,copy) dispatch_block_t onHoverChange;
+@end
+@implementation SlateOmniboxMicButton {
+ BOOL _hovered;
+}
+- (BOOL)hovered { return _hovered; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ for(NSTrackingArea* area in [self.trackingAreas copy]) [self removeTrackingArea:area];
+ [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)resetCursorRects {
+ [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ (void)event; _hovered=YES;
+ if(self.onHoverChange) self.onHoverChange();
+}
+- (void)mouseExited:(NSEvent*)event {
+ (void)event; _hovered=NO;
+ if(self.onHoverChange) self.onHoverChange();
+}
+@end
+
 @interface SlateOmniboxCard () {
  BOOL _overPhoto;
  BOOL _photoDark;
  BOOL _refused, _deleting, _preventInline, _internalEdit;
+ BOOL _showsVoiceButton;
+ BOOL _voiceListening;
+ NSString* _voiceStatusHint;
  NSString* _typed;
  NSString* _ending;
  NSString* _prevField;
  NSString* _scopeFrom;
  CALayer* _surface;
  CALayer* _breath;
+ CALayer* _voicePulseRing;
  NSButton* _siteChip;
+ SlateOmniboxMicButton* _voiceBtn;
  id _motionObserver;
 }
 @end
@@ -77,6 +109,10 @@ static NSUInteger CharacterCount(NSString* text) {
  _surface.borderWidth=0.75; _surface.shadowOpacity=0.0; _surface.shadowRadius=18;
  _surface.shadowOffset=CGSizeMake(0,-4); _surface.shadowColor=NSColor.blackColor.CGColor;
  [self.layer addSublayer:_breath]; [self.layer addSublayer:_surface];
+ _voicePulseRing=[CALayer layer];
+ _voicePulseRing.cornerRadius=14.0;
+ _voicePulseRing.hidden=YES;
+ [self.layer addSublayer:_voicePulseRing];
  _field=[[SlateOmniboxField alloc] initWithFrame:NSZeroRect];
  _field.delegate=self; _field.bordered=NO; _field.drawsBackground=NO;
  _field.focusRingType=NSFocusRingTypeNone; _field.font=[NSFont systemFontOfSize:14.5 weight:NSFontWeightRegular];
@@ -91,7 +127,21 @@ static NSUInteger CharacterCount(NSString* text) {
  _siteChip.wantsLayer=YES; _siteChip.layer.cornerRadius=7; _siteChip.hidden=YES;
  _siteChip.toolTip=@"Remove site search (Backspace in an empty field)";
  [self addSubview:_siteChip];
+ _voiceBtn=[[SlateOmniboxMicButton alloc] initWithFrame:NSZeroRect];
+ _voiceBtn.bordered=NO;
+ _voiceBtn.bezelStyle=NSBezelStyleRegularSquare;
+ _voiceBtn.imagePosition=NSImageOnly;
+ _voiceBtn.imageScaling=NSImageScaleProportionallyDown;
+ _voiceBtn.wantsLayer=YES;
+ _voiceBtn.layer.cornerRadius=15.0;
+ _voiceBtn.target=self;
+ _voiceBtn.action=@selector(voiceButtonClicked:);
+ _voiceBtn.hidden=YES;
+ _voiceBtn.toolTip=@"Voice Search (say \"Hey Slate\" for AI)";
+ [_voiceBtn setAccessibilityLabel:@"Voice search"];
+ [self addSubview:_voiceBtn];
  __weak SlateOmniboxCard* weakSelf=self;
+ _voiceBtn.onHoverChange=^{ [weakSelf applyTheme]; };
  _motionObserver=[NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* note) { [weakSelf applyTheme]; }];
  [self applyTheme]; return self;
 }
@@ -99,6 +149,53 @@ static NSUInteger CharacterCount(NSString* text) {
 - (NSString*)typedText { return _ending ? (_typed ?: @"") : self.field.stringValue; }
 - (BOOL)hasCompletion { return _ending.length>0; }
 - (BOOL)preventInline { return _preventInline; }
+- (BOOL)showsVoiceButton { return _showsVoiceButton; }
+- (BOOL)voiceListening { return _voiceListening; }
+- (void)setShowsVoiceButton:(BOOL)showsVoiceButton {
+ _showsVoiceButton=showsVoiceButton;
+ _voiceBtn.hidden=!showsVoiceButton;
+ if(!showsVoiceButton && _voiceListening) [self setVoiceListening:NO statusHint:nil];
+ [self applyTheme];
+ self.needsLayout=YES;
+}
+- (void)voiceButtonClicked:(id)sender {
+ (void)sender;
+ if([self.delegate respondsToSelector:@selector(toggleVoiceForOmniboxCard:)]) {
+  [self.delegate toggleVoiceForOmniboxCard:self];
+ }
+}
+- (void)setVoiceListening:(BOOL)listening statusHint:(NSString*)statusHint {
+ _voiceListening=listening;
+ _voiceStatusHint=[statusHint copy];
+ _voiceBtn.toolTip=listening ? @"Stop listening and search (Esc to cancel)" : @"Voice Search (say \"Hey Slate\" for AI)";
+ [_voiceBtn setAccessibilityLabel:listening ? @"Stop voice search" : @"Voice search"];
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ _voicePulseRing.hidden=!(listening && _showsVoiceButton);
+ _voicePulseRing.transform=CATransform3DIdentity;
+ [CATransaction commit];
+ if(!listening) {
+  [_voicePulseRing removeAllAnimations];
+ } else if(!SlateOmniboxReducedMotion() && !LightMotion()) {
+  if(![_voicePulseRing animationForKey:@"voiceIdlePulse"]) {
+   CABasicAnimation* pulse=[CABasicAnimation animationWithKeyPath:@"opacity"];
+   pulse.fromValue=@0.22; pulse.toValue=@0.44;
+   pulse.duration=0.85; pulse.autoreverses=YES; pulse.repeatCount=HUGE_VALF;
+   pulse.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+   [_voicePulseRing addAnimation:pulse forKey:@"voiceIdlePulse"];
+  }
+ }
+ [self applyTheme];
+}
+- (void)setVoiceAudioLevel:(CGFloat)level {
+ if(!_voiceListening || !_showsVoiceButton || !_voicePulseRing) return;
+ CGFloat clamped=MAX(0.0, MIN(1.0, level));
+ CGFloat scale=SlateOmniboxReducedMotion() ? 1.0 : (1.02 + clamped * 0.48);
+ [CATransaction begin];
+ [CATransaction setAnimationDuration:0.075];
+ _voicePulseRing.transform=CATransform3DMakeScale(scale, scale, 1.0);
+ [CATransaction commit];
+}
 - (void)setText:(NSString*)text selectAll:(BOOL)all {
  NSString* safe=text ?: @"";
  _typed=[safe copy]; _prevField=[safe copy]; _ending=nil; _deleting=NO; _preventInline=NO; _refused=NO;
@@ -166,23 +263,40 @@ static NSUInteger CharacterCount(NSString* text) {
  else if(_customDarkSet) appearance=[NSAppearance appearanceNamed:_isDarkTheme ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
  NSColor* ink=SlateOmniboxInk(appearance);
  const BOOL isDark=Dark(appearance);
+ NSColor* voiceCoral=[NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:1.0];
  [CATransaction begin]; [CATransaction setDisableActions:YES];
  if(_overPhoto) {
   _surface.backgroundColor=[NSColor colorWithCalibratedWhite:(isDark ? 0.08 : 0.98) alpha:(isDark ? 0.62 : 0.74)].CGColor;
-  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.55] : [ink colorWithAlphaComponent:(isDark ? 0.28 : 0.22)]).CGColor;
+  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.55] : (_voiceListening ? [voiceCoral colorWithAlphaComponent:0.58] : [ink colorWithAlphaComponent:(isDark ? 0.28 : 0.22)])).CGColor;
   _surface.shadowOpacity=0.28f;
  } else {
   _surface.backgroundColor=[ink colorWithAlphaComponent:isDark ? 0.048 : 0.036].CGColor;
-  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.40] : [ink colorWithAlphaComponent:isDark ? 0.14 : 0.11]).CGColor;
+  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.40] : (_voiceListening ? [voiceCoral colorWithAlphaComponent:0.48] : [ink colorWithAlphaComponent:isDark ? 0.14 : 0.11])).CGColor;
   _surface.shadowOpacity=isDark ? 0.18f : 0.0f;
  }
- _breath.shadowColor=ink.CGColor;
+ _breath.shadowColor=_voiceListening ? voiceCoral.CGColor : ink.CGColor;
  _siteChip.layer.backgroundColor=[NSColor colorWithWhite:isDark?0.175:0.937 alpha:1].CGColor;
  _siteChip.contentTintColor=ink;
+ if(_voiceBtn) {
+  NSString* symName=_voiceListening ? @"mic.fill" : @"mic";
+  NSImageSymbolConfiguration* cfg=[NSImageSymbolConfiguration configurationWithPointSize:(_voiceListening ? 14.5 : 15.0) weight:(_voiceListening ? NSFontWeightSemibold : NSFontWeightMedium)];
+  NSImage* img=[[NSImage imageWithSystemSymbolName:symName accessibilityDescription:@"Voice search"] imageWithSymbolConfiguration:cfg];
+  [img setTemplate:YES];
+  _voiceBtn.image=img;
+  if(_voiceListening) {
+   _voiceBtn.contentTintColor=voiceCoral;
+   _voiceBtn.layer.backgroundColor=[voiceCoral colorWithAlphaComponent:_voiceBtn.hovered ? 0.22 : 0.14].CGColor;
+   _voicePulseRing.backgroundColor=[voiceCoral colorWithAlphaComponent:0.24].CGColor;
+  } else {
+   CGFloat idleAlpha=_overPhoto ? (_voiceBtn.hovered ? 0.95 : 0.74) : (_voiceBtn.hovered ? 0.85 : 0.44);
+   _voiceBtn.contentTintColor=[ink colorWithAlphaComponent:idleAlpha];
+   _voiceBtn.layer.backgroundColor=(_voiceBtn.hovered ? [ink colorWithAlphaComponent:(_overPhoto ? 0.14 : 0.08)] : NSColor.clearColor).CGColor;
+  }
+ }
  [CATransaction commit];
  self.field.textColor=ink;
- NSString* placeholder=_searchSite ? [@"Search " stringByAppendingString:_searchSite[@"name"]] : (_placeholder ?: @"Search or enter address");
- self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:(_overPhoto ? 0.68 : 0.30)]}];
+ NSString* placeholder=_voiceListening ? (_voiceStatusHint ?: @"Listening…") : (_searchSite ? [@"Search " stringByAppendingString:_searchSite[@"name"]] : (_placeholder ?: @"Search or enter address"));
+ self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:(_voiceListening ? 0.64 : (_overPhoto ? 0.68 : 0.30))]}];
  [self updateBreath];
 }
 - (void)updateBreath {
@@ -203,14 +317,22 @@ static NSUInteger CharacterCount(NSString* text) {
  CGPathRef path=CGPathCreateWithRoundedRect(self.bounds,14,14,NULL);
  _surface.shadowPath=path; _breath.shadowPath=path; CGPathRelease(path);
  [CATransaction commit];
- CGFloat chip=_searchSite ? MIN(MAX(0,w-44-48),[_siteChip.title sizeWithAttributes:@{NSFontAttributeName:_siteChip.font}].width+34) : 0;
+ CGFloat rightPad=_showsVoiceButton ? 48.0 : 22.0;
+ CGFloat chip=_searchSite ? MIN(MAX(0,w-22-rightPad-48),[_siteChip.title sizeWithAttributes:@{NSFontAttributeName:_siteChip.font}].width+34) : 0;
  _siteChip.frame=NSMakeRect(22,(h-22)/2,chip,22);
  CGFloat left=22+(chip>0 ? chip+8 : 0);
- self.field.frame=NSMakeRect(left,(h-22)/2,MAX(0,w-left-22),22);
+ self.field.frame=NSMakeRect(left,(h-22)/2,MAX(0,w-left-rightPad),22);
+ _voiceBtn.hidden=!_showsVoiceButton;
+ _voiceBtn.frame=NSMakeRect(MAX(0,w-42.0),round((h-30.0)*0.5),30.0,30.0);
+ [CATransaction begin]; [CATransaction setDisableActions:YES];
+ _voicePulseRing.bounds=CGRectMake(0,0,28.0,28.0);
+ _voicePulseRing.position=CGPointMake(NSMidX(_voiceBtn.frame),NSMidY(_voiceBtn.frame));
+ [CATransaction commit];
 }
 - (NSView*)hitTest:(NSPoint)point {
  NSPoint local=[self convertPoint:point fromView:self.superview];
  if(self.hidden || !NSPointInRect(local,self.bounds)) return nil;
+ if(_showsVoiceButton && _voiceBtn && !_voiceBtn.hidden && NSPointInRect(local,_voiceBtn.frame)) return _voiceBtn;
  return !_siteChip.hidden && NSPointInRect(local,_siteChip.frame) ? _siteChip : self.field;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
@@ -231,6 +353,9 @@ static NSUInteger CharacterCount(NSString* text) {
 }
 - (void)controlTextDidChange:(NSNotification*)note {
  if(_internalEdit) return;
+ if(_voiceListening && [self.delegate respondsToSelector:@selector(cancelVoiceForOmniboxCard:)]) {
+  [self.delegate cancelVoiceForOmniboxCard:self];
+ }
  _refused=NO; [self applyTheme];
  NSString* oldTyped=_typed ?: @"";
  NSString* oldShown=_ending ?: @"";
@@ -338,7 +463,13 @@ static NSUInteger CharacterCount(NSString* text) {
     command==@selector(deleteToBeginningOfLine:) || command==@selector(deleteToEndOfLine:)) {
   _deleting=YES; return NO;
  }
- if(command==@selector(insertNewline:)) { [self.delegate submitOmniboxCard:self]; return YES; }
+ if(command==@selector(insertNewline:)) {
+  if(_voiceListening && [self.delegate respondsToSelector:@selector(cancelVoiceForOmniboxCard:)]) {
+   [self.delegate cancelVoiceForOmniboxCard:self];
+  }
+  [self.delegate submitOmniboxCard:self];
+  return YES;
+ }
  if(command==@selector(moveDown:)) { [self.delegate moveSuggestionDelta:1]; return YES; }
  if(command==@selector(moveUp:)) { [self.delegate moveSuggestionDelta:-1]; return YES; }
  if(command==@selector(pageUp:) || command==@selector(scrollPageUp:)) {
@@ -348,6 +479,10 @@ static NSUInteger CharacterCount(NSString* text) {
   if([self.delegate respondsToSelector:@selector(jumpSuggestionToEdge:)]) { [self.delegate jumpSuggestionToEdge:YES]; return YES; }
  }
  if(command==@selector(cancelOperation:)) {
+  if(_voiceListening && [self.delegate respondsToSelector:@selector(cancelVoiceForOmniboxCard:)]) {
+   [self.delegate cancelVoiceForOmniboxCard:self];
+   return YES;
+  }
   if(self.searchSite) { [self removeSite:nil]; return YES; }
   [self.delegate hideSuggestions];
   if([self.superview isKindOfClass:SlateOmniboxOverlay.class]) [(SlateOmniboxOverlay*)self.superview dismiss];
