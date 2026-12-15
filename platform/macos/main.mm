@@ -244,7 +244,7 @@ struct SideRow {
  TabId tab=0;
  std::string group;
 };
-struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"slate"; NSString* accentHex=@""; NSString* accentHex2=@""; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=YES; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
+struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"graphite"; NSString* accentHex=@""; NSString* accentHex2=@""; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=YES; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
 NSColor* ColorSRGB(CGFloat r, CGFloat g, CGFloat b) {
  return [NSColor colorWithSRGBRed:r green:g blue:b alpha:1];
 }
@@ -341,7 +341,7 @@ NSColor* ChromeAccent(NSString* ident, NSString* hex, BOOL dark) {
   return dark ? ColorSRGB(0.149,0.118,0.094) : ColorSRGB(0.965,0.937,0.902);
  if([ident isEqualToString:@"marigold"])
   return dark ? ColorSRGB(0.145,0.129,0.086) : ColorSRGB(0.961,0.945,0.894);
- return dark ? ColorSRGB(0.106,0.122,0.149) : ColorSRGB(0.914,0.929,0.949);
+ return dark ? ColorSRGB(0.0,0.0,0.0) : ColorSRGB(1.0,1.0,1.0);
 }
 // Appearance-adapted outer border color derived directly from the user's chosen Settings accent.
 NSColor* SplitAccentBorderColor(NSString* ident, NSString* hex, BOOL dark) {
@@ -10514,7 +10514,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   SlateSpace* cur = self.spacesManager.currentSpace;
   if(cur && cur.accentId.length) return cur.accentId;
  }
- return self.accentId ?: @"slate";
+ return self.accentId ?: @"graphite";
 }
 - (NSString*)effectiveAccentHex {
  if(self.spacesManager && !self.spacesManager.spacesFollowAppearance) {
@@ -10539,7 +10539,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  SlateSpace* cur = self.spacesManager.currentSpace;
  if(!cur) return;
  [self.spacesManager setSpaceAccent:cur.identifier
-                           accentId:self.accentId ?: @"slate"
+                           accentId:self.accentId ?: @"graphite"
                                 hex:self.accentHex ?: @""
                                hex2:self.accentHex2 ?: @""];
 }

@@ -35,7 +35,7 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
         _identifier = [[NSUUID UUID] UUIDString];
         _name = @"Space";
         _colour = 0;
-        _accentId = @"slate";
+        _accentId = @"graphite";
         _accentHex = @"";
         _accentHex2 = @"";
         _icon = @"briefcase";
@@ -543,7 +543,7 @@ static NSString* SpacesFilePath() {
         first.identifier = kFirstSpaceUUID;
         first.name = @"Personal";
         first.colour = 0;
-        first.accentId = @"slate";
+        first.accentId = @"graphite";
         first.icon = @"house";
         first.sharesSignIns = YES;
         [self.spaces insertObject:first atIndex:0];

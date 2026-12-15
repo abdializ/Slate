@@ -505,7 +505,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 }
 
 - (void)updateSwatches {
-  NSString* currentAccent = [self.slateDelegate effectiveAccentId] ?: self.slateDelegate.accentId ?: @"slate";
+  NSString* currentAccent = [self.slateDelegate effectiveAccentId] ?: self.slateDelegate.accentId ?: @"graphite";
   NSString* activeName = @"Custom";
   for (SlateThemeSwatchButton* b in _swatchButtons) {
     BOOL match = [b.accentKey isEqualToString:currentAccent];
