@@ -6450,7 +6450,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
     // Native Transcript ScrollView
     self.scrollView = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     self.scrollView.drawsBackground = NO;
-    self.scrollView.hasVerticalScroller = YES;
+    self.scrollView.hasVerticalScroller = NO;
     self.scrollView.hasHorizontalScroller = NO;
     self.scrollView.autohidesScrollers = YES;
     self.scrollView.scrollerStyle = NSScrollerStyleOverlay;
@@ -6552,7 +6552,7 @@ typedef NS_ENUM(NSInteger, SlateSetupStep) {
 
     self.composerScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     self.composerScroll.drawsBackground = NO;
-    self.composerScroll.hasVerticalScroller = YES;
+    self.composerScroll.hasVerticalScroller = NO;
     self.composerScroll.hasHorizontalScroller = NO;
     self.composerScroll.autohidesScrollers = YES;
     self.composerScroll.scrollerStyle = NSScrollerStyleOverlay;
