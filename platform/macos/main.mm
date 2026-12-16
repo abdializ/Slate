@@ -777,6 +777,8 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @class SlateThemePanel;
 @class SlateDetachedTabWindow;
 @class SlateOmnibox;
+@class SlateCopyUrlButton;
+@class SlateShortcutTooltip;
 @interface SlateAddressField : NSTextField
 @property(copy) NSString* (^onPrepareForFocus)(void);
 @property(copy) void (^onDidFocus)(void);
@@ -1040,6 +1042,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSButton* pipButton;
 @property(strong) NSLayoutConstraint* pipButtonWidth;
 @property(strong) NSLayoutConstraint* pipButtonTrailing;
+@property(strong) SlateCopyUrlButton* urlCopyButton;
+@property(strong) NSLayoutConstraint* urlCopyButtonWidth;
+@property(strong) NSLayoutConstraint* urlCopyButtonTrailing;
 @property(assign) TabId floatingTabId;
 @property(strong) SlateFloat* floatWindow;
 @property(weak) WKWebView* floatingWebView;
@@ -1300,6 +1305,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)updateNavChrome;
 - (void)updateLoadChrome;
 - (void)layoutOmnibox;
+- (void)updateCopyUrlButtonState;
 - (void)syncAddressDisplay;
 - (void)dismissOmnibox;
 - (void)dismissOmniboxIfClickOutside:(NSEvent*)event;
@@ -7189,6 +7195,369 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }];
 }
 @end
+
+#pragma mark - Copy URL Button & Shortcut Tooltip Pill
+
+@interface SlateFlippedTooltipView : NSView
+@end
+@implementation SlateFlippedTooltipView
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface SlateShortcutTooltip : NSPanel
+@property(nonatomic, weak) NSView* currentAnchor;
+@property(nonatomic, weak) NSWindow* attachedParentWindow;
+@property(nonatomic, assign) BOOL showingCopied;
+@property(nonatomic, assign) NSUInteger hideGen;
++ (instancetype)sharedTooltip;
+- (void)showForAnchor:(NSView*)anchor title:(NSString*)title keys:(NSArray<NSString*>*)keys copied:(BOOL)copied;
+- (void)hideForAnchor:(NSView*)anchor animated:(BOOL)animated;
+- (void)dismissImmediately;
+@end
+
+@implementation SlateShortcutTooltip
++ (instancetype)sharedTooltip {
+ static SlateShortcutTooltip* sTooltip = nil;
+ static dispatch_once_t onceToken;
+ dispatch_once(&onceToken, ^{
+  sTooltip = [[SlateShortcutTooltip alloc] init];
+ });
+ return sTooltip;
+}
+- (instancetype)init {
+ NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
+ if(self = [super initWithContentRect:NSMakeRect(0, 0, 160, 56) styleMask:mask backing:NSBackingStoreBuffered defer:NO]) {
+  self.opaque = NO;
+  self.backgroundColor = NSColor.clearColor;
+  self.hasShadow = NO;
+  self.ignoresMouseEvents = YES;
+  self.hidesOnDeactivate = YES;
+  self.releasedWhenClosed = NO;
+  self.level = NSFloatingWindowLevel;
+  self.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+ }
+ return self;
+}
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+
+- (void)detachFromParentWindow {
+ if(self.attachedParentWindow) {
+  [self.attachedParentWindow removeChildWindow:self];
+  self.attachedParentWindow = nil;
+ }
+}
+
+- (void)showForAnchor:(NSView*)anchor title:(NSString*)title keys:(NSArray<NSString*>*)keys copied:(BOOL)copied {
+ if(!anchor || !anchor.window || !anchor.window.isVisible || anchor.hidden || anchor.hiddenOrHasHiddenAncestor) return;
+ self.hideGen += 1;
+ self.currentAnchor = anchor;
+ self.showingCopied = copied;
+
+ const CGFloat pad = 16.0; // Ambient shadow bleed margin inside transparent panel.
+ const CGFloat pillH = 32.0;
+ const CGFloat keySize = 21.0;
+ const CGFloat keyGap = 4.0;
+
+ NSFont* labelFont = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+ NSString* shownTitle = copied ? @"Copied URL" : (title.length ? title : @"Copy URL");
+ const CGFloat textW = ceil([shownTitle sizeWithAttributes:@{NSFontAttributeName: labelFont}].width);
+
+ CGFloat pillW = 0.0;
+ if(copied) {
+  pillW = 12.0 + 16.0 + 6.0 + textW + 14.0;
+ } else {
+  const CGFloat keysW = keys.count ? (keys.count * keySize + (keys.count - 1) * keyGap) : 0.0;
+  pillW = 14.0 + textW + (keys.count ? (9.0 + keysW + 8.0) : 14.0);
+ }
+
+ const CGFloat totalW = pillW + pad * 2.0;
+ const CGFloat totalH = pillH + pad * 2.0;
+
+ SlateFlippedTooltipView* host = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(0, 0, totalW, totalH)];
+ host.wantsLayer = YES;
+ host.layer.backgroundColor = NSColor.clearColor.CGColor;
+
+ SlateFlippedTooltipView* pill = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(pad, pad, pillW, pillH)];
+ pill.wantsLayer = YES;
+ pill.layer.cornerRadius = pillH * 0.5;
+ if(@available(macOS 11.0, *)) pill.layer.cornerCurve = kCACornerCurveContinuous;
+ pill.layer.backgroundColor = [NSColor colorWithSRGBRed:0.935 green:0.937 blue:0.943 alpha:0.98].CGColor;
+ pill.layer.borderWidth = 0.75;
+ pill.layer.borderColor = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.13].CGColor;
+ pill.layer.shadowColor = NSColor.blackColor.CGColor;
+ pill.layer.shadowOpacity = 0.16;
+ pill.layer.shadowRadius = 8.0;
+ pill.layer.shadowOffset = CGSizeMake(0.0, -3.0);
+ [host addSubview:pill];
+
+ NSColor* inkColor = [NSColor colorWithSRGBRed:0.08 green:0.09 blue:0.11 alpha:1.0];
+
+ if(copied) {
+  NSImageView* checkView = [[NSImageView alloc] initWithFrame:NSMakeRect(12.0, round((pillH - 16.0) * 0.5), 16.0, 16.0)];
+  if(@available(macOS 11.0, *)) {
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:13.0 weight:NSFontWeightSemibold];
+   checkView.image = [[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"Copied"] imageWithSymbolConfiguration:cfg];
+  }
+  checkView.contentTintColor = [NSColor colorWithSRGBRed:0.13 green:0.66 blue:0.33 alpha:1.0];
+  [pill addSubview:checkView];
+
+  NSTextField* lbl = [NSTextField labelWithString:shownTitle];
+  lbl.font = labelFont;
+  lbl.textColor = inkColor;
+  lbl.frame = NSMakeRect(34.0, round((pillH - 17.0) * 0.5), textW + 2.0, 17.0);
+  [pill addSubview:lbl];
+ } else {
+  NSTextField* lbl = [NSTextField labelWithString:shownTitle];
+  lbl.font = labelFont;
+  lbl.textColor = inkColor;
+  lbl.frame = NSMakeRect(14.0, round((pillH - 17.0) * 0.5), textW + 2.0, 17.0);
+  [pill addSubview:lbl];
+
+  CGFloat kx = 14.0 + textW + 9.0;
+  const CGFloat ky = round((pillH - keySize) * 0.5);
+  for(NSString* k in keys) {
+   // Tactile macOS keycap: darker outer base with 2pt bottom lip + crisp elevated inner face.
+   SlateFlippedTooltipView* capOuter = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(kx, ky, keySize, keySize)];
+   capOuter.wantsLayer = YES;
+   capOuter.layer.cornerRadius = 5.5;
+   if(@available(macOS 11.0, *)) capOuter.layer.cornerCurve = kCACornerCurveContinuous;
+   capOuter.layer.backgroundColor = [NSColor colorWithSRGBRed:0.49 green:0.50 blue:0.53 alpha:1.0].CGColor;
+
+   SlateFlippedTooltipView* capFace = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(1.0, 1.0, keySize - 2.0, keySize - 3.0)];
+   capFace.wantsLayer = YES;
+   capFace.layer.cornerRadius = 4.5;
+   if(@available(macOS 11.0, *)) capFace.layer.cornerCurve = kCACornerCurveContinuous;
+   capFace.layer.backgroundColor = [NSColor colorWithSRGBRed:0.895 green:0.900 blue:0.910 alpha:1.0].CGColor;
+   [capOuter addSubview:capFace];
+
+   NSTextField* kLbl = [NSTextField labelWithString:k];
+   kLbl.alignment = NSTextAlignmentCenter;
+   kLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
+   kLbl.textColor = inkColor;
+   kLbl.frame = NSMakeRect(0.0, 2.0, NSWidth(capFace.bounds), 14.0);
+   [capFace addSubview:kLbl];
+
+   [pill addSubview:capOuter];
+   kx += keySize + keyGap;
+  }
+ }
+
+ self.contentView = host;
+
+ NSWindow* parentWin = anchor.window;
+ NSRect anchorInWin = [anchor convertRect:anchor.bounds toView:nil];
+ NSRect anchorOnScreen = [parentWin convertRectToScreen:anchorInWin];
+
+ CGFloat pillX = round(NSMidX(anchorOnScreen) - pillW * 0.5);
+ CGFloat pillY = round(NSMinY(anchorOnScreen) - 6.0 - pillH);
+
+ NSScreen* screen = parentWin.screen ?: NSScreen.mainScreen;
+ if(screen) {
+  NSRect vis = NSInsetRect(screen.visibleFrame, 8.0, 8.0);
+  if(pillX < NSMinX(vis)) pillX = NSMinX(vis);
+  if(pillX + pillW > NSMaxX(vis)) pillX = NSMaxX(vis) - pillW;
+  if(pillY < NSMinY(vis)) pillY = round(NSMaxY(anchorOnScreen) + 6.0);
+ }
+
+ NSRect frame = NSMakeRect(pillX - pad, pillY - pad, totalW, totalH);
+ [self setFrame:frame display:YES];
+
+ const BOOL alreadyVisible = self.isVisible && self.alphaValue > 0.5;
+ if(self.attachedParentWindow != parentWin) {
+  [self detachFromParentWindow];
+  [parentWin addChildWindow:self ordered:NSWindowAbove];
+  self.attachedParentWindow = parentWin;
+ }
+ if(!alreadyVisible) {
+  self.alphaValue = 0.0;
+  [self orderFront:nil];
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = copied ? 0.09 : 0.11;
+   ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+   self.animator.alphaValue = 1.0;
+  } completionHandler:nil];
+ } else {
+  self.alphaValue = 1.0;
+  [self orderFront:nil];
+ }
+}
+
+- (void)hideForAnchor:(NSView*)anchor animated:(BOOL)animated {
+ if(anchor && self.currentAnchor && self.currentAnchor != anchor) return;
+ self.currentAnchor = nil;
+ self.showingCopied = NO;
+ const NSUInteger gen = ++self.hideGen;
+ if(!self.isVisible) {
+  [self detachFromParentWindow];
+  return;
+ }
+ if(!animated) {
+  [self detachFromParentWindow];
+  [self orderOut:nil];
+  self.alphaValue = 0.0;
+  return;
+ }
+ __weak SlateShortcutTooltip* weakSelf = self;
+ [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+  ctx.duration = 0.07;
+  ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+  self.animator.alphaValue = 0.0;
+ } completionHandler:^{
+  SlateShortcutTooltip* s = weakSelf;
+  if(!s || s.hideGen != gen) return;
+  [s detachFromParentWindow];
+  [s orderOut:nil];
+ }];
+}
+
+- (void)dismissImmediately {
+ [self hideForAnchor:nil animated:NO];
+}
+@end
+
+@interface SlateCopyUrlButton : NSButton
+@property(nonatomic, strong) NSColor* hoverInk;
+@property(nonatomic, strong) NSColor* mutedInk;
+@property(nonatomic, assign) BOOL darkChrome;
+@property(nonatomic, assign) BOOL hovered;
+@property(nonatomic, assign) BOOL copied;
+@property(nonatomic, strong) NSTrackingArea* trackingArea;
+@property(nonatomic, assign) NSUInteger hoverToken;
+@property(nonatomic, assign) NSUInteger copiedToken;
+- (void)updateVisuals;
+- (void)showCopiedFeedback;
+- (void)clearHoverAndTooltip;
+@end
+
+@implementation SlateCopyUrlButton
+- (instancetype)initWithFrame:(NSRect)frameRect {
+ if(self = [super initWithFrame:frameRect]) {
+  self.bordered = NO;
+  self.bezelStyle = NSBezelStyleRegularSquare;
+  self.buttonType = NSButtonTypeMomentaryChange;
+  self.imagePosition = NSImageOnly;
+  self.imageScaling = NSImageScaleProportionallyDown;
+  self.refusesFirstResponder = YES;
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 7.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+  self.layer.masksToBounds = YES;
+  self.accessibilityLabel = @"Copy URL";
+  [self updateVisuals];
+ }
+ return self;
+}
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
+ self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.trackingArea];
+}
+- (void)updateVisuals {
+ NSColor* ink = self.hoverInk ?: NSColor.labelColor;
+ NSColor* muted = self.mutedInk ?: NSColor.secondaryLabelColor;
+ if(@available(macOS 11.0, *)) {
+  if(self.copied) {
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightBold];
+   self.image = [[NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"Copied URL"] imageWithSymbolConfiguration:cfg];
+  } else {
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:self.hovered ? NSFontWeightMedium : NSFontWeightRegular];
+   self.image = [[NSImage imageWithSystemSymbolName:@"link" accessibilityDescription:@"Copy URL"] imageWithSymbolConfiguration:cfg];
+  }
+ }
+ if(self.copied) {
+  self.contentTintColor = self.darkChrome
+   ? [NSColor colorWithSRGBRed:0.28 green:0.84 blue:0.48 alpha:1.0]
+   : [NSColor colorWithSRGBRed:0.12 green:0.62 blue:0.30 alpha:1.0];
+ } else {
+  self.contentTintColor = self.hovered ? ink : [muted colorWithAlphaComponent:0.88];
+ }
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ if(self.hovered || self.copied) {
+  self.layer.backgroundColor = [ink colorWithAlphaComponent:self.darkChrome ? 0.13 : 0.08].CGColor;
+ } else {
+  self.layer.backgroundColor = NSColor.clearColor.CGColor;
+ }
+ [CATransaction commit];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ (void)event;
+ if(self.hidden || !self.enabled) return;
+ self.hovered = YES;
+ [self updateVisuals];
+ const NSUInteger tok = ++self.hoverToken;
+ if(self.copied) return;
+ __weak SlateCopyUrlButton* weakSelf = self;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  SlateCopyUrlButton* s = weakSelf;
+  if(!s || s.hoverToken != tok || !s.hovered || s.copied || s.hidden || !s.window.isKeyWindow) return;
+  [[SlateShortcutTooltip sharedTooltip] showForAnchor:s title:@"Copy URL" keys:@[@"⇧", @"⌘", @"C"] copied:NO];
+ });
+}
+- (void)mouseExited:(NSEvent*)event {
+ (void)event;
+ self.hoverToken += 1;
+ self.hovered = NO;
+ [self updateVisuals];
+ if(!self.copied) {
+  [[SlateShortcutTooltip sharedTooltip] hideForAnchor:self animated:YES];
+ }
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ [self clearHoverAndTooltip];
+}
+- (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+ [super viewWillMoveToWindow:newWindow];
+ if(!newWindow) [self clearHoverAndTooltip];
+}
+- (void)clearHoverAndTooltip {
+ self.hoverToken += 1;
+ if(self.hovered) {
+  self.hovered = NO;
+  [self updateVisuals];
+ }
+ [[SlateShortcutTooltip sharedTooltip] hideForAnchor:self animated:NO];
+}
+- (void)showCopiedFeedback {
+ const NSUInteger tok = ++self.copiedToken;
+ self.hoverToken += 1;
+ self.copied = YES;
+ [self updateVisuals];
+
+ // Subtle tactile press pop on the glyph button.
+ if(!ArdiaReduceMotion()) {
+  ArdiaAnimatePressScale(self.layer, 0.90, YES);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+   ArdiaAnimatePressScale(self.layer, 1.0, NO);
+  });
+ }
+
+ if(!self.hidden && !self.hiddenOrHasHiddenAncestor && self.window && self.window.isVisible) {
+  [[SlateShortcutTooltip sharedTooltip] showForAnchor:self title:@"Copied URL" keys:nil copied:YES];
+ }
+
+ __weak SlateCopyUrlButton* weakSelf = self;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  SlateCopyUrlButton* s = weakSelf;
+  if(!s || s.copiedToken != tok) return;
+  s.copied = NO;
+  [s updateVisuals];
+  if(s.hovered && !s.hidden && s.window.isKeyWindow) {
+   [[SlateShortcutTooltip sharedTooltip] showForAnchor:s title:@"Copy URL" keys:@[@"⇧", @"⌘", @"C"] copied:NO];
+  } else {
+   [[SlateShortcutTooltip sharedTooltip] hideForAnchor:s animated:YES];
+  }
+ });
+}
+@end
+
 @interface SlateHomeOrb : NSView
 @property(weak) SlateDelegate* owner;
 @property(copy) NSString* ident;
@@ -7868,6 +8237,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @property BOOL closingWindow;
 @property(strong) SlateOmnibox* omnibox;
 @property(strong) SlateAddressField* address;
+@property(strong) SlateCopyUrlButton* urlCopyButton;
 @property(strong) SlateNavButton* backButton;
 @property(strong) SlateNavButton* forwardButton;
 @property(strong) SlateNavButton* reloadButton;
@@ -7953,7 +8323,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const CGFloat omniboxWidth=MIN(1100,MAX(180,MIN(width*0.64,width-330)));
  self.omnibox.frame=NSMakeRect((width-omniboxWidth)/2,7,omniboxWidth,kOmniboxHeight);
  self.securityButton.frame=NSMakeRect(13,9,16,18);
- self.address.frame=NSMakeRect(38,4,omniboxWidth-50,30);
+ const CGFloat copyW = self.urlCopyButton.hidden ? 0 : 26;
+ self.urlCopyButton.frame=NSMakeRect(omniboxWidth-33,round((kOmniboxHeight-26)*0.5),26,26);
+ self.address.frame=NSMakeRect(38,4,MAX(40,omniboxWidth-50-(copyW ? 28 : 0)),30);
  self.bookmarkButton.frame=NSMakeRect(width-112,14,22,22);
  self.shieldsButton.frame=NSMakeRect(width-80,14,22,22);
  self.downloadButton.frame=NSMakeRect(width-48,14,22,22);
@@ -8062,6 +8434,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   };
  }
  [self.omnibox addSubview:self.address];
+ self.urlCopyButton=[[SlateCopyUrlButton alloc] initWithFrame:NSZeroRect];
+ self.urlCopyButton.target=self;
+ self.urlCopyButton.action=@selector(copyCurrentUrl:);
+ [self.omnibox addSubview:self.urlCopyButton];
  self.bookmarkButton=[self toolbarButton:@"star" description:@"Bookmark"
                                   frame:NSZeroRect action:@selector(toggleBookmark:)];
  self.shieldsButton=[self toolbarButton:@"checkmark.shield" description:@"Slate Shields"
@@ -8098,8 +8474,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.homeBoard setNeedsDisplay:YES];
  }
  NSColor* ink=self.owner.barInk ?: NSColor.labelColor;
+ NSColor* muted=self.owner.barMuted ?: NSColor.secondaryLabelColor;
  self.address.textColor=ink;
  self.securityButton.contentTintColor=ink;
+ self.urlCopyButton.hoverInk=ink;
+ self.urlCopyButton.mutedInk=muted;
+ self.urlCopyButton.darkChrome=ColorIsDark(chrome);
+ self.urlCopyButton.hidden=(tab->url.empty() || tab->url=="about:blank" || tab->url=="about:blank#popup");
+ [self.urlCopyButton updateVisuals];
+ [self layoutChrome];
  self.bookmarkButton.contentTintColor=ink;
  self.shieldsButton.contentTintColor=ink;
  self.downloadButton.contentTintColor=ink;
@@ -8317,6 +8700,19 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  (void)sender;
  [[SlateDownloadsPanel sharedPanel] toggleForButton:self.downloadButton inWindow:self.window];
 }
+- (void)copyCurrentUrl:(id)sender {
+ (void)sender;
+ const auto* tab=model.find(self.tabId);
+ if(!tab || tab->url.empty() || tab->url=="about:blank") return;
+ NSPasteboard* pb=[NSPasteboard generalPasteboard];
+ [pb clearContents];
+ [pb setString:Text(tab->url) forType:NSPasteboardTypeString];
+ [self.urlCopyButton showCopiedFeedback];
+}
+- (void)windowDidResignKey:(NSNotification*)notification {
+ (void)notification;
+ [self.urlCopyButton clearHoverAndTooltip];
+}
 - (BOOL)windowShouldClose:(NSWindow*)sender {
  self.closingWindow=YES;
  for(NSNumber* key in [self.tabIds copy]) [self.owner closeTabWithId:key.unsignedLongLongValue];
@@ -8337,6 +8733,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)windowDidMiniaturize:(NSNotification*)notification { [self.owner syncBrowserOcclusion]; }
 - (void)windowDidDeminiaturize:(NSNotification*)notification { [self.owner syncBrowserOcclusion]; }
 - (void)dismissWithoutClosingTab {
+ [self.urlCopyButton clearHoverAndTooltip];
  self.window.delegate=nil;
  [self.window close];
  self.window=nil;
@@ -9059,6 +9456,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.pipButton.action=@selector(toggleFloatingVideo:);
  self.pipButton.hidden=YES;
  [self.omnibox addSubview:self.pipButton];
+ self.urlCopyButton=[[SlateCopyUrlButton alloc] initWithFrame:NSZeroRect];
+ self.urlCopyButton.translatesAutoresizingMaskIntoConstraints=NO;
+ self.urlCopyButton.target=self;
+ self.urlCopyButton.action=@selector(copyCurrentUrl:);
+ self.urlCopyButton.hidden=YES;
+ [self.omnibox addSubview:self.urlCopyButton];
 
  self.sidebar=[[NSView alloc] initWithFrame:NSZeroRect];
  self.sidebar.translatesAutoresizingMaskIntoConstraints=NO; self.sidebar.wantsLayer=YES;
@@ -9397,7 +9800,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.stealthBadge.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
   [self.stealthBadge.heightAnchor constraintEqualToConstant:20],
   self.addressLeading=[self.address.leadingAnchor constraintEqualToAnchor:self.stealthBadge.trailingAnchor constant:6],
-  self.pipButtonTrailing=[self.pipButton.trailingAnchor constraintEqualToAnchor:self.omnibox.trailingAnchor constant:-6],
+  self.urlCopyButtonTrailing=[self.urlCopyButton.trailingAnchor constraintEqualToAnchor:self.omnibox.trailingAnchor constant:-7],
+  self.urlCopyButtonWidth=[self.urlCopyButton.widthAnchor constraintEqualToConstant:0],
+  [self.urlCopyButton.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
+  [self.urlCopyButton.heightAnchor constraintEqualToConstant:26],
+  self.pipButtonTrailing=[self.pipButton.trailingAnchor constraintEqualToAnchor:self.urlCopyButton.leadingAnchor constant:-2],
   self.pipButtonWidth=[self.pipButton.widthAnchor constraintEqualToConstant:0],
   [self.pipButton.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
   [self.pipButton.heightAnchor constraintEqualToConstant:22],
@@ -10383,6 +10790,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.downloadButton.barInk=ink;
  [self updateAutofillButtonState];
  [self updatePipButtonState];
+ [self updateCopyUrlButtonState];
  self.downloadButton.barMuted=muted;
  self.downloadButton.accentInk=self.accentInk;
  [self.downloadButton setNeedsDisplay:YES];
@@ -12016,6 +12424,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.securityButtonWidth.constant=showSecurity ? 18 : 0;
  self.securityButtonLeading.constant=showSecurity ? 16 : 0;
  [self updateSecurityChrome];
+ [self updateCopyUrlButtonState];
  if([self.omnibox isKindOfClass:SlateOmnibox.class]) [(SlateOmnibox*)self.omnibox applyContrast];
  if(!show || !self.addressOpen) [self hideSuggestions];
 }
@@ -12161,6 +12570,18 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.autofillButton.hidden = YES;
   self.autofillButtonWidth.constant = 0;
  }
+}
+- (void)updateCopyUrlButtonState {
+ if(!self.urlCopyButton) return;
+ const auto* tab = model.find([self activeBrowserTab]) ?: model.find(model.selected());
+ const BOOL validUrl = !self.quitting && !self.addressDirty && tab && !tab->url.empty() &&
+  tab->url != "about:blank" && tab->url != "about:blank#popup" && !model.closing(tab->id);
+ self.urlCopyButton.hidden = !validUrl;
+ self.urlCopyButtonWidth.constant = validUrl ? 26.0 : 0.0;
+ self.urlCopyButton.hoverInk = self.barInk ?: NSColor.labelColor;
+ self.urlCopyButton.mutedInk = self.barMuted ?: NSColor.secondaryLabelColor;
+ self.urlCopyButton.darkChrome = self.barColor ? ColorIsDark(self.barColor) : [self isDarkAppearance];
+ [self.urlCopyButton updateVisuals];
 }
 - (void)updatePipButtonState {
  if(!self.pipButton) return;
@@ -12588,6 +13009,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self updateSecurityChrome];
  [self updateAutofillButtonState];
  [self updatePipButtonState];
+ [self updateCopyUrlButtonState];
 }
 - (void)updateLoadChrome {
  auto it=runtimes.find(model.selected());
@@ -13112,6 +13534,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)windowDidMove:(NSNotification*)notification {
  [self positionSuggestPanel];
+ [[SlateShortcutTooltip sharedTooltip] dismissImmediately];
 }
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification {
  [self applyPlateChrome];
@@ -14781,6 +15204,8 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   [(SlateSidebarTable*)self.tabList clearHoveredRow];
  }
  if(self.pinnedGrid) [self.pinnedGrid clearHoveredSquare];
+ [self.urlCopyButton clearHoverAndTooltip];
+ [[SlateShortcutTooltip sharedTooltip] dismissImmediately];
  [self hoverTab:0];
  [self hoverHorizontalGroup:nil];
 }
@@ -18865,13 +19290,18 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  }
 }
 - (void)copyCurrentUrl:(id)sender {
+ (void)sender;
  const auto* tab = model.find([self activeBrowserTab]);
  if(!tab || tab->url.empty() || tab->url == "about:blank") return;
  NSPasteboard* pb = [NSPasteboard generalPasteboard];
  [pb clearContents];
  [pb setString:Text(tab->url) forType:NSPasteboardTypeString];
+ SlateDetachedTabWindow* det = [self activeDetachedWindow];
+ if(det) [det.urlCopyButton showCopiedFeedback];
+ else [self.urlCopyButton showCopiedFeedback];
 }
 - (void)copyCurrentUrlAsMarkdown:(id)sender {
+ (void)sender;
  const auto* tab = model.find([self activeBrowserTab]);
  if(!tab || tab->url.empty() || tab->url == "about:blank") return;
  NSString* title = tab->title.empty() ? Text(tab->url) : Text(tab->title);
@@ -18879,6 +19309,9 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  NSPasteboard* pb = [NSPasteboard generalPasteboard];
  [pb clearContents];
  [pb setString:md forType:NSPasteboardTypeString];
+ SlateDetachedTabWindow* det = [self activeDetachedWindow];
+ if(det) [det.urlCopyButton showCopiedFeedback];
+ else [self.urlCopyButton showCopiedFeedback];
 }
 - (void)printPage:(id)sender {
  WKWebView* webView = [self webViewForTab:[self activeBrowserTab]];
@@ -20323,6 +20756,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  BOOL caretAtEnd=![editor isKindOfClass:NSTextView.class] || (editor.selectedRange.length==0 && editor.selectedRange.location==next.length);
  self.addressPreventInline=self.addressDeleting || looksLikePaste || trailingSpace || !caretAtEnd || marked || (next.length<oldFull.length && [oldFull hasPrefix:next]);
  self.addressDirty=YES; self.addressTyped=next; self.addressPrevField=next; self.addressEnding=nil;
+ [self updateCopyUrlButtonState];
  [self fetchSuggestions];
  if(!self.addressPreventInline && !marked) {
   NSString* suffix=[self completionForCard:nil query:self.addressTyped];

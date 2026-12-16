@@ -2536,6 +2536,7 @@ static const CGFloat kSettingsPadX = 32.0;
     @[@"⌘ T",     @"New Tab"],
     @[@"⌘ W",     @"Close Tab"],
     @[@"⌘ L",     @"Focus Address Bar"],
+    @[@"⇧ ⌘ C",   @"Copy Current URL"],
     @[@"⇧ ↩",     @"Ask Slate AI from Omnibox"],
     @[@"⌘ 1–9",   @"Switch Tab"],
     @[@"⇧ ⌘ S",   @"Toggle Sidebar Tabs"],
