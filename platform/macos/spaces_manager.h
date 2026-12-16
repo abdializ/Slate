@@ -7,9 +7,17 @@
 
 extern NSString* const SlateSpacesDidChangeNotification;
 
+typedef NS_ENUM(NSInteger, SlateSpaceIconKind) {
+    SlateSpaceIconKindSymbol = 0,
+    SlateSpaceIconKindEmoji  = 1,
+    SlateSpaceIconKindImage  = 2,
+    SlateSpaceIconKindNone   = 3,
+};
+
 // Slate note: sharesSignIns and dataGroupId choose shared versus isolated website storage;
 // accentId/accentHex/accentHex2 define an optional per-space chrome accent; downloads stores
-// an optional per-space folder preference.
+// an optional per-space folder preference. A space's visual icon is mutually exclusive across
+// SF Symbol (`icon`), emoji (`iconEmoji`), custom PNG image (`iconImageData`), or minimal dot.
 @interface SlateSpace : NSObject
 
 @property (nonatomic, copy) NSString* identifier;
@@ -19,6 +27,9 @@ extern NSString* const SlateSpacesDidChangeNotification;
 @property (nonatomic, copy) NSString* accentHex;
 @property (nonatomic, copy) NSString* accentHex2;
 @property (nonatomic, copy) NSString* icon;
+@property (nonatomic, copy) NSString* iconEmoji;
+@property (nonatomic, strong) NSData* iconImageData;
+@property (nonatomic, assign) BOOL iconCleared;
 @property (nonatomic, assign) BOOL sharesSignIns;
 @property (nonatomic, copy) NSString* dataGroupId;
 @property (nonatomic, assign) BOOL sharesPinnedTabs;
@@ -26,7 +37,9 @@ extern NSString* const SlateSpacesDidChangeNotification;
 
 + (NSString*)firstSpaceIdentifier;
 - (BOOL)isFirst;
+- (SlateSpaceIconKind)iconKind;
 - (NSString*)symbol;
+- (NSImage*)menuIconImageAtPointSize:(CGFloat)points;
 - (NSString*)resolvedDataStoreKey;
 
 - (NSDictionary*)dictionaryRepresentation;
@@ -59,6 +72,9 @@ extern NSString* const SlateSpacesDidChangeNotification;
 - (BOOL)deleteSpace:(NSString*)identifier;
 - (void)renameSpace:(NSString*)identifier toName:(NSString*)name;
 - (void)setSpaceIcon:(NSString*)identifier icon:(NSString*)icon;
+- (void)setSpaceEmoji:(NSString*)identifier emoji:(NSString*)emoji;
+- (void)setSpaceImageData:(NSString*)identifier data:(NSData*)pngData;
+- (void)clearSpaceIcon:(NSString*)identifier;
 - (void)setSpaceAccent:(NSString*)identifier accentId:(NSString*)accentId hex:(NSString*)hex hex2:(NSString*)hex2;
 - (void)setSpaceSharesPinnedTabs:(NSString*)identifier shares:(BOOL)shares;
 - (void)setSpaceDownloads:(NSString*)identifier folder:(NSString*)folder;
@@ -76,6 +92,10 @@ extern NSString* const SlateSpacesDidChangeNotification;
 + (NSArray<NSString*>*)availableIconNames;
 + (NSArray<NSDictionary*>*)accentPresets;
 + (NSColor*)swatchColorForAccentId:(NSString*)accentId hex:(NSString*)hex;
++ (NSData*)normalizedIconPNGFromURL:(NSURL*)url;
++ (NSData*)normalizedIconPNGFromImage:(NSImage*)source;
++ (BOOL)isValidStoredIconPNG:(NSData*)data;
++ (NSImage*)iconImageFromData:(NSData*)data points:(CGFloat)points;
 
 - (void)loadSpaces;
 - (void)saveSpaces;

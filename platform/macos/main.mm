@@ -36,7 +36,10 @@
 #import "platform/macos/downloads_panel.h"
 #import "platform/macos/download_manager.h"
 #import "platform/macos/spaces_manager.h"
+#import "platform/macos/space_icon_picker.h"
+#import "platform/macos/tidy_tabs.h"
 #import "platform/macos/settings_panel.h"
+#import <CoreImage/CoreImage.h>
 #import "platform/macos/extensions_manager.h"
 #import "platform/macos/site_card_panel.h"
 #import "platform/macos/float_window.h"
@@ -1009,6 +1012,14 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSWindow* introWindow;
 @property BOOL allowHideIconSidebar;
 @property(strong) NSLayoutConstraint* sidebarFootHeight;
+@property(strong) SlateTidyDividerBar* tidyDivider;
+@property(strong) NSLayoutConstraint* tidyDividerHeight;
+@property(strong) NSMutableDictionary<NSString*, NSMutableSet<NSNumber*>*>* tidiedTabIdsBySpace;
+@property(strong) NSDictionary<NSNumber*, NSString*>* lastTidyPriorGroups;
+@property(strong) NSArray<NSString*>* lastTidyCreatedGroups;
+@property(copy) NSString* lastTidySpaceId;
+@property NSUInteger tidyUndoToken;
+@property BOOL tidyRunning;
 @property(copy) NSString* hoveredGroupId;
 @property(copy) NSString* hoveredHorizontalGroupId;
 @property(copy) NSString* pendingFoldGroupId;
@@ -1366,6 +1377,10 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)resetSpaceDownloads:(id)sender;
 - (void)deleteCurrentSpace:(id)sender;
 - (void)cleanUpTabs:(id)sender;
+- (void)tidyTabs:(id)sender;
+- (void)undoTidyTabs:(id)sender;
+- (void)refreshTidyDivider;
+- (void)openSpaceIconPickerForSpaceId:(NSString*)spaceId relativeToView:(NSView*)view preferredEdge:(NSRectEdge)edge;
 - (void)copyCurrentUrl:(id)sender;
 - (void)copyCurrentUrlAsMarkdown:(id)sender;
 - (void)printPage:(id)sender;
@@ -4236,10 +4251,51 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 }
 @end
 
+@interface SlateSidebarContainerView : NSView
+@property(nonatomic, strong) NSTrackingArea* pointerTrack;
+@property(nonatomic, assign) BOOL pointerInside;
+@property(nonatomic, copy) void (^onPointerChanged)(BOOL inside);
+@end
+
+@implementation SlateSidebarContainerView
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.pointerTrack) [self removeTrackingArea:self.pointerTrack];
+ self.pointerTrack = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.pointerTrack];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ (void)event;
+ if(!self.pointerInside) {
+  self.pointerInside = YES;
+  if(self.onPointerChanged) self.onPointerChanged(YES);
+ }
+}
+- (void)mouseExited:(NSEvent*)event {
+ (void)event;
+ if(self.pointerInside) {
+  self.pointerInside = NO;
+  if(self.onPointerChanged) self.onPointerChanged(NO);
+ }
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ if(self.pointerInside) {
+  self.pointerInside = NO;
+  if(self.onPointerChanged) self.onPointerChanged(NO);
+ }
+}
+@end
+
 @interface SlateSpaceDotButton : NSView <NSDraggingDestination>
 @property(weak) SlateDelegate* owner;
 @property(copy) NSString* spaceId;
+@property SlateSpaceIconKind iconKind;
 @property(copy) NSString* symbolName;
+@property(copy) NSString* emojiString;
+@property(strong) NSData* imageData;
 @property(copy) NSString* spaceName;
 @property(strong) NSColor* accentColor;
 @property BOOL selectedSpace;
@@ -4250,6 +4306,10 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 @property(strong) CALayer* plateLayer;
 @property(strong) CALayer* dotLayer;
 @property(strong) NSImageView* iconView;
+@property(strong) NSView* mediaHolder;
+@property(strong) NSTextField* emojiLabel;
+@property(strong) NSImageView* customImageView;
+@property(copy) void (^onHoverChange)(NSString* spaceId, BOOL hovered);
 @property NSPoint dragOrigin;
 @property BOOL draggingSpace;
 - (void)updateStyleAnimated:(BOOL)animated;
@@ -4264,17 +4324,40 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.dotLayer = [CALayer layer];
   [self.layer addSublayer:self.plateLayer];
   [self.layer addSublayer:self.dotLayer];
+
   self.iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
   self.iconView.imageScaling = NSImageScaleProportionallyDown;
   self.iconView.wantsLayer = YES;
   [self addSubview:self.iconView];
+
+  // Media holder for emojis & user-picked images: desaturates calmly when inactive,
+  // blooming into full color on hover or selection.
+  self.mediaHolder = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.mediaHolder.wantsLayer = YES;
+  self.mediaHolder.layerUsesCoreImageFilters = YES;
+  [self addSubview:self.mediaHolder];
+
+  self.emojiLabel = [NSTextField labelWithString:@""];
+  self.emojiLabel.alignment = NSTextAlignmentCenter;
+  self.emojiLabel.font = [NSFont systemFontOfSize:13.0];
+  self.emojiLabel.hidden = YES;
+  [self.mediaHolder addSubview:self.emojiLabel];
+
+  self.customImageView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  self.customImageView.imageScaling = NSImageScaleProportionallyDown;
+  self.customImageView.wantsLayer = YES;
+  self.customImageView.layer.cornerRadius = 3.5;
+  self.customImageView.layer.masksToBounds = YES;
+  self.customImageView.hidden = YES;
+  [self.mediaHolder addSubview:self.customImageView];
+
   [self registerForDraggedTypes:@[@"slate.tab.id", @"slate.tab.drag"]];
  }
  return self;
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
-- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
 - (void)updateTrackingAreas {
  [super updateTrackingAreas];
  if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
@@ -4287,16 +4370,25 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  (void)event;
  self.hovered = YES;
  [self updateStyleAnimated:YES];
+ if(self.onHoverChange && self.spaceId.length) self.onHoverChange(self.spaceId, YES);
 }
 - (void)mouseExited:(NSEvent*)event {
  (void)event;
  self.hovered = NO;
  [self updateStyleAnimated:YES];
+ if(self.onHoverChange && self.spaceId.length) self.onHoverChange(self.spaceId, NO);
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ if(self.hovered) {
+  self.hovered = NO;
+  [self updateStyleAnimated:NO];
+ }
 }
 - (void)mouseDown:(NSEvent*)event {
  self.dragOrigin = [self.superview convertPoint:event.locationInWindow fromView:nil];
  self.draggingSpace = NO;
- ArdiaAnimatePressScale(self.layer, 0.96, YES);
+ ArdiaAnimatePressScale(self.layer, 0.95, YES);
 }
 - (void)mouseDragged:(NSEvent*)event {
  if(!self.owner || !self.spaceId.length || self.owner.spacesManager.spaces.count < 2) return;
@@ -4401,30 +4493,63 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  const CGFloat h = NSHeight(self.bounds);
  NSColor* ink = self.owner.accentInk ?: NSColor.labelColor;
  NSColor* spaceTint = self.accentColor ?: ink;
+ const BOOL lit = self.selectedSpace || self.hovered || self.dropTargeted;
+ const BOOL showAsDot = self.useDotMode || (self.iconKind == SlateSpaceIconKindNone);
 
  [CATransaction begin];
  [CATransaction setDisableActions:YES];
- const CGFloat plateW = self.useDotMode ? 16.0 : 24.0;
- const CGFloat plateH = self.useDotMode ? 16.0 : 24.0;
- self.plateLayer.frame = NSMakeRect(round((w - plateW) / 2.0), round((h - plateH) / 2.0), plateW, plateH);
- self.plateLayer.cornerRadius = self.useDotMode ? 8.0 : 7.0;
+ const CGFloat plateW = MIN(w - 2.0, showAsDot ? 16.0 : 25.0);
+ const CGFloat plateH = showAsDot ? 16.0 : 24.0;
+ self.plateLayer.frame = NSMakeRect(round((w - plateW) * 0.5), round((h - plateH) * 0.5), MAX(0, plateW), plateH);
+ self.plateLayer.cornerRadius = showAsDot ? 8.0 : 6.5;
  if(@available(macOS 11.0, *)) self.plateLayer.cornerCurve = kCACornerCurveContinuous;
 
- if(self.useDotMode) {
+ self.mediaHolder.frame = self.bounds;
+
+ if(showAsDot) {
   self.iconView.hidden = YES;
+  self.mediaHolder.hidden = YES;
   self.dotLayer.hidden = NO;
-  const CGFloat dotSize = self.selectedSpace ? 7.0 : 6.0;
-  self.dotLayer.frame = NSMakeRect(round((w - dotSize) / 2.0), round((h - dotSize) / 2.0), dotSize, dotSize);
+  const CGFloat dotSize = self.selectedSpace ? 6.5 : 5.5;
+  self.dotLayer.frame = NSMakeRect(round((w - dotSize) * 0.5), round((h - dotSize) * 0.5), dotSize, dotSize);
   self.dotLayer.cornerRadius = dotSize * 0.5;
+ } else if(self.iconKind == SlateSpaceIconKindEmoji && self.emojiString.length) {
+  self.dotLayer.hidden = YES;
+  self.iconView.hidden = YES;
+  self.mediaHolder.hidden = NO;
+  self.customImageView.hidden = YES;
+  self.emojiLabel.hidden = NO;
+  self.emojiLabel.stringValue = self.emojiString;
+  self.emojiLabel.frame = NSMakeRect(round((w - 20.0) * 0.5), round((h - 17.0) * 0.5), 20.0, 17.0);
+ } else if(self.iconKind == SlateSpaceIconKindImage && self.imageData.length) {
+  self.dotLayer.hidden = YES;
+  self.iconView.hidden = YES;
+  self.mediaHolder.hidden = NO;
+  self.emojiLabel.hidden = YES;
+  self.customImageView.hidden = NO;
+  self.customImageView.frame = NSMakeRect(round((w - 16.0) * 0.5), round((h - 16.0) * 0.5), 16.0, 16.0);
+  self.customImageView.image = [SlateSpacesManager iconImageFromData:self.imageData points:16.0];
  } else {
   self.dotLayer.hidden = YES;
+  self.mediaHolder.hidden = YES;
   self.iconView.hidden = NO;
-  self.iconView.frame = NSMakeRect(round((w - 18.0) / 2.0), round((h - 18.0) / 2.0), 18.0, 18.0);
+  self.iconView.frame = NSMakeRect(round((w - 18.0) * 0.5), round((h - 18.0) * 0.5), 18.0, 18.0);
   NSString* sym = self.symbolName.length ? self.symbolName : @"house";
-  self.iconView.image = SlateCachedSymbol(sym, self.spaceName ?: @"Space", 11.0, NSFontWeightSemibold);
+  self.iconView.image = SlateCachedSymbol(sym, self.spaceName ?: @"Space", 11.5, self.selectedSpace ? NSFontWeightSemibold : NSFontWeightMedium);
   self.iconView.contentTintColor = ink;
  }
  [CATransaction commit];
+
+ // Calmly desaturate inactive emojis & custom images so only the active/hovered Space pops in full color.
+ if(!self.mediaHolder.hidden) {
+  if(lit) {
+   if(self.mediaHolder.contentFilters.count > 0) self.mediaHolder.contentFilters = @[];
+  } else if(self.mediaHolder.contentFilters.count == 0) {
+   CIFilter* desat = [CIFilter filterWithName:@"CIColorControls"];
+   [desat setValue:@0.0 forKey:kCIInputSaturationKey];
+   if(desat) self.mediaHolder.contentFilters = @[desat];
+  }
+ }
 
  const BOOL runFade = animated && !ArdiaReduceMotion();
  [CATransaction begin];
@@ -4433,21 +4558,22 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   [CATransaction setAnimationDuration:self.hovered ? kArdiaHoverInDuration : kArdiaHoverOutDuration];
   [CATransaction setAnimationTimingFunction:ArdiaCurveHoverFade()];
  }
- const CGFloat alpha = self.useDotMode
-  ? (self.selectedSpace ? 0.92 : (self.hovered ? 0.55 : 0.28))
-  : (self.selectedSpace ? 1.00 : (self.hovered ? 0.78 : 0.44));
- self.dotLayer.backgroundColor = (self.selectedSpace ? spaceTint : [ink colorWithAlphaComponent:alpha]).CGColor;
- self.iconView.alphaValue = alpha;
+ const CGFloat dotAlpha = self.selectedSpace ? 0.92 : (self.hovered ? 0.62 : 0.28);
+ const CGFloat glyphAlpha = self.selectedSpace ? 1.00 : (self.hovered ? 0.90 : 0.44);
+ self.dotLayer.backgroundColor = (self.selectedSpace ? spaceTint : [ink colorWithAlphaComponent:dotAlpha]).CGColor;
+ self.iconView.alphaValue = glyphAlpha;
+ self.mediaHolder.alphaValue = self.selectedSpace ? 1.0 : (self.hovered ? 0.96 : 0.50);
+
  if(self.dropTargeted) {
-  self.plateLayer.backgroundColor = [spaceTint colorWithAlphaComponent:0.24].CGColor;
-  self.plateLayer.borderWidth = 1.5;
-  self.plateLayer.borderColor = [spaceTint colorWithAlphaComponent:0.85].CGColor;
+  self.plateLayer.backgroundColor = [spaceTint colorWithAlphaComponent:0.22].CGColor;
+  self.plateLayer.borderWidth = 1.25;
+  self.plateLayer.borderColor = [spaceTint colorWithAlphaComponent:0.80].CGColor;
  } else if(self.selectedSpace) {
-  self.plateLayer.backgroundColor = [spaceTint colorWithAlphaComponent:0.18].CGColor;
-  self.plateLayer.borderWidth = 0.75;
-  self.plateLayer.borderColor = [ink colorWithAlphaComponent:0.12].CGColor;
- } else if(self.hovered) {
-  self.plateLayer.backgroundColor = [ink colorWithAlphaComponent:0.08].CGColor;
+  self.plateLayer.backgroundColor = [ink colorWithAlphaComponent:0.10].CGColor;
+  self.plateLayer.borderWidth = 0.0;
+  self.plateLayer.borderColor = NSColor.clearColor.CGColor;
+ } else if(self.hovered && !showAsDot) {
+  self.plateLayer.backgroundColor = [ink colorWithAlphaComponent:0.065].CGColor;
   self.plateLayer.borderWidth = 0.0;
   self.plateLayer.borderColor = NSColor.clearColor.CGColor;
  } else {
@@ -4461,15 +4587,18 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 
 @interface SlateSpacePillButton : NSButton
 @property(weak) SlateDelegate* owner;
+@property(copy) NSString* spaceId;
+@property SlateSpaceIconKind iconKind;
 @property(strong) NSView* dotView;
 @property(strong) NSImageView* iconView;
+@property(strong) NSTextField* emojiView;
 @property(strong) NSTextField* nameLabel;
 @property(strong) NSImageView* chevronView;
 @property(strong) NSColor* inkColor;
 @property(strong) NSTrackingArea* hoverArea;
 @property CGFloat fullTextWidth;
 @property BOOL hovered;
-- (void)configureWithName:(NSString*)name icon:(NSString*)iconName dotColor:(NSColor*)dotColor ink:(NSColor*)ink;
+- (void)configureWithSpace:(SlateSpace*)space dotColor:(NSColor*)dotColor ink:(NSColor*)ink;
 @end
 
 @implementation SlateSpacePillButton
@@ -4487,12 +4616,21 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.dotView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 7.0, 7.0)];
   self.dotView.wantsLayer = YES;
   self.dotView.layer.cornerRadius = 3.5;
+  self.dotView.hidden = YES;
   [self addSubview:self.dotView];
 
-  self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 14.0, 14.0)];
+  self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 15.0, 15.0)];
   self.iconView.imageScaling = NSImageScaleProportionallyDown;
-  self.iconView.hidden = YES;
+  self.iconView.wantsLayer = YES;
+  self.iconView.layer.cornerRadius = 3.5;
+  self.iconView.layer.masksToBounds = YES;
   [self addSubview:self.iconView];
+
+  self.emojiView = [NSTextField labelWithString:@""];
+  self.emojiView.font = [NSFont systemFontOfSize:13.0];
+  self.emojiView.alignment = NSTextAlignmentCenter;
+  self.emojiView.hidden = YES;
+  [self addSubview:self.emojiView];
 
   self.nameLabel = [NSTextField labelWithString:@""];
   self.nameLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
@@ -4522,11 +4660,20 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  if(self.hidden || self.alphaValue <= 0.01) return nil;
  return NSPointInRect(point, self.frame) ? self : nil;
 }
+- (void)mouseDown:(NSEvent*)event {
+ // Clicking directly on the Space icon on the left opens the quick Space Icon Picker!
+ NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+ if(!self.nameLabel.hidden && local.x <= 24.0 && self.owner && self.spaceId.length) {
+  [self.owner openSpaceIconPickerForSpaceId:self.spaceId relativeToView:self preferredEdge:NSRectEdgeMaxY];
+  return;
+ }
+ [super mouseDown:event];
+}
 - (void)updateTrackingAreas {
  [super updateTrackingAreas];
  if(self.hoverArea) [self removeTrackingArea:self.hoverArea];
  self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
   owner:self userInfo:nil];
  [self addTrackingArea:self.hoverArea];
 }
@@ -4544,30 +4691,47 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  if(!self.layer) return;
  NSColor* ink = self.inkColor ?: NSColor.labelColor;
  self.layer.backgroundColor = self.hovered
-  ? [ink colorWithAlphaComponent:0.09].CGColor
+  ? [ink colorWithAlphaComponent:0.08].CGColor
   : NSColor.clearColor.CGColor;
 }
-- (void)configureWithName:(NSString*)name icon:(NSString*)iconName dotColor:(NSColor*)dotColor ink:(NSColor*)ink {
+- (void)configureWithSpace:(SlateSpace*)space dotColor:(NSColor*)dotColor ink:(NSColor*)ink {
+ self.spaceId = space.identifier;
+ self.iconKind = [space iconKind];
  self.inkColor = ink ?: NSColor.labelColor;
  self.dotView.layer.backgroundColor = (dotColor ?: NSColor.controlAccentColor).CGColor;
- NSString* label = name.length ? name : @"Space";
+
+ NSString* label = space.name.length ? space.name : @"Space";
  self.nameLabel.stringValue = label;
  self.nameLabel.textColor = [self.inkColor colorWithAlphaComponent:0.92];
  NSDictionary* attrs = @{ NSFontAttributeName: self.nameLabel.font ?: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold] };
  self.fullTextWidth = ceil([label sizeWithAttributes:attrs].width);
- NSString* sym = iconName.length ? iconName : @"square.stack.3d.up.fill";
- NSImage* symImg = SlateCachedSymbol(sym, label, 12.5, NSFontWeightMedium) ?: SlateCachedSymbol(@"square.stack.3d.up.fill", label, 12.5, NSFontWeightMedium);
- self.iconView.image = symImg;
- self.iconView.contentTintColor = [self.inkColor colorWithAlphaComponent:0.88];
- self.chevronView.contentTintColor = [self.inkColor colorWithAlphaComponent:0.45];
+
+ if(self.iconKind == SlateSpaceIconKindEmoji && space.iconEmoji.length) {
+  self.emojiView.stringValue = space.iconEmoji;
+  self.iconView.image = nil;
+ } else if(self.iconKind == SlateSpaceIconKindImage && space.iconImageData.length) {
+  self.emojiView.stringValue = @"";
+  self.iconView.image = [SlateSpacesManager iconImageFromData:space.iconImageData points:15.0];
+  self.iconView.contentTintColor = nil;
+ } else if(self.iconKind == SlateSpaceIconKindSymbol) {
+  self.emojiView.stringValue = @"";
+  NSString* sym = [space symbol];
+  self.iconView.image = SlateCachedSymbol(sym, label, 12.0, NSFontWeightMedium);
+  self.iconView.contentTintColor = [self.inkColor colorWithAlphaComponent:0.84];
+ } else {
+  self.emojiView.stringValue = @"";
+  self.iconView.image = nil;
+ }
+
+ self.chevronView.contentTintColor = [self.inkColor colorWithAlphaComponent:0.42];
  [self updateHoverAppearance];
  [self invalidateIntrinsicContentSize];
  [self setNeedsLayout:YES];
 }
 - (NSSize)intrinsicContentSize {
  const CGFloat textW = self.fullTextWidth > 0 ? self.fullTextWidth : 38.0;
- // padL(6) + dot(7) + gap(6) + text + gap(4) + chevron(9) + padR(6) + safety(2)
- return NSMakeSize(MAX(40.0, 6.0 + 7.0 + 6.0 + textW + 4.0 + 9.0 + 6.0 + 2.0), 24.0);
+ const CGFloat glyphW = (self.iconKind == SlateSpaceIconKindNone) ? 8.0 : 16.0;
+ return NSMakeSize(MAX(40.0, 6.0 + glyphW + 5.0 + textW + 4.0 + 9.0 + 6.0 + 2.0), 24.0);
 }
 - (void)layout {
  [super layout];
@@ -4577,40 +4741,44 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 
  const CGFloat padL = 6.0;
  const CGFloat padR = 6.0;
- const CGFloat dotSize = 7.0;
- const CGFloat dotGap = 6.0;
+ const CGFloat glyphW = (self.iconKind == SlateSpaceIconKindNone) ? 8.0 : 16.0;
+ const CGFloat glyphGap = 5.0;
  const CGFloat chevronW = 9.0;
  const CGFloat chevronGap = 4.0;
- const CGFloat fullNeeded = padL + dotSize + dotGap + self.fullTextWidth + chevronGap + chevronW + padR;
+ const CGFloat fullNeeded = padL + glyphW + glyphGap + self.fullTextWidth + chevronGap + chevronW + padR;
  const BOOL compactIconOnly = (w + 2.0 < fullNeeded);
 
+ const BOOL showEmoji = (self.iconKind == SlateSpaceIconKindEmoji && self.emojiView.stringValue.length > 0);
+ const BOOL showImageOrSym = (self.iconKind == SlateSpaceIconKindImage || self.iconKind == SlateSpaceIconKindSymbol);
+ const BOOL showDot = (self.iconKind == SlateSpaceIconKindNone);
+
+ self.dotView.hidden = !showDot;
+ self.emojiView.hidden = !showEmoji;
+ self.iconView.hidden = !showImageOrSym;
+
  if(compactIconOnly) {
-  // Never show ugly truncated names like "Per..." — switch cleanly to the Space icon + chevron.
-  self.dotView.hidden = YES;
   self.nameLabel.hidden = YES;
-  self.iconView.hidden = NO;
-  const CGFloat iconSize = 14.0;
   const BOOL showChevron = (w >= 34.0);
   self.chevronView.hidden = !showChevron;
+  const CGFloat groupW = glyphW + (showChevron ? (3.0 + chevronW) : 0.0);
+  const CGFloat startX = round((w - groupW) * 0.5);
+  self.dotView.frame = NSMakeRect(startX, round((h - 7.0) * 0.5), 7.0, 7.0);
+  self.emojiView.frame = NSMakeRect(startX - 1.0, round((h - 16.0) * 0.5), 18.0, 16.0);
+  self.iconView.frame = NSMakeRect(startX, round((h - 15.0) * 0.5), 15.0, 15.0);
   if(showChevron) {
-   const CGFloat groupW = iconSize + 3.0 + chevronW;
-   const CGFloat startX = round((w - groupW) * 0.5);
-   self.iconView.frame = NSMakeRect(startX, round((h - iconSize) * 0.5), iconSize, iconSize);
-   self.chevronView.frame = NSMakeRect(startX + iconSize + 3.0, round((h - 10.0) * 0.5), chevronW, 10.0);
-  } else {
-   self.iconView.frame = NSMakeRect(round((w - iconSize) * 0.5), round((h - iconSize) * 0.5), iconSize, iconSize);
+   self.chevronView.frame = NSMakeRect(startX + glyphW + 3.0, round((h - 10.0) * 0.5), chevronW, 10.0);
   }
   return;
  }
 
- self.iconView.hidden = YES;
- self.dotView.hidden = NO;
  self.nameLabel.hidden = NO;
  self.chevronView.hidden = NO;
- self.dotView.frame = NSMakeRect(padL, round((h - dotSize) * 0.5), dotSize, dotSize);
+ self.dotView.frame = NSMakeRect(padL, round((h - 7.0) * 0.5), 7.0, 7.0);
+ self.emojiView.frame = NSMakeRect(padL - 1.0, round((h - 16.0) * 0.5), 18.0, 16.0);
+ self.iconView.frame = NSMakeRect(padL, round((h - 15.0) * 0.5), 15.0, 15.0);
  self.chevronView.frame = NSMakeRect(w - padR - chevronW, round((h - 10.0) * 0.5), chevronW, 10.0);
 
- const CGFloat titleX = padL + dotSize + dotGap;
+ const CGFloat titleX = padL + glyphW + glyphGap;
  const CGFloat rightLimit = w - padR - chevronW - chevronGap;
  const CGFloat titleW = MAX(0.0, rightLimit - titleX);
  const CGFloat titleH = 17.0;
@@ -4635,6 +4803,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 @property(strong) SlateDoorButton* passwordsDoor;
 @property(strong) SlateDoorButton* settingsDoor;
 @property(strong) NSMutableArray<SlateSpaceDotButton*>* spaceDots;
+@property(copy) NSString* hoveredSpaceId;
 @property(strong) CALayer* dividerLayer;
 - (void)updateDoors;
 - (CGFloat)preferredHeightForRail:(BOOL)rail;
@@ -4681,7 +4850,67 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 }
 - (CGFloat)preferredHeightForRail:(BOOL)rail {
  if(rail) return 36.0;
- return [self showsSwitcherRowForRail:rail] ? 64.0 : 41.0;
+ return [self showsSwitcherRowForRail:rail] ? 66.0 : 41.0;
+}
+- (void)placeSpaceDotsAnimated:(BOOL)animated {
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat addW = 22.0;
+ const CGFloat gapToAdd = 4.0;
+ const CGFloat room = MAX(20.0, w - 20.0 - addW - gapToAdd);
+ const NSUInteger count = self.spaceDots.count;
+ if(count == 0) return;
+
+ const CGFloat fullCellW = 28.0;
+ const BOOL squeezed = ((CGFloat)count * fullCellW) > room;
+
+ // In squeezed mode, only the hovered space (or active space if none hovered) keeps its full icon width,
+ // while sibling spaces collapse cleanly into minimal 13pt dots.
+ NSString* wideId = nil;
+ if(squeezed) {
+  if(self.hoveredSpaceId.length) {
+   wideId = self.hoveredSpaceId;
+  } else {
+   wideId = self.owner.spacesManager.currentSpaceId;
+  }
+ }
+
+ CGFloat totalRowW = gapToAdd + addW;
+ std::vector<CGFloat> widths(count, fullCellW);
+ if(squeezed) {
+  const CGFloat wideW = 26.0;
+  const CGFloat otherShare = (count > 1) ? MIN(14.0, MAX(10.0, (room - wideW) / (CGFloat)(count - 1))) : wideW;
+  for(NSUInteger i = 0; i < count; ++i) {
+   SlateSpaceDotButton* btn = self.spaceDots[i];
+   const BOOL isWide = wideId.length && [btn.spaceId isEqualToString:wideId];
+   widths[i] = isWide ? wideW : otherShare;
+   totalRowW += widths[i];
+  }
+ } else {
+  totalRowW += fullCellW * (CGFloat)count;
+ }
+
+ CGFloat dx = round((w - totalRowW) * 0.5);
+ const BOOL runAnim = animated && squeezed && !ArdiaReduceMotion();
+ if(runAnim) {
+  [NSAnimationContext beginGrouping];
+  NSAnimationContext.currentContext.duration = 0.18;
+  NSAnimationContext.currentContext.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+ }
+ for(NSUInteger i = 0; i < count; ++i) {
+  SlateSpaceDotButton* btn = self.spaceDots[i];
+  const BOOL isWide = !squeezed || (wideId.length && [btn.spaceId isEqualToString:wideId]);
+  btn.hidden = NO;
+  btn.useDotMode = squeezed && !isWide;
+  NSRect f = NSMakeRect(round(dx), 4.0, round(widths[i]), 26.0);
+  if(runAnim) btn.animator.frame = f;
+  else btn.frame = f;
+  [btn updateStyleAnimated:animated];
+  dx += widths[i];
+ }
+ NSRect addFrame = NSMakeRect(round(dx + gapToAdd), 6.0, addW, 22.0);
+ if(runAnim) self.addSpaceDoor.animator.frame = addFrame;
+ else self.addSpaceDoor.frame = addFrame;
+ if(runAnim) [NSAnimationContext endGrouping];
 }
 - (void)layout {
  [super layout];
@@ -4720,40 +4949,27 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  if(showDotsRow) {
   self.spaceDoor.hidden = YES;
   self.addSpaceDoor.hidden = NO;
-  const CGFloat addW = 22.0;
-  const CGFloat gapToAdd = 4.0;
-  const CGFloat room = MAX(20.0, w - 20.0 - addW - gapToAdd);
-  const BOOL useDots = ((CGFloat)self.spaceDots.count * 26.0) > room;
-  const CGFloat cellW = useDots ? 14.0 : 26.0;
-  const CGFloat rowW = cellW * (CGFloat)self.spaceDots.count + gapToAdd + addW;
-  CGFloat dx = round((w - rowW) / 2.0);
-  for(SlateSpaceDotButton* btn in self.spaceDots) {
-   btn.hidden = NO;
-   btn.useDotMode = useDots;
-   btn.frame = NSMakeRect(dx, 3.0, cellW, 28.0);
-   [btn updateStyleAnimated:NO];
-   dx += cellW;
-  }
-  self.addSpaceDoor.frame = NSMakeRect(dx + gapToAdd, 6.0, addW, 22.0);
+  [self placeSpaceDotsAnimated:NO];
   const CGFloat utilW = doorSize * 4.0 + spacing * 3.0;
   CGFloat ux = round((w - utilW) / 2.0);
-  const CGFloat uy = 34.0;
+  const CGFloat uy = 35.0;
   self.bookmarksDoor.frame = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
   self.downloadsDoor.frame = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
   self.passwordsDoor.frame = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
   self.settingsDoor.frame  = NSMakeRect(ux, uy, doorSize, doorSize);
  } else {
   for(SlateSpaceDotButton* d in self.spaceDots) d.hidden = YES;
-  self.addSpaceDoor.hidden = YES;
+  self.addSpaceDoor.hidden = NO;
   self.spaceDoor.hidden = NO;
   const CGFloat y = 7.0;
   CGFloat x = 10.0;
   self.spaceDoor.frame = NSMakeRect(x, y, doorSize, doorSize);
-  x += doorSize + 6.0;
+  x += doorSize + 4.0;
   self.bookmarksDoor.frame = NSMakeRect(x, y, doorSize, doorSize); x += doorSize + spacing;
   self.downloadsDoor.frame = NSMakeRect(x, y, doorSize, doorSize); x += doorSize + spacing;
   self.passwordsDoor.frame = NSMakeRect(x, y, doorSize, doorSize); x += doorSize + spacing;
   self.settingsDoor.frame  = NSMakeRect(x, y, doorSize, doorSize);
+  self.addSpaceDoor.frame = NSMakeRect(MAX(x + doorSize + 4.0, w - 10.0 - 22.0), y + 2.0, 22.0, 22.0);
  }
 }
 - (void)spaceClicked:(id)sender {
@@ -4780,7 +4996,11 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 - (void)updateDoors {
  SlateSpace* curSpace = [self.owner.spacesManager currentSpace];
  if(curSpace) {
-  self.spaceDoor.symbolName = curSpace.symbol;
+  if([curSpace iconKind] == SlateSpaceIconKindSymbol) {
+   self.spaceDoor.symbolName = curSpace.symbol;
+  } else {
+   self.spaceDoor.image = [curSpace menuIconImageAtPointSize:12.0];
+  }
   self.spaceDoor.toolTip = [NSString stringWithFormat:@"%@ — ⌃1–⌃9 to switch", curSpace.name];
  }
  NSArray<SlateSpace*>* spaces = self.owner.spacesManager.spaces;
@@ -4789,9 +5009,23 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   [self.spaceDots.lastObject removeFromSuperview];
   [self.spaceDots removeLastObject];
  }
+ __weak SlateSidebarFoot* weakSelf = self;
  while(self.spaceDots.count < spaces.count) {
   SlateSpaceDotButton* btn = [[SlateSpaceDotButton alloc] initWithFrame:NSZeroRect];
   btn.owner = self.owner;
+  btn.onHoverChange = ^(NSString* sid, BOOL entered) {
+   SlateSidebarFoot* s = weakSelf;
+   if(!s) return;
+   if(entered) {
+    if(![s.hoveredSpaceId isEqualToString:sid]) {
+     s.hoveredSpaceId = sid;
+     [s placeSpaceDotsAnimated:YES];
+    }
+   } else if([s.hoveredSpaceId isEqualToString:sid]) {
+    s.hoveredSpaceId = nil;
+    [s placeSpaceDotsAnimated:YES];
+   }
+  };
   [self addSubview:btn];
   [self.spaceDots addObject:btn];
  }
@@ -4800,7 +5034,10 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   SlateSpaceDotButton* btn = self.spaceDots[i];
   btn.owner = self.owner;
   btn.spaceId = sp.identifier;
+  btn.iconKind = [sp iconKind];
   btn.symbolName = sp.symbol;
+  btn.emojiString = sp.iconEmoji;
+  btn.imageData = sp.iconImageData;
   btn.spaceName = sp.name;
   btn.accentColor = [SlateSpacesManager swatchColorForAccentId:sp.accentId hex:sp.accentHex];
   btn.selectedSpace = [sp.identifier isEqualToString:curId];
@@ -4826,10 +5063,11 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 @end
 
 @interface SlateNewSpaceSheet : NSPanel <NSTextFieldDelegate>
-@property(copy) void (^onCreate)(NSString* name, NSString* icon, NSString* accentId, BOOL sharesSignIns, NSString* shareSpaceId);
+@property(copy) void (^onCreate)(NSString* name, SlateSpaceIconKind iconKind, NSString* icon, NSString* emoji, NSData* imageData, NSString* accentId, BOOL sharesSignIns, NSString* shareSpaceId);
 @property(strong) NSTextField* nameField;
 @property(strong) NSImageView* previewIcon;
-@property(strong) NSView* previewBadge;
+@property(strong) NSTextField* previewEmoji;
+@property(strong) NSButton* previewBadge;
 @property(strong) NSTextField* previewTitle;
 @property(strong) NSTextField* previewSub;
 @property(strong) NSSwitch* isolateSwitch;
@@ -4837,7 +5075,11 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 @property(strong) NSTextField* shareLabel;
 @property(strong) NSMutableArray<NSButton*>* iconButtons;
 @property(strong) NSMutableArray<NSButton*>* swatchButtons;
+@property(strong) NSArray<NSString*>* quickIcons;
+@property SlateSpaceIconKind chosenIconKind;
 @property(copy) NSString* chosenIcon;
+@property(copy) NSString* chosenEmoji;
+@property(strong) NSData* chosenImageData;
 @property(copy) NSString* chosenAccentId;
 @property(strong) NSArray<SlateSpace*>* donorSpaces;
 - (instancetype)initWithSpacesManager:(SlateSpacesManager*)mgr;
@@ -4853,10 +5095,12 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.titleVisibility = NSWindowTitleHidden;
   self.titlebarAppearsTransparent = YES;
   self.movableByWindowBackground = YES;
+  self.chosenIconKind = SlateSpaceIconKindSymbol;
   self.chosenIcon = [mgr freeIcon] ?: @"briefcase";
   self.chosenAccentId = [mgr unusedAccentId] ?: @"sky";
   self.iconButtons = [NSMutableArray array];
   self.swatchButtons = [NSMutableArray array];
+  self.quickIcons = @[@"house", @"briefcase", @"laptopcomputer", @"terminal", @"sparkles", @"book", @"music.note", @"gamecontroller", @"paintpalette", @"heart"];
 
   // Collect one representative Space per distinct data store for the optional share picker.
   NSMutableArray<SlateSpace*>* donors = [NSMutableArray array];
@@ -4900,7 +5144,12 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   card.layer.borderColor = [NSColor.labelColor colorWithAlphaComponent:0.08].CGColor;
   [vfx addSubview:card];
 
-  self.previewBadge = [[NSView alloc] initWithFrame:NSMakeRect(12.0, 11.0, 36.0, 36.0)];
+  self.previewBadge = [[NSButton alloc] initWithFrame:NSMakeRect(12.0, 11.0, 36.0, 36.0)];
+  self.previewBadge.bordered = NO;
+  self.previewBadge.title = @"";
+  self.previewBadge.toolTip = @"Click to pick Emoji, Icon, or Image";
+  self.previewBadge.target = self;
+  self.previewBadge.action = @selector(openIconPickerClicked:);
   self.previewBadge.wantsLayer = YES;
   self.previewBadge.layer.cornerRadius = 9.0;
   if(@available(macOS 11.0, *)) self.previewBadge.layer.cornerCurve = kCACornerCurveContinuous;
@@ -4908,7 +5157,17 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 
   self.previewIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(8.0, 8.0, 20.0, 20.0)];
   self.previewIcon.imageScaling = NSImageScaleProportionallyDown;
+  self.previewIcon.wantsLayer = YES;
+  self.previewIcon.layer.cornerRadius = 4.0;
+  self.previewIcon.layer.masksToBounds = YES;
   [self.previewBadge addSubview:self.previewIcon];
+
+  self.previewEmoji = [NSTextField labelWithString:@""];
+  self.previewEmoji.alignment = NSTextAlignmentCenter;
+  self.previewEmoji.font = [NSFont systemFontOfSize:20.0];
+  self.previewEmoji.frame = NSMakeRect(0.0, 6.0, 36.0, 24.0);
+  self.previewEmoji.hidden = YES;
+  [self.previewBadge addSubview:self.previewEmoji];
 
   self.previewTitle = [NSTextField labelWithString:@"Work"];
   self.previewTitle.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
@@ -4942,19 +5201,26 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   [vfx addSubview:self.nameField];
   y -= 42.0;
 
-  // Icon strip
+  // Icon strip header + Emoji / Image picker trigger
   NSTextField* iconLbl = [NSTextField labelWithString:@"ICON"];
   iconLbl.font = [NSFont systemFontOfSize:10.0 weight:NSFontWeightSemibold];
   iconLbl.textColor = NSColor.tertiaryLabelColor;
-  iconLbl.frame = NSMakeRect(pad, y - 13.0, innerW, 13.0);
+  iconLbl.frame = NSMakeRect(pad, y - 13.0, 140.0, 13.0);
   [vfx addSubview:iconLbl];
+
+  NSButton* moreIconBtn = [NSButton buttonWithTitle:@"Emoji / Image…" target:self action:@selector(openIconPickerClicked:)];
+  moreIconBtn.bordered = NO;
+  moreIconBtn.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+  moreIconBtn.contentTintColor = NSColor.secondaryLabelColor;
+  moreIconBtn.alignment = NSTextAlignmentRight;
+  moreIconBtn.frame = NSMakeRect(pad + innerW - 110.0, y - 15.0, 110.0, 16.0);
+  [vfx addSubview:moreIconBtn];
   y -= 18.0;
 
-  NSArray<NSString*>* icons = [SlateSpacesManager availableIcons];
-  const CGFloat iconSz = 26.0;
-  const CGFloat iconGap = 3.5;
-  for(NSUInteger i = 0; i < icons.count; ++i) {
-   NSString* sym = icons[i];
+  const CGFloat iconSz = 28.0;
+  const CGFloat iconGap = floor((innerW - self.quickIcons.count * iconSz) / (CGFloat)(self.quickIcons.count - 1));
+  for(NSUInteger i = 0; i < self.quickIcons.count; ++i) {
+   NSString* sym = self.quickIcons[i];
    NSButton* b = [[NSButton alloc] initWithFrame:NSMakeRect(pad + i * (iconSz + iconGap), y - iconSz, iconSz, iconSz)];
    b.bordered = NO;
    b.title = @"";
@@ -5078,10 +5344,48 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  (void)obj;
  [self refreshPreview];
 }
+- (void)openIconPickerClicked:(id)sender {
+ NSView* anchor = [sender isKindOfClass:NSView.class] ? (NSView*)sender : self.previewBadge;
+ SlateSpaceIconPicker* picker = [SlateSpaceIconPicker sharedPicker];
+ __weak SlateNewSpaceSheet* weakSelf = self;
+ picker.onPickEmoji = ^(NSString* emoji) {
+  weakSelf.chosenIconKind = SlateSpaceIconKindEmoji;
+  weakSelf.chosenEmoji = emoji;
+  weakSelf.chosenImageData = nil;
+  [weakSelf refreshPreview];
+ };
+ picker.onPickSymbol = ^(NSString* sym) {
+  weakSelf.chosenIconKind = SlateSpaceIconKindSymbol;
+  weakSelf.chosenIcon = sym;
+  weakSelf.chosenEmoji = nil;
+  weakSelf.chosenImageData = nil;
+  [weakSelf refreshPreview];
+ };
+ picker.onPickImageData = ^(NSData* pngData) {
+  weakSelf.chosenIconKind = SlateSpaceIconKindImage;
+  weakSelf.chosenImageData = pngData;
+  weakSelf.chosenEmoji = nil;
+  [weakSelf refreshPreview];
+ };
+ picker.onClearIcon = ^{
+  weakSelf.chosenIconKind = SlateSpaceIconKindNone;
+  weakSelf.chosenEmoji = nil;
+  weakSelf.chosenImageData = nil;
+  [weakSelf refreshPreview];
+ };
+ [picker showRelativeToView:anchor
+              preferredEdge:NSRectEdgeMaxY
+                currentKind:self.chosenIconKind
+              currentSymbol:self.chosenIcon
+               currentEmoji:self.chosenEmoji
+           currentImageData:self.chosenImageData];
+}
 - (void)iconPicked:(NSButton*)sender {
- NSArray<NSString*>* icons = [SlateSpacesManager availableIcons];
- if(sender.tag >= 0 && (NSUInteger)sender.tag < icons.count) {
-  self.chosenIcon = icons[(NSUInteger)sender.tag];
+ if(sender.tag >= 0 && (NSUInteger)sender.tag < self.quickIcons.count) {
+  self.chosenIconKind = SlateSpaceIconKindSymbol;
+  self.chosenIcon = self.quickIcons[(NSUInteger)sender.tag];
+  self.chosenEmoji = nil;
+  self.chosenImageData = nil;
   [self refreshPreview];
  }
 }
@@ -5106,8 +5410,26 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  self.previewBadge.layer.backgroundColor = [tint colorWithAlphaComponent:0.18].CGColor;
  self.previewBadge.layer.borderWidth = 0.75;
  self.previewBadge.layer.borderColor = [tint colorWithAlphaComponent:0.35].CGColor;
- self.previewIcon.image = SlateCachedSymbol(self.chosenIcon ?: @"briefcase", @"Space", 16.0, NSFontWeightSemibold);
- self.previewIcon.contentTintColor = tint;
+ if(self.chosenIconKind == SlateSpaceIconKindEmoji && self.chosenEmoji.length) {
+  self.previewIcon.hidden = YES;
+  self.previewEmoji.hidden = NO;
+  self.previewEmoji.stringValue = self.chosenEmoji;
+ } else if(self.chosenIconKind == SlateSpaceIconKindImage && self.chosenImageData.length) {
+  self.previewEmoji.hidden = YES;
+  self.previewIcon.hidden = NO;
+  self.previewIcon.image = [SlateSpacesManager iconImageFromData:self.chosenImageData points:22.0];
+  self.previewIcon.contentTintColor = nil;
+ } else if(self.chosenIconKind == SlateSpaceIconKindNone) {
+  self.previewEmoji.hidden = YES;
+  self.previewIcon.hidden = NO;
+  self.previewIcon.image = SlateCachedSymbol(@"circle.fill", @"Dot", 9.0, NSFontWeightRegular);
+  self.previewIcon.contentTintColor = tint;
+ } else {
+  self.previewEmoji.hidden = YES;
+  self.previewIcon.hidden = NO;
+  self.previewIcon.image = SlateCachedSymbol(self.chosenIcon ?: @"briefcase", @"Space", 16.0, NSFontWeightSemibold);
+  self.previewIcon.contentTintColor = tint;
+ }
 
  const BOOL isolated = (self.isolateSwitch.state == NSControlStateValueOn);
  if(isolated) {
@@ -5118,10 +5440,9 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.previewSub.stringValue = @"Shares cookies & sign-ins";
  }
 
- NSArray<NSString*>* icons = [SlateSpacesManager availableIcons];
- for(NSUInteger i = 0; i < self.iconButtons.count && i < icons.count; ++i) {
+ for(NSUInteger i = 0; i < self.iconButtons.count && i < self.quickIcons.count; ++i) {
   NSButton* b = self.iconButtons[i];
-  const BOOL sel = [icons[i] isEqualToString:self.chosenIcon];
+  const BOOL sel = (self.chosenIconKind == SlateSpaceIconKindSymbol && [self.quickIcons[i] isEqualToString:self.chosenIcon]);
   b.contentTintColor = sel ? tint : NSColor.secondaryLabelColor;
   b.layer.backgroundColor = sel ? [tint colorWithAlphaComponent:0.16].CGColor : NSColor.clearColor.CGColor;
   b.layer.borderWidth = sel ? 1.0 : 0.0;
@@ -5143,7 +5464,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  const BOOL shares = (self.isolateSwitch.state != NSControlStateValueOn);
  NSString* shareWithId = (shares && self.sharePopup) ? self.sharePopup.selectedItem.representedObject : nil;
  if(self.onCreate) {
-  self.onCreate(name, self.chosenIcon, self.chosenAccentId, shares, shareWithId);
+  self.onCreate(name, self.chosenIconKind, self.chosenIcon, self.chosenEmoji, self.chosenImageData, self.chosenAccentId, shares, shareWithId);
  }
  [self.sheetParent endSheet:self returnCode:NSModalResponseOK];
 }
@@ -9471,7 +9792,17 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.urlCopyButton.hidden=YES;
  [self.omnibox addSubview:self.urlCopyButton];
 
- self.sidebar=[[NSView alloc] initWithFrame:NSZeroRect];
+ SlateSidebarContainerView* sbContainer = [[SlateSidebarContainerView alloc] initWithFrame:NSZeroRect];
+ {
+  __weak SlateDelegate* weakSbSelf = self;
+  sbContainer.onPointerChanged = ^(BOOL inside) {
+   SlateDelegate* s = weakSbSelf;
+   if(!s || !s.tidyDivider) return;
+   s.tidyDivider.pointerInSidebar = inside;
+   [s.tidyDivider refreshAppearance];
+  };
+ }
+ self.sidebar = sbContainer;
  self.sidebar.translatesAutoresizingMaskIntoConstraints=NO; self.sidebar.wantsLayer=YES;
  self.sidebar.clipsToBounds=YES;
  self.sidebar.layer.masksToBounds=YES;
@@ -9567,6 +9898,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self.sidebar addSubview:self.pinnedGrid];
  NSLayoutConstraint* pinnedH=[self.pinnedGrid.heightAnchor constraintEqualToConstant:0];
  self.pinnedGrid.heightConstraint=pinnedH;
+ self.tidyDivider=[[SlateTidyDividerBar alloc] initWithFrame:NSZeroRect];
+ self.tidyDivider.translatesAutoresizingMaskIntoConstraints=NO;
+ {
+  __weak SlateDelegate* weakTidySelf = self;
+  self.tidyDivider.onTidy = ^{ [weakTidySelf tidyTabs:nil]; };
+  self.tidyDivider.onUndoTidy = ^{ [weakTidySelf undoTidyTabs:nil]; };
+  self.tidyDivider.onClear = ^{ [weakTidySelf cleanUpTabs:nil]; };
+ }
+ [self.sidebar addSubview:self.tidyDivider];
+ self.tidyDividerHeight=[self.tidyDivider.heightAnchor constraintEqualToConstant:22.0];
  self.sidebarFoot=[[SlateSidebarFoot alloc] initWithFrame:NSZeroRect];
  self.sidebarFoot.translatesAutoresizingMaskIntoConstraints=NO;
  self.sidebarFoot.owner=self;
@@ -9595,9 +9936,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.pinnedGrid.trailingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
   [self.pinnedGrid.topAnchor constraintEqualToAnchor:self.sidebarDrag.bottomAnchor],
   pinnedH,
+  [self.tidyDivider.leadingAnchor constraintEqualToAnchor:self.sidebar.leadingAnchor],
+  [self.tidyDivider.trailingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
+  [self.tidyDivider.topAnchor constraintEqualToAnchor:self.pinnedGrid.bottomAnchor constant:1],
+  self.tidyDividerHeight,
   self.tabListLeading,
   self.tabListTrailing,
-  [scroll.topAnchor constraintEqualToAnchor:self.pinnedGrid.bottomAnchor constant:2],
+  [scroll.topAnchor constraintEqualToAnchor:self.tidyDivider.bottomAnchor constant:1],
   [scroll.bottomAnchor constraintEqualToAnchor:self.sidebarFoot.topAnchor constant:-4],
   [self.sidebarFoot.leadingAnchor constraintEqualToAnchor:self.sidebar.leadingAnchor],
   [self.sidebarFoot.trailingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
@@ -10855,6 +11200,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self updateShieldsChrome];
  if(self.sidebarFoot) [self.sidebarFoot updateDoors];
  [self updateSidebarSpacePill];
+ [self refreshTidyDivider];
  if(self.pinnedGrid) [self.pinnedGrid updateLayoutForWidth:self.sidebarUserWidth];
  if([self.resizeHandle isKindOfClass:SlateResizeHandle.class]) {
   [(SlateResizeHandle*)self.resizeHandle updateHairline];
@@ -11987,23 +12333,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  renItem.target = self;
  renItem.representedObject = targetId;
 
- NSMenu* iconSub = [[NSMenu alloc] initWithTitle:@"Icon"];
- NSArray<NSString*>* icons = [SlateSpacesManager availableIcons];
- NSArray<NSString*>* iconNames = [SlateSpacesManager availableIconNames];
- for(NSUInteger i = 0; i < icons.count; ++i) {
-  NSString* sym = icons[i];
-  NSString* symName = (i < iconNames.count) ? iconNames[i] : sym;
-  NSMenuItem* iItem = [iconSub addItemWithTitle:symName action:@selector(selectSpaceIconItem:) keyEquivalent:@""];
-  iItem.target = self;
-  iItem.representedObject = @{@"space": targetId, @"icon": sym};
-  if(@available(macOS 11.0, *)) {
-   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
-   iItem.image = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:symName] imageWithSymbolConfiguration:cfg];
-  }
-  iItem.state = [target.symbol isEqualToString:sym] ? NSControlStateValueOn : NSControlStateValueOff;
- }
- NSMenuItem* iconItem = [menu addItemWithTitle:@"Icon" action:nil keyEquivalent:@""];
- iconItem.submenu = iconSub;
+ NSMenuItem* iconPickerItem = [menu addItemWithTitle:@"Change Icon…" action:@selector(openSpaceIconPickerItem:) keyEquivalent:@""];
+ iconPickerItem.target = self;
+ iconPickerItem.representedObject = @{@"space": targetId};
+ iconPickerItem.image = [target menuIconImageAtPointSize:12.0];
 
  NSMenu* colorSub = [[NSMenu alloc] initWithTitle:@"Accent"];
  NSArray<NSDictionary*>* presets = [SlateSpacesManager accentPresets];
@@ -12081,6 +12414,43 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSPoint pt = [view convertPoint:NSMakePoint(0, NSHeight(view.bounds) + 4) toView:nil];
  [menu popUpMenuPositioningItem:nil atLocation:pt inView:view.window.contentView];
 }
+- (void)openSpaceIconPickerItem:(NSMenuItem*)sender {
+ NSDictionary* info = [sender.representedObject isKindOfClass:NSDictionary.class] ? sender.representedObject : nil;
+ NSString* spaceId = info[@"space"] ?: self.spacesManager.currentSpaceId;
+ NSView* anchor = nil;
+ if(self.sidebarFoot && !self.sidebarFoot.hidden) {
+  for(SlateSpaceDotButton* d in self.sidebarFoot.spaceDots) {
+   if([d.spaceId isEqualToString:spaceId] && !d.hidden) { anchor = d; break; }
+  }
+ }
+ if(!anchor && self.sidebarSpacePill && !self.sidebarSpacePill.hidden) anchor = self.sidebarSpacePill;
+ if(!anchor) anchor = self.sidebarFoot ?: self.window.contentView;
+ [self openSpaceIconPickerForSpaceId:spaceId relativeToView:anchor preferredEdge:NSRectEdgeMaxY];
+}
+- (void)openSpaceIconPickerForSpaceId:(NSString*)spaceId relativeToView:(NSView*)view preferredEdge:(NSRectEdge)edge {
+ SlateSpace* target = [self.spacesManager spaceForIdentifier:spaceId] ?: self.spacesManager.currentSpace;
+ if(!target || !view || !view.window) return;
+ NSString* targetId = [target.identifier copy];
+ SlateSpaceIconPicker* picker = [SlateSpaceIconPicker sharedPicker];
+ __weak SlateDelegate* weakSelf = self;
+ picker.onPickEmoji = ^(NSString* emoji) {
+  [weakSelf.spacesManager setSpaceEmoji:targetId emoji:emoji];
+  [weakSelf refreshSpacesUI];
+ };
+ picker.onPickSymbol = ^(NSString* sym) {
+  [weakSelf.spacesManager setSpaceIcon:targetId icon:sym];
+  [weakSelf refreshSpacesUI];
+ };
+ picker.onPickImageData = ^(NSData* pngData) {
+  [weakSelf.spacesManager setSpaceImageData:targetId data:pngData];
+  [weakSelf refreshSpacesUI];
+ };
+ picker.onClearIcon = ^{
+  [weakSelf.spacesManager clearSpaceIcon:targetId];
+  [weakSelf refreshSpacesUI];
+ };
+ [picker showForSpace:target relativeToView:view preferredEdge:edge];
+}
 - (void)updateSidebarSpacePill {
  if(!self.sidebarSpacePill) return;
  const BOOL rail = [self sidebarIconRail];
@@ -12092,9 +12462,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSColor* ink = self.accentInk ?: NSColor.labelColor;
  NSColor* dotColor = [SlateSpacesManager swatchColorForAccentId:cur.accentId hex:cur.accentHex];
  if([self.sidebarSpacePill isKindOfClass:SlateSpacePillButton.class]) {
-  [(SlateSpacePillButton*)self.sidebarSpacePill configureWithName:cur.name ?: @"Space" icon:cur.icon dotColor:dotColor ink:ink];
+  [(SlateSpacePillButton*)self.sidebarSpacePill configureWithSpace:cur dotColor:dotColor ink:ink];
  }
- self.sidebarSpacePill.toolTip = [NSString stringWithFormat:@"%@ — click to switch Spaces (⌃1–⌃9), right-click to customize", cur.name ?: @"Space"];
+ self.sidebarSpacePill.toolTip = [NSString stringWithFormat:@"%@ — click icon to change, click name to switch Spaces (⌃1–⌃9)", cur.name ?: @"Space"];
 }
 
 - (void)switchSpaceAtIndex:(NSInteger)index {
@@ -12142,10 +12512,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   item.target = self;
   item.representedObject = s.identifier;
   if(key.length) item.keyEquivalentModifierMask = NSEventModifierFlagControl;
-  if(@available(macOS 11.0, *)) {
-   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightMedium];
-   item.image = [[NSImage imageWithSystemSymbolName:s.symbol accessibilityDescription:s.name] imageWithSymbolConfiguration:cfg];
-  }
+  item.image = [s menuIconImageAtPointSize:12.5];
   item.state = [s.identifier isEqualToString:curId] ? NSControlStateValueOn : NSControlStateValueOff;
  }
  [self.spacesMenu addItem:[NSMenuItem separatorItem]];
@@ -12176,10 +12543,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   item.target = self;
   item.representedObject = s.identifier;
   if(key.length) item.keyEquivalentModifierMask = NSEventModifierFlagControl;
-  if(@available(macOS 11.0, *)) {
-   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightMedium];
-   item.image = [[NSImage imageWithSystemSymbolName:s.symbol accessibilityDescription:s.name] imageWithSymbolConfiguration:cfg];
-  }
+  item.image = [s menuIconImageAtPointSize:12.5];
   item.state = [s.identifier isEqualToString:curId] ? NSControlStateValueOn : NSControlStateValueOff;
  }
 
@@ -12206,23 +12570,36 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(!self.spaceBadgeButton) return;
  SlateSpace* curSpace = [self.spacesManager currentSpace];
  if(!curSpace) return;
- NSString* letter = curSpace.name.length ? [[curSpace.name substringToIndex:1] uppercaseString] : @"S";
- NSDictionary* attrs = @{
-  NSFontAttributeName: [NSFont systemFontOfSize:10.5 weight:NSFontWeightBold],
-  NSForegroundColorAttributeName: NSColor.whiteColor
- };
- NSAttributedString* attrTitle = [[NSAttributedString alloc] initWithString:letter attributes:attrs];
- self.spaceBadgeButton.attributedTitle = attrTitle;
- self.spaceBadgeButton.toolTip = [NSString stringWithFormat:@"%@ — ⌃1–⌃9 to switch", curSpace.name];
  NSColor* bg = [SlateSpacesManager swatchColorForAccentId:curSpace.accentId hex:curSpace.accentHex];
- self.spaceBadgeButton.layer.backgroundColor = bg.CGColor;
+ if([curSpace iconKind] == SlateSpaceIconKindEmoji && curSpace.iconEmoji.length) {
+  self.spaceBadgeButton.image = nil;
+  self.spaceBadgeButton.attributedTitle = [[NSAttributedString alloc] initWithString:curSpace.iconEmoji
+   attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12.0]}];
+  self.spaceBadgeButton.layer.backgroundColor = [bg colorWithAlphaComponent:0.20].CGColor;
+ } else if([curSpace iconKind] == SlateSpaceIconKindImage && curSpace.iconImageData.length) {
+  self.spaceBadgeButton.attributedTitle = [[NSAttributedString alloc] initWithString:@""];
+  self.spaceBadgeButton.image = [SlateSpacesManager iconImageFromData:curSpace.iconImageData points:16.0];
+  self.spaceBadgeButton.imagePosition = NSImageOnly;
+  self.spaceBadgeButton.layer.backgroundColor = NSColor.clearColor.CGColor;
+ } else {
+  self.spaceBadgeButton.image = nil;
+  self.spaceBadgeButton.imagePosition = NSNoImage;
+  NSString* letter = curSpace.name.length ? [[curSpace.name substringToIndex:1] uppercaseString] : @"S";
+  NSDictionary* attrs = @{
+   NSFontAttributeName: [NSFont systemFontOfSize:10.5 weight:NSFontWeightBold],
+   NSForegroundColorAttributeName: NSColor.whiteColor
+  };
+  self.spaceBadgeButton.attributedTitle = [[NSAttributedString alloc] initWithString:letter attributes:attrs];
+  self.spaceBadgeButton.layer.backgroundColor = bg.CGColor;
+ }
+ self.spaceBadgeButton.toolTip = [NSString stringWithFormat:@"%@ — ⌃1–⌃9 to switch", curSpace.name];
 }
 
 - (void)askNewSpace:(id)sender {
  (void)sender;
  SlateNewSpaceSheet* sheet = [[SlateNewSpaceSheet alloc] initWithSpacesManager:self.spacesManager];
  __weak SlateDelegate* weakSelf = self;
- sheet.onCreate = ^(NSString* name, NSString* icon, NSString* accentId, BOOL sharesSignIns, NSString* shareSpaceId) {
+ sheet.onCreate = ^(NSString* name, SlateSpaceIconKind iconKind, NSString* icon, NSString* emoji, NSData* imageData, NSString* accentId, BOOL sharesSignIns, NSString* shareSpaceId) {
   SlateDelegate* s = weakSelf;
   if(!s) return;
   SlateSpace* created = [s.spacesManager addSpaceNamed:name
@@ -12231,6 +12608,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
                                          sharesSignIns:sharesSignIns
                                   shareDataWithSpaceId:shareSpaceId];
   if(created) {
+   if(iconKind == SlateSpaceIconKindEmoji && emoji.length) {
+    [s.spacesManager setSpaceEmoji:created.identifier emoji:emoji];
+   } else if(iconKind == SlateSpaceIconKindImage && imageData.length) {
+    [s.spacesManager setSpaceImageData:created.identifier data:imageData];
+   } else if(iconKind == SlateSpaceIconKindNone) {
+    [s.spacesManager clearSpaceIcon:created.identifier];
+   }
    [s switchSpaceToId:created.identifier];
   }
  };
@@ -15866,6 +16250,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  self.tabPaintSignature=paint;
  if(stripChanged) { self.tabStripIdentity=stripId; [self rebuildTabStrip]; }
  else if(paintChanged || selectChanged) [self paintTabStripAnimated:selectChanged];
+ [self refreshTidyDivider];
  const auto& rows=[self sidebarRows];
  BOOL foundSelectedRow=NO;
  for(size_t i=0;i<rows.size();++i) {
@@ -19284,6 +19669,181 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   [self beginClose:id reason:slate::CloseReason::Remove];
  }
 }
+- (void)refreshTidyDivider {
+ if(!self.tidyDivider || !self.tidyDividerHeight) return;
+ const BOOL rail = [self sidebarIconRail];
+ const BOOL showBar = !rail && self.verticalTabs;
+ self.tidyDivider.hidden = !showBar;
+ self.tidyDividerHeight.constant = showBar ? 22.0 : 0.0;
+ if(!showBar) return;
+
+ const TabId sel = model.selected();
+ NSMutableArray<NSNumber*>* looseIds = [NSMutableArray array];
+ BOOL hasAnyUnpinned = NO;
+ BOOL hasClearable = NO;
+ for(const auto& t : model.tabs()) {
+  if(t.pinned || self.detachedTabs[@(t.id)] || model.closing(t.id)) continue;
+  hasAnyUnpinned = YES;
+  if(t.id != sel) hasClearable = YES;
+  if(t.group_id.empty() || !model.find_group(t.group_id)) {
+   [looseIds addObject:@(t.id)];
+  }
+ }
+
+ NSString* spaceKey = self.spacesManager.currentSpaceId ?: @"default";
+ NSSet<NSNumber*>* prevTidied = self.tidiedTabIdsBySpace[spaceKey];
+ const BOOL offersTidy = [SlateTidyPlanner shouldOfferTidyForLooseTabIds:looseIds previouslyTidied:prevTidied];
+ const BOOL offersUndo = self.lastTidyPriorGroups != nil &&
+  self.lastTidySpaceId.length && [self.lastTidySpaceId isEqualToString:spaceKey];
+
+ self.tidyDivider.inkColor = self.accentInk ?: NSColor.labelColor;
+ self.tidyDivider.hasAnyUnpinnedTabs = hasAnyUnpinned;
+ self.tidyDivider.hasClearableTabs = hasClearable;
+ self.tidyDivider.offersTidy = offersTidy;
+ self.tidyDivider.offersUndo = offersUndo;
+ [self.tidyDivider refreshAppearance];
+}
+
+- (void)tidyTabs:(id)sender {
+ (void)sender;
+ if(self.quitting || self.tidyRunning) return;
+
+ NSMutableArray<SlateTidyTabInput*>* looseInputs = [NSMutableArray array];
+ NSMutableArray<NSNumber*>* looseIds = [NSMutableArray array];
+ for(const auto& t : model.tabs()) {
+  if(t.pinned || self.detachedTabs[@(t.id)] || model.closing(t.id)) continue;
+  if(!t.group_id.empty() && model.find_group(t.group_id)) continue;
+  NSString* title = Text(t.title);
+  NSString* url = Text(t.url);
+  [looseInputs addObject:[SlateTidyTabInput tabWithId:t.id title:title url:url]];
+  [looseIds addObject:@(t.id)];
+ }
+ if(looseInputs.count < [SlateTidyPlanner minimumLooseTabs]) return;
+
+ NSMutableArray<SlateTidyExistingGroup*>* existing = [NSMutableArray array];
+ for(const auto& g : model.groups()) {
+  [existing addObject:[SlateTidyExistingGroup groupWithId:Text(g.id) name:Text(g.title) colorId:Text(g.color)]];
+ }
+
+ SlateTidyPlan* plan = [SlateTidyPlanner planForTabs:looseInputs existingGroups:existing];
+ NSString* spaceKey = [self.spacesManager.currentSpaceId ?: @"default" copy];
+
+ self.tidyRunning = YES;
+ self.lastTidyPriorGroups = nil;
+ self.lastTidyCreatedGroups = nil;
+ self.lastTidySpaceId = nil;
+ [self.tidyDivider setTidying:YES animated:YES];
+
+ __weak SlateDelegate* weakSelf = self;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  SlateDelegate* s = weakSelf;
+  if(!s || s.quitting) return;
+  s.tidyRunning = NO;
+  [s.tidyDivider setTidying:NO animated:YES];
+
+  // Bail cleanly if user switched spaces while the sweep was running.
+  NSString* curSpaceKey = s.spacesManager.currentSpaceId ?: @"default";
+  if(![curSpaceKey isEqualToString:spaceKey]) {
+   [s refreshTidyDivider];
+   return;
+  }
+
+  if(!s.tidiedTabIdsBySpace) s.tidiedTabIdsBySpace = [NSMutableDictionary dictionary];
+  NSMutableSet<NSNumber*>* recorded = s.tidiedTabIdsBySpace[spaceKey];
+  if(!recorded) {
+   recorded = [NSMutableSet set];
+   s.tidiedTabIdsBySpace[spaceKey] = recorded;
+  }
+  [recorded addObjectsFromArray:looseIds];
+
+  if(![plan isEmpty]) {
+   NSMutableDictionary<NSNumber*, NSString*>* priorMap = [NSMutableDictionary dictionary];
+   NSMutableArray<NSString*>* createdIds = [NSMutableArray array];
+
+   for(NSString* gid in plan.joins) {
+    if(!model.find_group(gid.UTF8String ?: "")) continue;
+    for(NSNumber* tidNum in plan.joins[gid]) {
+     TabId tid = tidNum.unsignedLongLongValue;
+     const auto* tab = model.find(tid);
+     if(!tab || tab->pinned || model.closing(tid)) continue;
+     priorMap[tidNum] = Text(tab->group_id);
+     model.set_tab_group(tid, gid.UTF8String);
+    }
+   }
+
+   for(SlateTidyGroupProposal* prop in plan.proposedGroups) {
+    NSMutableArray<NSNumber*>* validIds = [NSMutableArray array];
+    for(NSNumber* tidNum in prop.tabIds) {
+     TabId tid = tidNum.unsignedLongLongValue;
+     const auto* tab = model.find(tid);
+     if(tab && !tab->pinned && !model.closing(tid)) [validIds addObject:tidNum];
+    }
+    if(validIds.count < 2) continue;
+    std::string newGid = model.add_group(prop.name.UTF8String ?: "Group");
+    if(prop.colorId.length) model.set_group_color(newGid, prop.colorId.UTF8String);
+    [createdIds addObject:Text(newGid)];
+    for(NSNumber* tidNum in validIds) {
+     TabId tid = tidNum.unsignedLongLongValue;
+     const auto* tab = model.find(tid);
+     if(!tab) continue;
+     priorMap[tidNum] = Text(tab->group_id);
+     model.set_tab_group(tid, newGid);
+    }
+   }
+
+   if(priorMap.count > 0) {
+    s.lastTidyPriorGroups = priorMap;
+    s.lastTidyCreatedGroups = createdIds;
+    s.lastTidySpaceId = spaceKey;
+    const NSUInteger undoTok = ++s.tidyUndoToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+     SlateDelegate* strong = weakSelf;
+     if(!strong || strong.tidyUndoToken != undoTok) return;
+     strong.lastTidyPriorGroups = nil;
+     strong.lastTidyCreatedGroups = nil;
+     strong.lastTidySpaceId = nil;
+     [strong refreshTidyDivider];
+    });
+   }
+   [s refresh];
+   [s scheduleSave];
+  }
+  [s refreshTidyDivider];
+ });
+}
+
+- (void)undoTidyTabs:(id)sender {
+ (void)sender;
+ if(!self.lastTidyPriorGroups) return;
+ NSString* spaceKey = self.spacesManager.currentSpaceId ?: @"default";
+ if(self.lastTidySpaceId.length && ![self.lastTidySpaceId isEqualToString:spaceKey]) return;
+
+ self.tidyUndoToken += 1;
+ NSDictionary<NSNumber*, NSString*>* priorMap = self.lastTidyPriorGroups;
+ NSArray<NSString*>* createdIds = self.lastTidyCreatedGroups;
+ self.lastTidyPriorGroups = nil;
+ self.lastTidyCreatedGroups = nil;
+ self.lastTidySpaceId = nil;
+
+ for(NSNumber* tidNum in priorMap) {
+  TabId tid = tidNum.unsignedLongLongValue;
+  if(!model.find(tid)) continue;
+  NSString* prevGid = priorMap[tidNum];
+  if(prevGid.length && model.find_group(prevGid.UTF8String)) {
+   model.set_tab_group(tid, prevGid.UTF8String);
+  } else {
+   model.set_tab_group(tid, "");
+  }
+ }
+ for(NSString* gid in createdIds) {
+  model.remove_group(gid.UTF8String ?: "");
+ }
+ [self.tidiedTabIdsBySpace removeObjectForKey:spaceKey];
+ [self refresh];
+ [self scheduleSave];
+ [self refreshTidyDivider];
+}
+
 - (void)cleanUpTabs:(id)sender {
  if(self.quitting) return;
  std::vector<TabId> toClose;
@@ -22298,6 +22858,9 @@ static void InstallMenus(SlateDelegate* delegate) {
  NSMenuItem* closeAllTabs = [fileMenu addItemWithTitle:@"Close All Tabs" action:@selector(closeAllTabs:) keyEquivalent:@"K"];
  closeAllTabs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
  closeAllTabs.target = delegate;
+ NSMenuItem* tidyTabsItem = [fileMenu addItemWithTitle:@"Tidy Tabs" action:@selector(tidyTabs:) keyEquivalent:@"T"];
+ tidyTabsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagShift;
+ tidyTabsItem.target = delegate;
  NSMenuItem* cleanUpTabs = [fileMenu addItemWithTitle:@"Clean Up Tabs" action:@selector(cleanUpTabs:) keyEquivalent:@"k"];
  cleanUpTabs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
  cleanUpTabs.target = delegate;

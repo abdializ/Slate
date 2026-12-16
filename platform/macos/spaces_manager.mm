@@ -2,6 +2,8 @@
 // local persistence, and shared versus isolated website data stores.
 
 #import "spaces_manager.h"
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSString* const SlateSpacesDidChangeNotification = @"SlateSpacesDidChangeNotification";
 
@@ -39,6 +41,9 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
         _accentHex = @"";
         _accentHex2 = @"";
         _icon = @"briefcase";
+        _iconEmoji = nil;
+        _iconImageData = nil;
+        _iconCleared = NO;
         _sharesSignIns = YES;
         _dataGroupId = nil;
         _sharesPinnedTabs = NO;
@@ -51,11 +56,83 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     return [self.identifier isEqualToString:kFirstSpaceUUID];
 }
 
+- (SlateSpaceIconKind)iconKind {
+    if (self.iconImageData.length && [SlateSpacesManager isValidStoredIconPNG:self.iconImageData]) {
+        return SlateSpaceIconKindImage;
+    }
+    if (self.iconEmoji.length) {
+        return SlateSpaceIconKindEmoji;
+    }
+    if (self.iconCleared) {
+        return SlateSpaceIconKindNone;
+    }
+    if (self.icon.length) {
+        return SlateSpaceIconKindSymbol;
+    }
+    return SlateSpaceIconKindSymbol;
+}
+
 - (NSString*)symbol {
-    if (self.icon.length && [[SlateSpacesManager availableIcons] containsObject:self.icon]) {
-        return self.icon;
+    if (self.icon.length) {
+        if (@available(macOS 11.0, *)) {
+            if ([NSImage imageWithSystemSymbolName:self.icon accessibilityDescription:nil] != nil) {
+                return self.icon;
+            }
+        }
+        if ([[SlateSpacesManager availableIcons] containsObject:self.icon]) {
+            return self.icon;
+        }
     }
     return [self isFirst] ? @"house" : @"briefcase";
+}
+
+- (NSImage*)menuIconImageAtPointSize:(CGFloat)points {
+    const CGFloat side = MAX(12.0, round(points * 1.25));
+    switch ([self iconKind]) {
+        case SlateSpaceIconKindImage: {
+            NSImage* img = [SlateSpacesManager iconImageFromData:self.iconImageData points:side];
+            if (img) return img;
+            break;
+        }
+        case SlateSpaceIconKindEmoji: {
+            NSString* em = self.iconEmoji;
+            if (em.length) {
+                NSFont* font = [NSFont systemFontOfSize:points];
+                NSImage* img = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+                    NSDictionary* attrs = @{ NSFontAttributeName: font };
+                    NSSize sz = [em sizeWithAttributes:attrs];
+                    [em drawAtPoint:NSMakePoint(round((NSWidth(dst) - sz.width) * 0.5),
+                                                round((NSHeight(dst) - sz.height) * 0.5))
+                     withAttributes:attrs];
+                    return YES;
+                }];
+                [img setTemplate:NO];
+                return img;
+            }
+            break;
+        }
+        case SlateSpaceIconKindNone: {
+            NSColor* dotCol = [SlateSpacesManager swatchColorForAccentId:self.accentId hex:self.accentHex] ?: NSColor.secondaryLabelColor;
+            NSImage* img = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+                const CGFloat d = 7.0;
+                NSRect r = NSMakeRect((NSWidth(dst) - d) * 0.5, (NSHeight(dst) - d) * 0.5, d, d);
+                [dotCol setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:r] fill];
+                return YES;
+            }];
+            [img setTemplate:NO];
+            return img;
+        }
+        case SlateSpaceIconKindSymbol:
+        default:
+            break;
+    }
+    if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:points weight:NSFontWeightMedium];
+        NSImage* sym = [NSImage imageWithSystemSymbolName:[self symbol] accessibilityDescription:self.name ?: @"Space"];
+        if (sym) return [sym imageWithSymbolConfiguration:cfg] ?: sym;
+    }
+    return nil;
 }
 
 - (NSString*)resolvedDataStoreKey {
@@ -76,6 +153,9 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     if (self.accentHex.length) dict[@"accentHex"] = self.accentHex;
     if (self.accentHex2.length) dict[@"accentHex2"] = self.accentHex2;
     if (self.icon.length) dict[@"icon"] = self.icon;
+    if (self.iconEmoji.length) dict[@"iconEmoji"] = self.iconEmoji;
+    if (self.iconImageData.length) dict[@"iconImage"] = [self.iconImageData base64EncodedStringWithOptions:0];
+    if (self.iconCleared) dict[@"iconCleared"] = @YES;
     dict[@"sharesSignIns"] = @(self.sharesSignIns);
     if (self.dataGroupId.length) dict[@"dataGroupId"] = self.dataGroupId;
     dict[@"sharesPinnedTabs"] = @(self.sharesPinnedTabs);
@@ -108,6 +188,18 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     }
     if ([dict[@"icon"] isKindOfClass:NSString.class]) {
         space.icon = dict[@"icon"];
+    }
+    if ([dict[@"iconEmoji"] isKindOfClass:NSString.class] && [dict[@"iconEmoji"] length]) {
+        space.iconEmoji = dict[@"iconEmoji"];
+    }
+    if ([dict[@"iconImage"] isKindOfClass:NSString.class] && [dict[@"iconImage"] length]) {
+        NSData* decoded = [[NSData alloc] initWithBase64EncodedString:dict[@"iconImage"] options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (decoded.length && [SlateSpacesManager isValidStoredIconPNG:decoded]) {
+            space.iconImageData = decoded;
+        }
+    }
+    if ([dict[@"iconCleared"] isKindOfClass:NSNumber.class]) {
+        space.iconCleared = [dict[@"iconCleared"] boolValue];
     }
     if ([dict[@"sharesSignIns"] isKindOfClass:NSNumber.class]) {
         space.sharesSignIns = [dict[@"sharesSignIns"] boolValue];
@@ -163,24 +255,119 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
 
 + (NSArray<NSString*>*)availableIcons {
     return @[
-        @"briefcase", @"building.2", @"desktopcomputer", @"laptopcomputer",
-        @"chevron.left.forwardslash.chevron.right", @"terminal",
-        @"sparkles", @"brain.head.profile", @"lightbulb", @"gamecontroller",
-        @"beach.umbrella", @"cup.and.saucer", @"music.note", @"film",
-        @"paintpalette", @"camera", @"house", @"book",
-        @"graduationcap", @"cart", @"airplane", @"dumbbell", @"leaf", @"heart"
+        @"house", @"briefcase", @"building.2", @"desktopcomputer", @"laptopcomputer",
+        @"chevron.left.forwardslash.chevron.right", @"terminal", @"cpu",
+        @"sparkles", @"brain.head.profile", @"lightbulb", @"flame",
+        @"bolt.fill", @"star.fill", @"heart.fill", @"bookmark.fill",
+        @"book", @"graduationcap", @"doc.text", @"folder.fill",
+        @"tray.full", @"calendar", @"clock", @"globe",
+        @"airplane", @"car.fill", @"map", @"compass.drawing",
+        @"cart", @"creditcard", @"chart.line.uptrend.xyaxis", @"banknote",
+        @"music.note", @"headphones", @"film", @"tv",
+        @"gamecontroller", @"paintpalette", @"camera", @"wand.and.stars",
+        @"cup.and.saucer", @"fork.knife", @"leaf", @"sun.max",
+        @"moon.stars", @"cloud", @"dumbbell", @"figure.run",
+        @"beach.umbrella", @"pawprint.fill", @"wrench.and.screwdriver", @"lock.shield",
+        @"paperplane.fill", @"message.fill", @"person.2.fill", @"square.stack.3d.up"
     ];
 }
 
 + (NSArray<NSString*>*)availableIconNames {
     return @[
-        @"Work", @"Office", @"Desktop", @"Laptop",
-        @"Code", @"Terminal",
-        @"Focus", @"Thinking", @"Ideas", @"Games",
-        @"Leisure", @"Café", @"Music", @"Film",
-        @"Art", @"Photos", @"Home", @"Reading",
-        @"Studies", @"Shopping", @"Travel", @"Sport", @"Nature", @"Personal"
+        @"Home", @"Work", @"Office", @"Desktop", @"Laptop",
+        @"Code", @"Terminal", @"Hardware",
+        @"Focus", @"Thinking", @"Ideas", @"Trending",
+        @"Energy", @"Favorites", @"Personal", @"Bookmarks",
+        @"Reading", @"Studies", @"Notes", @"Files",
+        @"Inbox", @"Schedule", @"Time", @"Web",
+        @"Travel", @"Drive", @"Maps", @"Design",
+        @"Shopping", @"Billing", @"Finance", @"Money",
+        @"Music", @"Audio", @"Film", @"TV",
+        @"Games", @"Art", @"Photos", @"Creative",
+        @"Café", @"Dining", @"Nature", @"Day",
+        @"Night", @"Cloud", @"Fitness", @"Sports",
+        @"Leisure", @"Pets", @"Tools", @"Security",
+        @"Mail", @"Chat", @"Team", @"Projects"
     ];
+}
+
++ (BOOL)isValidStoredIconPNG:(NSData*)data {
+    if (!data.length || data.length > 512 * 1024) return NO;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!src) return NO;
+    CFStringRef uti = CGImageSourceGetType(src);
+    BOOL isPng = (uti && CFStringCompare(uti, (__bridge CFStringRef)UTTypePNG.identifier, 0) == kCFCompareEqualTo);
+    BOOL validDims = NO;
+    if (isPng) {
+        NSDictionary* props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+        NSInteger w = [props[(__bridge NSString*)kCGImagePropertyPixelWidth] integerValue];
+        NSInteger h = [props[(__bridge NSString*)kCGImagePropertyPixelHeight] integerValue];
+        validDims = (w > 0 && h > 0 && w <= 384 && h <= 384);
+    }
+    CFRelease(src);
+    return isPng && validDims;
+}
+
++ (NSData*)normalizedIconPNGFromURL:(NSURL*)url {
+    if (!url) return nil;
+    NSImage* img = [[NSImage alloc] initWithContentsOfURL:url];
+    if (!img || img.size.width <= 0 || img.size.height <= 0) return nil;
+    return [self normalizedIconPNGFromImage:img];
+}
+
++ (NSData*)normalizedIconPNGFromImage:(NSImage*)source {
+    if (!source || source.size.width <= 0 || source.size.height <= 0) return nil;
+    const NSInteger pixels = 96;
+    const CGFloat side = (CGFloat)pixels;
+    const CGFloat scale = MIN(side / source.size.width, side / source.size.height);
+    const CGFloat w = round(source.size.width * scale);
+    const CGFloat h = round(source.size.height * scale);
+    if (w < 1.0 || h < 1.0) return nil;
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:pixels
+                                                                    pixelsHigh:pixels
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSDeviceRGBColorSpace
+                                                                   bytesPerRow:0
+                                                                  bitsPerPixel:0];
+    if (!rep) return nil;
+    rep.size = NSMakeSize(side, side);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext* ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    if (ctx) {
+        NSGraphicsContext.currentContext = ctx;
+        ctx.imageInterpolation = NSImageInterpolationHigh;
+        [source drawInRect:NSMakeRect((side - w) * 0.5, (side - h) * 0.5, w, h)
+                  fromRect:NSZeroRect
+                 operation:NSCompositingOperationSourceOver
+                  fraction:1.0];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
++ (NSImage*)iconImageFromData:(NSData*)data points:(CGFloat)points {
+    if (!data.length) return nil;
+    static NSCache<NSData*, NSImage*>* cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 64;
+    });
+    NSImage* base = [cache objectForKey:data];
+    if (!base) {
+        if (![self isValidStoredIconPNG:data]) return nil;
+        base = [[NSImage alloc] initWithData:data];
+        if (!base) return nil;
+        [cache setObject:base forKey:data];
+    }
+    NSImage* copy = [base copy];
+    copy.size = NSMakeSize(points, points);
+    [copy setTemplate:NO];
+    return copy;
 }
 
 + (NSArray<NSDictionary*>*)accentPresets {
@@ -347,6 +534,42 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     SlateSpace* s = [self spaceForIdentifier:identifier];
     if (s && icon.length) {
         s.icon = icon;
+        s.iconEmoji = nil;
+        s.iconImageData = nil;
+        s.iconCleared = NO;
+        [self saveSpaces];
+        [self notifyChanged];
+    }
+}
+
+- (void)setSpaceEmoji:(NSString*)identifier emoji:(NSString*)emoji {
+    SlateSpace* s = [self spaceForIdentifier:identifier];
+    if (s && emoji.length) {
+        s.iconEmoji = emoji;
+        s.iconImageData = nil;
+        s.iconCleared = NO;
+        [self saveSpaces];
+        [self notifyChanged];
+    }
+}
+
+- (void)setSpaceImageData:(NSString*)identifier data:(NSData*)pngData {
+    SlateSpace* s = [self spaceForIdentifier:identifier];
+    if (s && pngData.length && [SlateSpacesManager isValidStoredIconPNG:pngData]) {
+        s.iconImageData = pngData;
+        s.iconEmoji = nil;
+        s.iconCleared = NO;
+        [self saveSpaces];
+        [self notifyChanged];
+    }
+}
+
+- (void)clearSpaceIcon:(NSString*)identifier {
+    SlateSpace* s = [self spaceForIdentifier:identifier];
+    if (s) {
+        s.iconEmoji = nil;
+        s.iconImageData = nil;
+        s.iconCleared = YES;
         [self saveSpaces];
         [self notifyChanged];
     }

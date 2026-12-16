@@ -29,6 +29,8 @@ add_executable(Slate MACOSX_BUNDLE
   download_manager.mm
   downloads_panel.mm
   spaces_manager.mm
+  space_icon_picker.mm
+  tidy_tabs.mm
   site_card_panel.mm
   plate_components.mm
   float_window.mm
@@ -165,3 +167,9 @@ target_include_directories(chat_markdown_tests PRIVATE "${PROJECT_SOURCE_DIR}")
 target_compile_options(chat_markdown_tests PRIVATE -fobjc-arc)
 target_link_libraries(chat_markdown_tests PRIVATE "-framework Cocoa" "-framework QuartzCore")
 add_test(NAME chat_markdown COMMAND chat_markdown_tests)
+
+add_executable(tidy_tabs_tests "${PROJECT_SOURCE_DIR}/tests/tidy_tabs_tests.mm" tidy_tabs.mm spaces_manager.mm)
+target_include_directories(tidy_tabs_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_options(tidy_tabs_tests PRIVATE -fobjc-arc)
+target_link_libraries(tidy_tabs_tests PRIVATE "-framework Cocoa" "-framework QuartzCore" "-framework WebKit" "-framework ImageIO" "-framework UniformTypeIdentifiers")
+add_test(NAME tidy_tabs COMMAND tidy_tabs_tests)

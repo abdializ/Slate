@@ -7,6 +7,7 @@
 #import "SlatePasswords-Swift.h"
 #import "SlateSearch-Swift.h"
 #import "spaces_manager.h"
+#import "platform/macos/space_icon_picker.h"
 #import "platform/macos/import_dialog.h"
 #import "platform/macos/download_manager.h"
 #import "platform/macos/specs_panel.h"
@@ -1383,11 +1384,8 @@ static const CGFloat kSettingsPadX = 32.0;
     pill.title = [NSString stringWithFormat:@" %@", title];
     pill.font = [NSFont systemFontOfSize:12 weight:isSel ? NSFontWeightSemibold : NSFontWeightRegular];
     pill.contentTintColor = isSel ? NSColor.labelColor : NSColor.secondaryLabelColor;
-    if (@available(macOS 11.0, *)) {
-      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightMedium];
-      pill.image = [[NSImage imageWithSystemSymbolName:sp.symbol accessibilityDescription:title] imageWithSymbolConfiguration:cfg];
-      pill.imagePosition = NSImageLeft;
-    }
+    pill.image = [sp menuIconImageAtPointSize:12.0];
+    pill.imagePosition = NSImageLeft;
     pill.identifier = sp.identifier;
     pill.target = self;
     pill.action = @selector(settingsSpacePillClicked:);
@@ -1411,7 +1409,12 @@ static const CGFloat kSettingsPadX = 32.0;
     SlateSettingsCard* heroCard = [self addCardTo:doc y:y height:78];
     CGFloat hcw = NSWidth(heroCard.bounds);
 
-    NSView* badge = [[NSView alloc] initWithFrame:NSMakeRect(16, 15, 48, 48)];
+    NSButton* badge = [[NSButton alloc] initWithFrame:NSMakeRect(16, 15, 48, 48)];
+    badge.bordered = NO;
+    badge.title = @"";
+    badge.toolTip = @"Click to change Emoji, Icon, or Image";
+    badge.target = self;
+    badge.action = @selector(settingsOpenSpaceIconPicker:);
     badge.wantsLayer = YES;
     badge.layer.cornerRadius = 13.0;
     if (@available(macOS 11.0, *)) badge.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1420,14 +1423,36 @@ static const CGFloat kSettingsPadX = 32.0;
     badge.layer.borderColor = [heroTint colorWithAlphaComponent:0.36].CGColor;
     [heroCard addSubview:badge];
 
-    NSImageView* badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(12, 12, 24, 24)];
-    badgeIcon.imageScaling = NSImageScaleProportionallyDown;
-    if (@available(macOS 11.0, *)) {
-      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium];
-      badgeIcon.image = [[NSImage imageWithSystemSymbolName:selected.symbol accessibilityDescription:selected.name] imageWithSymbolConfiguration:cfg];
+    if ([selected iconKind] == SlateSpaceIconKindEmoji && selected.iconEmoji.length) {
+      NSTextField* emLbl = [NSTextField labelWithString:selected.iconEmoji];
+      emLbl.font = [NSFont systemFontOfSize:24.0];
+      emLbl.alignment = NSTextAlignmentCenter;
+      emLbl.frame = NSMakeRect(0, 10, 48, 28);
+      [badge addSubview:emLbl];
+    } else if ([selected iconKind] == SlateSpaceIconKindImage && selected.iconImageData.length) {
+      NSImageView* badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(10, 10, 28, 28)];
+      badgeIcon.imageScaling = NSImageScaleProportionallyDown;
+      badgeIcon.wantsLayer = YES;
+      badgeIcon.layer.cornerRadius = 6.0;
+      badgeIcon.layer.masksToBounds = YES;
+      badgeIcon.image = [SlateSpacesManager iconImageFromData:selected.iconImageData points:28.0];
+      [badge addSubview:badgeIcon];
+    } else if ([selected iconKind] == SlateSpaceIconKindNone) {
+      NSView* dot = [[NSView alloc] initWithFrame:NSMakeRect(18, 18, 12, 12)];
+      dot.wantsLayer = YES;
+      dot.layer.cornerRadius = 6.0;
+      dot.layer.backgroundColor = heroTint.CGColor;
+      [badge addSubview:dot];
+    } else {
+      NSImageView* badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(12, 12, 24, 24)];
+      badgeIcon.imageScaling = NSImageScaleProportionallyDown;
+      if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium];
+        badgeIcon.image = [[NSImage imageWithSystemSymbolName:selected.symbol accessibilityDescription:selected.name] imageWithSymbolConfiguration:cfg];
+      }
+      badgeIcon.contentTintColor = heroTint;
+      [badge addSubview:badgeIcon];
     }
-    badgeIcon.contentTintColor = heroTint;
-    [badge addSubview:badgeIcon];
 
     NSTextField* heroName = [NSTextField labelWithString:selected.name ?: @"Space"];
     heroName.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
@@ -1505,11 +1530,19 @@ static const CGFloat kSettingsPadX = 32.0;
     [idCard addSubview:_spaceNameField];
     [self addDividerToCard:idCard y:53];
 
-    // Row 2 (54..140): Icon Strip — evenly spaced across full inner card width (zero overflow!)
+    // Row 2 (54..140): Icon Strip + Emoji / Image picker button
     NSTextField* iconLbl = [NSTextField labelWithString:@"Icon"];
     iconLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     iconLbl.frame = NSMakeRect(16, 66, 120, 17);
     [idCard addSubview:iconLbl];
+
+    SlateQuietButton* moreIconsBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(icw - 16 - 118, 62, 118, 24)
+                                                                       title:@"Emoji & Image…"
+                                                                      target:self
+                                                                      action:@selector(settingsOpenSpaceIconPicker:)
+                                                                     primary:NO];
+    moreIconsBtn.autoresizingMask = NSViewMinXMargin;
+    [idCard addSubview:moreIconsBtn];
 
     NSArray<NSString*>* curatedIcons = @[
       @"house", @"briefcase", @"laptopcomputer", @"terminal",
@@ -1521,7 +1554,7 @@ static const CGFloat kSettingsPadX = 32.0;
     const CGFloat iconBtnW = floor((innerW - iconGap * (curatedIcons.count - 1)) / (CGFloat)curatedIcons.count);
     CGFloat ix = 16.0;
     for (NSString* sym in curatedIcons) {
-      BOOL chosen = [selected.symbol isEqualToString:sym];
+      BOOL chosen = ([selected iconKind] == SlateSpaceIconKindSymbol && [selected.symbol isEqualToString:sym]);
       NSButton* ib = [[NSButton alloc] initWithFrame:NSMakeRect(ix, 92, iconBtnW, 32)];
       ib.bordered = NO;
       ib.bezelStyle = NSBezelStyleInline;
@@ -1683,6 +1716,38 @@ static const CGFloat kSettingsPadX = 32.0;
   if (!trimmed.length || !_selectedSpaceId.length) return;
   [self.slateDelegate.spacesManager renameSpace:_selectedSpaceId toName:trimmed];
   [self.slateDelegate refreshSpacesUI];
+}
+
+- (void)settingsOpenSpaceIconPicker:(id)sender {
+  if (!_selectedSpaceId.length) return;
+  SlateSpacesManager* mgr = self.slateDelegate.spacesManager ?: [SlateSpacesManager sharedManager];
+  SlateSpace* sp = [mgr spaceForIdentifier:_selectedSpaceId];
+  NSView* anchor = [sender isKindOfClass:NSView.class] ? (NSView*)sender : self.contentView;
+  if (!sp || !anchor) return;
+  NSString* spaceId = [sp.identifier copy];
+  SlateSpaceIconPicker* picker = [SlateSpaceIconPicker sharedPicker];
+  __weak SlateSettingsPanel* weakSelf = self;
+  picker.onPickEmoji = ^(NSString* emoji) {
+    [mgr setSpaceEmoji:spaceId emoji:emoji];
+    [weakSelf.slateDelegate refreshSpacesUI];
+    [weakSelf renderCurrentPage];
+  };
+  picker.onPickSymbol = ^(NSString* sym) {
+    [mgr setSpaceIcon:spaceId icon:sym];
+    [weakSelf.slateDelegate refreshSpacesUI];
+    [weakSelf renderCurrentPage];
+  };
+  picker.onPickImageData = ^(NSData* pngData) {
+    [mgr setSpaceImageData:spaceId data:pngData];
+    [weakSelf.slateDelegate refreshSpacesUI];
+    [weakSelf renderCurrentPage];
+  };
+  picker.onClearIcon = ^{
+    [mgr clearSpaceIcon:spaceId];
+    [weakSelf.slateDelegate refreshSpacesUI];
+    [weakSelf renderCurrentPage];
+  };
+  [picker showForSpace:sp relativeToView:anchor preferredEdge:NSRectEdgeMaxY];
 }
 
 - (void)settingsSpaceIconClicked:(NSButton*)sender {
@@ -2537,6 +2602,8 @@ static const CGFloat kSettingsPadX = 32.0;
     @[@"⌘ W",     @"Close Tab"],
     @[@"⌘ L",     @"Focus Address Bar"],
     @[@"⇧ ⌘ C",   @"Copy Current URL"],
+    @[@"⌥ ⇧ ⌘ T", @"Tidy Loose Tabs into Groups"],
+    @[@"⌥ ⌘ K",   @"Clean Up Inactive Tabs"],
     @[@"⇧ ↩",     @"Ask Slate AI from Omnibox"],
     @[@"⌘ 1–9",   @"Switch Tab"],
     @[@"⇧ ⌘ S",   @"Toggle Sidebar Tabs"],
