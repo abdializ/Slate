@@ -7254,21 +7254,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.currentAnchor = anchor;
  self.showingCopied = copied;
 
- const CGFloat pad = 16.0; // Ambient shadow bleed margin inside transparent panel.
- const CGFloat pillH = 32.0;
- const CGFloat keySize = 21.0;
- const CGFloat keyGap = 4.0;
+ const CGFloat pad = 12.0; // Ambient shadow bleed margin inside transparent panel.
+ const CGFloat pillH = 21.0;
+ const CGFloat keySize = 14.5;
+ const CGFloat keyGap = 2.5;
 
- NSFont* labelFont = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
- NSString* shownTitle = copied ? @"Copied URL" : (title.length ? title : @"Copy URL");
+ NSFont* labelFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+ NSString* shownTitle = copied ? @"Copied" : (title.length ? title : @"Copy URL");
  const CGFloat textW = ceil([shownTitle sizeWithAttributes:@{NSFontAttributeName: labelFont}].width);
 
  CGFloat pillW = 0.0;
  if(copied) {
-  pillW = 12.0 + 16.0 + 6.0 + textW + 14.0;
+  pillW = 8.0 + 12.0 + 4.5 + textW + 9.0;
  } else {
   const CGFloat keysW = keys.count ? (keys.count * keySize + (keys.count - 1) * keyGap) : 0.0;
-  pillW = 14.0 + textW + (keys.count ? (9.0 + keysW + 8.0) : 14.0);
+  pillW = 9.0 + textW + (keys.count ? (6.0 + keysW + 5.5) : 9.0);
  }
 
  const CGFloat totalW = pillW + pad * 2.0;
@@ -7282,21 +7282,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  pill.wantsLayer = YES;
  pill.layer.cornerRadius = pillH * 0.5;
  if(@available(macOS 11.0, *)) pill.layer.cornerCurve = kCACornerCurveContinuous;
- pill.layer.backgroundColor = [NSColor colorWithSRGBRed:0.935 green:0.937 blue:0.943 alpha:0.98].CGColor;
- pill.layer.borderWidth = 0.75;
- pill.layer.borderColor = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.13].CGColor;
+ pill.layer.backgroundColor = [NSColor colorWithSRGBRed:0.945 green:0.947 blue:0.953 alpha:0.97].CGColor;
+ pill.layer.borderWidth = 0.5;
+ pill.layer.borderColor = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.12].CGColor;
  pill.layer.shadowColor = NSColor.blackColor.CGColor;
- pill.layer.shadowOpacity = 0.16;
- pill.layer.shadowRadius = 8.0;
- pill.layer.shadowOffset = CGSizeMake(0.0, -3.0);
+ pill.layer.shadowOpacity = 0.12;
+ pill.layer.shadowRadius = 5.0;
+ pill.layer.shadowOffset = CGSizeMake(0.0, -2.0);
  [host addSubview:pill];
 
- NSColor* inkColor = [NSColor colorWithSRGBRed:0.08 green:0.09 blue:0.11 alpha:1.0];
+ NSColor* inkColor = [NSColor colorWithSRGBRed:0.10 green:0.11 blue:0.13 alpha:1.0];
 
  if(copied) {
-  NSImageView* checkView = [[NSImageView alloc] initWithFrame:NSMakeRect(12.0, round((pillH - 16.0) * 0.5), 16.0, 16.0)];
+  NSImageView* checkView = [[NSImageView alloc] initWithFrame:NSMakeRect(8.0, round((pillH - 12.0) * 0.5), 12.0, 12.0)];
   if(@available(macOS 11.0, *)) {
-   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:13.0 weight:NSFontWeightSemibold];
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:10.0 weight:NSFontWeightSemibold];
    checkView.image = [[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"Copied"] imageWithSymbolConfiguration:cfg];
   }
   checkView.contentTintColor = [NSColor colorWithSRGBRed:0.13 green:0.66 blue:0.33 alpha:1.0];
@@ -7305,37 +7305,37 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   NSTextField* lbl = [NSTextField labelWithString:shownTitle];
   lbl.font = labelFont;
   lbl.textColor = inkColor;
-  lbl.frame = NSMakeRect(34.0, round((pillH - 17.0) * 0.5), textW + 2.0, 17.0);
+  lbl.frame = NSMakeRect(24.5, round((pillH - 13.0) * 0.5), textW + 2.0, 13.0);
   [pill addSubview:lbl];
  } else {
   NSTextField* lbl = [NSTextField labelWithString:shownTitle];
   lbl.font = labelFont;
   lbl.textColor = inkColor;
-  lbl.frame = NSMakeRect(14.0, round((pillH - 17.0) * 0.5), textW + 2.0, 17.0);
+  lbl.frame = NSMakeRect(9.0, round((pillH - 13.0) * 0.5), textW + 2.0, 13.0);
   [pill addSubview:lbl];
 
-  CGFloat kx = 14.0 + textW + 9.0;
+  CGFloat kx = 9.0 + textW + 6.0;
   const CGFloat ky = round((pillH - keySize) * 0.5);
   for(NSString* k in keys) {
-   // Tactile macOS keycap: darker outer base with 2pt bottom lip + crisp elevated inner face.
+   // Compact tactile macOS keycap: darker base with crisp elevated inner face.
    SlateFlippedTooltipView* capOuter = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(kx, ky, keySize, keySize)];
    capOuter.wantsLayer = YES;
-   capOuter.layer.cornerRadius = 5.5;
+   capOuter.layer.cornerRadius = 3.8;
    if(@available(macOS 11.0, *)) capOuter.layer.cornerCurve = kCACornerCurveContinuous;
-   capOuter.layer.backgroundColor = [NSColor colorWithSRGBRed:0.49 green:0.50 blue:0.53 alpha:1.0].CGColor;
+   capOuter.layer.backgroundColor = [NSColor colorWithSRGBRed:0.54 green:0.55 blue:0.58 alpha:1.0].CGColor;
 
-   SlateFlippedTooltipView* capFace = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(1.0, 1.0, keySize - 2.0, keySize - 3.0)];
+   SlateFlippedTooltipView* capFace = [[SlateFlippedTooltipView alloc] initWithFrame:NSMakeRect(0.75, 0.75, keySize - 1.5, keySize - 2.25)];
    capFace.wantsLayer = YES;
-   capFace.layer.cornerRadius = 4.5;
+   capFace.layer.cornerRadius = 3.0;
    if(@available(macOS 11.0, *)) capFace.layer.cornerCurve = kCACornerCurveContinuous;
-   capFace.layer.backgroundColor = [NSColor colorWithSRGBRed:0.895 green:0.900 blue:0.910 alpha:1.0].CGColor;
+   capFace.layer.backgroundColor = [NSColor colorWithSRGBRed:0.910 green:0.914 blue:0.922 alpha:1.0].CGColor;
    [capOuter addSubview:capFace];
 
    NSTextField* kLbl = [NSTextField labelWithString:k];
    kLbl.alignment = NSTextAlignmentCenter;
-   kLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
+   kLbl.font = [NSFont systemFontOfSize:8.5 weight:NSFontWeightSemibold];
    kLbl.textColor = inkColor;
-   kLbl.frame = NSMakeRect(0.0, 2.0, NSWidth(capFace.bounds), 14.0);
+   kLbl.frame = NSMakeRect(0.0, 1.0, NSWidth(capFace.bounds), 11.0);
    [capFace addSubview:kLbl];
 
    [pill addSubview:capOuter];
@@ -7350,14 +7350,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSRect anchorOnScreen = [parentWin convertRectToScreen:anchorInWin];
 
  CGFloat pillX = round(NSMidX(anchorOnScreen) - pillW * 0.5);
- CGFloat pillY = round(NSMinY(anchorOnScreen) - 6.0 - pillH);
+ // Tuck tightly right below the icon so it hugs the omnibox rim and stays clear of page content.
+ CGFloat pillY = round(NSMinY(anchorOnScreen) + 1.0 - pillH);
 
  NSScreen* screen = parentWin.screen ?: NSScreen.mainScreen;
  if(screen) {
   NSRect vis = NSInsetRect(screen.visibleFrame, 8.0, 8.0);
   if(pillX < NSMinX(vis)) pillX = NSMinX(vis);
   if(pillX + pillW > NSMaxX(vis)) pillX = NSMaxX(vis) - pillW;
-  if(pillY < NSMinY(vis)) pillY = round(NSMaxY(anchorOnScreen) + 6.0);
+  if(pillY < NSMinY(vis)) pillY = round(NSMaxY(anchorOnScreen) + 2.0);
  }
 
  NSRect frame = NSMakeRect(pillX - pad, pillY - pad, totalW, totalH);
@@ -7440,9 +7441,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.imageScaling = NSImageScaleProportionallyDown;
   self.refusesFirstResponder = YES;
   self.wantsLayer = YES;
-  self.layer.cornerRadius = 7.0;
-  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
-  self.layer.masksToBounds = YES;
+  self.layer.backgroundColor = NSColor.clearColor.CGColor;
+  self.layer.masksToBounds = NO;
   self.accessibilityLabel = @"Copy URL";
   [self updateVisuals];
  }
@@ -7458,6 +7458,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   owner:self userInfo:nil];
  [self addTrackingArea:self.trackingArea];
 }
+- (void)applyLiftAnimated:(BOOL)animated {
+ if(!self.layer) return;
+ const BOOL parentFlipped = self.superview ? self.superview.isFlipped : NO;
+ const CGFloat liftY = (self.hovered && !self.copied) ? (parentFlipped ? -1.75 : 1.75) : 0.0;
+ CATransform3D target = CATransform3DMakeTranslation(0.0, liftY, 0.0);
+ [CATransaction begin];
+ if(animated && !ArdiaReduceMotion()) {
+  [CATransaction setAnimationDuration:self.hovered ? 0.11 : 0.09];
+  [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+ } else {
+  [CATransaction setDisableActions:YES];
+ }
+ self.layer.transform = target;
+ [CATransaction commit];
+}
 - (void)updateVisuals {
  NSColor* ink = self.hoverInk ?: NSColor.labelColor;
  NSColor* muted = self.mutedInk ?: NSColor.secondaryLabelColor;
@@ -7466,7 +7481,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightBold];
    self.image = [[NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"Copied URL"] imageWithSymbolConfiguration:cfg];
   } else {
-   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:self.hovered ? NSFontWeightMedium : NSFontWeightRegular];
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:self.hovered ? NSFontWeightMedium : NSFontWeightRegular];
    self.image = [[NSImage imageWithSystemSymbolName:@"link" accessibilityDescription:@"Copy URL"] imageWithSymbolConfiguration:cfg];
   }
  }
@@ -7475,15 +7490,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    ? [NSColor colorWithSRGBRed:0.28 green:0.84 blue:0.48 alpha:1.0]
    : [NSColor colorWithSRGBRed:0.12 green:0.62 blue:0.30 alpha:1.0];
  } else {
-  self.contentTintColor = self.hovered ? ink : [muted colorWithAlphaComponent:0.88];
+  self.contentTintColor = self.hovered ? ink : [muted colorWithAlphaComponent:0.86];
  }
  [CATransaction begin];
  [CATransaction setDisableActions:YES];
- if(self.hovered || self.copied) {
-  self.layer.backgroundColor = [ink colorWithAlphaComponent:self.darkChrome ? 0.13 : 0.08].CGColor;
- } else {
-  self.layer.backgroundColor = NSColor.clearColor.CGColor;
- }
+ self.layer.backgroundColor = NSColor.clearColor.CGColor;
  [CATransaction commit];
 }
 - (void)mouseEntered:(NSEvent*)event {
@@ -7491,6 +7502,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.hidden || !self.enabled) return;
  self.hovered = YES;
  [self updateVisuals];
+ [self applyLiftAnimated:YES];
  const NSUInteger tok = ++self.hoverToken;
  if(self.copied) return;
  __weak SlateCopyUrlButton* weakSelf = self;
@@ -7505,6 +7517,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.hoverToken += 1;
  self.hovered = NO;
  [self updateVisuals];
+ [self applyLiftAnimated:YES];
  if(!self.copied) {
   [[SlateShortcutTooltip sharedTooltip] hideForAnchor:self animated:YES];
  }
@@ -7523,6 +7536,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.hovered = NO;
   [self updateVisuals];
  }
+ [self applyLiftAnimated:NO];
  [[SlateShortcutTooltip sharedTooltip] hideForAnchor:self animated:NO];
 }
 - (void)showCopiedFeedback {
@@ -7530,25 +7544,19 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.hoverToken += 1;
  self.copied = YES;
  [self updateVisuals];
-
- // Subtle tactile press pop on the glyph button.
- if(!ArdiaReduceMotion()) {
-  ArdiaAnimatePressScale(self.layer, 0.90, YES);
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-   ArdiaAnimatePressScale(self.layer, 1.0, NO);
-  });
- }
+ [self applyLiftAnimated:NO];
 
  if(!self.hidden && !self.hiddenOrHasHiddenAncestor && self.window && self.window.isVisible) {
-  [[SlateShortcutTooltip sharedTooltip] showForAnchor:self title:@"Copied URL" keys:nil copied:YES];
+  [[SlateShortcutTooltip sharedTooltip] showForAnchor:self title:@"Copied" keys:nil copied:YES];
  }
 
  __weak SlateCopyUrlButton* weakSelf = self;
- dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
   SlateCopyUrlButton* s = weakSelf;
   if(!s || s.copiedToken != tok) return;
   s.copied = NO;
   [s updateVisuals];
+  [s applyLiftAnimated:YES];
   if(s.hovered && !s.hidden && s.window.isKeyWindow) {
    [[SlateShortcutTooltip sharedTooltip] showForAnchor:s title:@"Copy URL" keys:@[@"⇧", @"⌘", @"C"] copied:NO];
   } else {
@@ -8323,9 +8331,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const CGFloat omniboxWidth=MIN(1100,MAX(180,MIN(width*0.64,width-330)));
  self.omnibox.frame=NSMakeRect((width-omniboxWidth)/2,7,omniboxWidth,kOmniboxHeight);
  self.securityButton.frame=NSMakeRect(13,9,16,18);
- const CGFloat copyW = self.urlCopyButton.hidden ? 0 : 26;
- self.urlCopyButton.frame=NSMakeRect(omniboxWidth-33,round((kOmniboxHeight-26)*0.5),26,26);
- self.address.frame=NSMakeRect(38,4,MAX(40,omniboxWidth-50-(copyW ? 28 : 0)),30);
+ const CGFloat copyW = self.urlCopyButton.hidden ? 0 : 22;
+ self.urlCopyButton.frame=NSMakeRect(omniboxWidth-30,round((kOmniboxHeight-22)*0.5),22,22);
+ self.address.frame=NSMakeRect(38,4,MAX(40,omniboxWidth-50-(copyW ? 24 : 0)),30);
  self.bookmarkButton.frame=NSMakeRect(width-112,14,22,22);
  self.shieldsButton.frame=NSMakeRect(width-80,14,22,22);
  self.downloadButton.frame=NSMakeRect(width-48,14,22,22);
@@ -9800,10 +9808,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.stealthBadge.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
   [self.stealthBadge.heightAnchor constraintEqualToConstant:20],
   self.addressLeading=[self.address.leadingAnchor constraintEqualToAnchor:self.stealthBadge.trailingAnchor constant:6],
-  self.urlCopyButtonTrailing=[self.urlCopyButton.trailingAnchor constraintEqualToAnchor:self.omnibox.trailingAnchor constant:-7],
+  self.urlCopyButtonTrailing=[self.urlCopyButton.trailingAnchor constraintEqualToAnchor:self.omnibox.trailingAnchor constant:-8],
   self.urlCopyButtonWidth=[self.urlCopyButton.widthAnchor constraintEqualToConstant:0],
   [self.urlCopyButton.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
-  [self.urlCopyButton.heightAnchor constraintEqualToConstant:26],
+  [self.urlCopyButton.heightAnchor constraintEqualToConstant:22],
   self.pipButtonTrailing=[self.pipButton.trailingAnchor constraintEqualToAnchor:self.urlCopyButton.leadingAnchor constant:-2],
   self.pipButtonWidth=[self.pipButton.widthAnchor constraintEqualToConstant:0],
   [self.pipButton.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
@@ -12577,7 +12585,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL validUrl = !self.quitting && !self.addressDirty && tab && !tab->url.empty() &&
   tab->url != "about:blank" && tab->url != "about:blank#popup" && !model.closing(tab->id);
  self.urlCopyButton.hidden = !validUrl;
- self.urlCopyButtonWidth.constant = validUrl ? 26.0 : 0.0;
+ self.urlCopyButtonWidth.constant = validUrl ? 22.0 : 0.0;
  self.urlCopyButton.hoverInk = self.barInk ?: NSColor.labelColor;
  self.urlCopyButton.mutedInk = self.barMuted ?: NSColor.secondaryLabelColor;
  self.urlCopyButton.darkChrome = self.barColor ? ColorIsDark(self.barColor) : [self isDarkAppearance];
