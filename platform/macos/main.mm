@@ -97,8 +97,8 @@ constexpr NSTimeInterval kArdiaListSlideDuration  = 0.14; // SIDEBAR_MOTION.list
 constexpr NSTimeInterval kArdiaListFadeDuration   = 0.10; // SIDEBAR_MOTION.listFade
 constexpr NSTimeInterval kArdiaListAppearDuration = 0.14; // SIDEBAR_MOTION.listAppear
 constexpr NSTimeInterval kArdiaFoldDuration       = 0.15; // SIDEBAR_MOTION.fold
-constexpr NSTimeInterval kArdiaHoverInDuration    = 0.05; // hoverFade.show
-constexpr NSTimeInterval kArdiaHoverOutDuration   = 0.20; // hoverFade.hide
+constexpr NSTimeInterval kArdiaHoverInDuration    = 0.035; // hoverFade.show
+constexpr NSTimeInterval kArdiaHoverOutDuration   = 0.065; // hoverFade.hide
 
 static inline BOOL ArdiaReduceMotion(void) {
  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -1008,6 +1008,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property BOOL allowHideIconSidebar;
 @property(strong) NSLayoutConstraint* sidebarFootHeight;
 @property(copy) NSString* hoveredGroupId;
+@property(copy) NSString* hoveredHorizontalGroupId;
 @property(copy) NSString* pendingFoldGroupId;
 @property BOOL suppressNextListMotion;
 @property NSTimeInterval lastSpaceSwipeAt;
@@ -1196,6 +1197,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (NSMenu*)tabStripMenu;
 - (void)tabClusterHover:(BOOL)inside;
 - (void)hoverTab:(TabId)identifier;
+- (void)hoverHorizontalGroup:(NSString*)groupId;
+- (void)syncHorizontalHoverToCurrentMouse;
+- (void)clearAllTabHovers;
 - (void)showExtensions:(id)sender;
 - (void)showShields:(id)sender;
 - (void)toggleBookmark:(id)sender;
@@ -1399,8 +1403,124 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @end
 @interface SlateSidebarTable : NSTableView
 @property(weak) SlateDelegate* owner;
+@property(nonatomic) NSInteger hoveredRow;
+@property(strong) NSTrackingArea* hoverTrack;
+@property(strong) id scrollObserver;
+- (void)clearHoveredRow;
+- (void)syncHoveredRowToCurrentMouse;
 @end
 @implementation SlateSidebarTable
+- (instancetype)initWithFrame:(NSRect)frameRect {
+ if(self = [super initWithFrame:frameRect]) {
+  _hoveredRow = -1;
+ }
+ return self;
+}
+- (void)dealloc {
+ if(self.scrollObserver) {
+  [NSNotificationCenter.defaultCenter removeObserver:self.scrollObserver];
+  self.scrollObserver = nil;
+ }
+}
+- (void)viewDidMoveToSuperview {
+ [super viewDidMoveToSuperview];
+ if(self.scrollObserver) {
+  [NSNotificationCenter.defaultCenter removeObserver:self.scrollObserver];
+  self.scrollObserver = nil;
+ }
+ NSClipView* clip = self.enclosingScrollView.contentView;
+ if(clip) {
+  clip.postsBoundsChangedNotifications = YES;
+  __weak SlateSidebarTable* weakSelf = self;
+  self.scrollObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSViewBoundsDidChangeNotification
+                                                                        object:clip
+                                                                         queue:NSOperationQueue.mainQueue
+                                                                    usingBlock:^(NSNotification* note) {
+   (void)note;
+   [weakSelf syncHoveredRowToCurrentMouse];
+  }];
+ }
+}
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.hoverTrack) [self removeTrackingArea:self.hoverTrack];
+ self.hoverTrack = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.hoverTrack];
+}
+- (void)applyHoveredState:(BOOL)hovered toRow:(NSInteger)row animated:(BOOL)animated {
+ if(row < 0 || row >= self.numberOfRows) return;
+ NSTableRowView* rv = [self rowViewAtRow:row makeIfNecessary:NO];
+ if(rv && [rv respondsToSelector:@selector(setRowHovered:animated:)]) {
+  ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(rv, @selector(setRowHovered:animated:), hovered, animated);
+ }
+}
+- (void)clearHoveredRow {
+ const NSInteger oldRow = self.hoveredRow;
+ self.hoveredRow = -1;
+ if(oldRow >= 0) [self applyHoveredState:NO toRow:oldRow animated:NO];
+ // Defensive sweep: guarantee zero lingering gray outlines on any visible row.
+ const NSRange vis = [self rowsInRect:self.visibleRect];
+ for(NSInteger r = vis.location; r < (NSInteger)NSMaxRange(vis); ++r) {
+  [self applyHoveredState:NO toRow:r animated:NO];
+ }
+ if(self.owner) [self.owner updateSidebarGroupHover:nil];
+}
+- (void)updateHoveredRowAtWindowPoint:(NSPoint)winPt {
+ if(!self.window || self.hidden || self.hiddenOrHasHiddenAncestor) {
+  [self clearHoveredRow];
+  return;
+ }
+ const NSPoint local = [self convertPoint:winPt fromView:nil];
+ const NSInteger nextRow = NSPointInRect(local, self.visibleRect) ? [self rowAtPoint:local] : -1;
+ if(nextRow == self.hoveredRow) return;
+ const NSInteger prevRow = self.hoveredRow;
+ self.hoveredRow = nextRow;
+ if(prevRow >= 0) [self applyHoveredState:NO toRow:prevRow animated:NO];
+ NSString* nextGroupId = nil;
+ if(nextRow >= 0 && nextRow < self.numberOfRows) {
+  [self applyHoveredState:YES toRow:nextRow animated:YES];
+  NSTableRowView* rv = [self rowViewAtRow:nextRow makeIfNecessary:NO];
+  if(rv && [rv respondsToSelector:@selector(containerGroupId)]) {
+   nextGroupId = ((NSString* (*)(id, SEL))objc_msgSend)(rv, @selector(containerGroupId));
+  }
+ }
+ if(self.owner) [self.owner updateSidebarGroupHover:nextGroupId];
+}
+- (void)syncHoveredRowToCurrentMouse {
+ if(!self.window || !self.window.isVisible || self.hidden || self.hiddenOrHasHiddenAncestor) {
+  [self clearHoveredRow];
+  return;
+ }
+ const NSPoint screenPt = NSEvent.mouseLocation;
+ if(!NSPointInRect(screenPt, self.window.frame)) {
+  [self clearHoveredRow];
+  return;
+ }
+ const NSPoint winPt = [self.window convertPointFromScreen:screenPt];
+ [self updateHoveredRowAtWindowPoint:winPt];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ [self updateHoveredRowAtWindowPoint:event.locationInWindow];
+}
+- (void)mouseMoved:(NSEvent*)event {
+ [self updateHoveredRowAtWindowPoint:event.locationInWindow];
+}
+- (void)mouseExited:(NSEvent*)event {
+ (void)event;
+ [self clearHoveredRow];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ [self clearHoveredRow];
+}
+- (void)reloadData {
+ [self clearHoveredRow];
+ [super reloadData];
+ __weak SlateSidebarTable* weakSelf = self;
+ dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf syncHoveredRowToCurrentMouse]; });
+}
 - (void)mouseDown:(NSEvent*)event {
  const NSPoint startLocal = [self convertPoint:event.locationInWindow fromView:nil];
  const NSInteger startRow = [self rowAtPoint:startLocal];
@@ -1409,6 +1529,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
   [super mouseDown:event];
   return;
  }
+ [self clearHoveredRow];
  SlateDelegate* delegate = self.owner;
  NSWindow* dragWindow = self.window;
  const NSPoint startScreen = [dragWindow convertPointToScreen:event.locationInWindow];
@@ -1548,6 +1669,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)applySelected:(BOOL)selected filled:(BOOL)filled title:(NSString*)title;
 - (void)applyFilled:(BOOL)filled title:(NSString*)title;
 - (void)updateTabShape;
+- (void)setHoverVisual:(BOOL)hovered;
 - (void)animateInactiveHover;
 - (void)animateClose:(void(^)(void))completion;
 @end
@@ -1739,7 +1861,11 @@ typedef NS_ENUM(NSInteger, SlateNavMotion) { SlateNavMotionNone=0, SlateNavMotio
  [super updateTrackingAreas];
  for(NSTrackingArea* a in [self.trackingAreas copy]) [self removeTrackingArea:a];
  [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect owner:self userInfo:nil]];
+  options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ self.layer.backgroundColor=NSColor.clearColor.CGColor;
 }
 - (void)mouseEntered:(NSEvent*)event {
  NSColor* ink=self.hoverInk ?: NSColor.labelColor;
@@ -1837,32 +1963,38 @@ typedef NS_ENUM(NSInteger, SlateNavMotion) { SlateNavMotionNone=0, SlateNavMotio
 @implementation SlateTabPill
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
-- (void)updateTrackingAreas {
- [super updateTrackingAreas];
- for(NSTrackingArea* area in [self.trackingAreas copy]) [self removeTrackingArea:area];
- [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect
-  owner:self userInfo:nil]];
-}
-- (void)mouseEntered:(NSEvent*)event {
- self.hovered=YES;
- if(!self.selectedTab) [self animateInactiveHover];
+- (void)setHoverVisual:(BOOL)hovered {
+ if(self.hovered == hovered) return;
+ self.hovered = hovered;
+ SlateDelegate* delegate=[self.target isKindOfClass:SlateDelegate.class] ? (SlateDelegate*)self.target : nil;
+ const BOOL regularTabs = (delegate && delegate.tabStyle == 1);
  if(self.closeButton) {
-  SlateDelegate* delegate=[self.target isKindOfClass:SlateDelegate.class] ? (SlateDelegate*)self.target : nil;
-  const BOOL regularTabs = (delegate && delegate.tabStyle == 1);
   self.closeButton.hidden = regularTabs ? (!self.selectedTab && !self.hovered) : !(self.expanded && (self.hovered || self.selectedTab));
-  [self layoutTabSubviews];
+  if(!hovered) self.closeButton.layer.backgroundColor = NSColor.clearColor.CGColor;
  }
-}
-- (void)mouseExited:(NSEvent*)event {
- self.hovered=NO;
- if(!self.selectedTab) [self animateInactiveHover];
- if(self.closeButton) {
-  SlateDelegate* delegate=[self.target isKindOfClass:SlateDelegate.class] ? (SlateDelegate*)self.target : nil;
-  const BOOL regularTabs = (delegate && delegate.tabStyle == 1);
-  self.closeButton.hidden = regularTabs ? (!self.selectedTab && !self.hovered) : !(self.expanded && (self.hovered || self.selectedTab));
-  [self layoutTabSubviews];
+ if(!self.selectedTab) {
+  const BOOL isDark = delegate ? [delegate isDarkAppearance] : YES;
+  NSColor* chromeBg = delegate.window.backgroundColor
+   ?: (isDark ? [NSColor colorWithCalibratedWhite:0.18 alpha:1.0] : [NSColor colorWithCalibratedWhite:0.93 alpha:1.0]);
+  const BOOL chromeIsDark = ColorIsDark(chromeBg);
+  const BOOL inActiveSplit = (delegate && [delegate tabInVisibleSplit:self.tabId]);
+  if(inActiveSplit) {
+   const BOOL activeDark = delegate.barColor ? ColorIsDark(delegate.barColor) : isDark;
+   self.titleLabel.textColor = activeDark
+    ? [NSColor colorWithCalibratedWhite:0.96 alpha:hovered ? 0.90 : 0.68]
+    : [NSColor colorWithCalibratedWhite:0.11 alpha:hovered ? 0.90 : 0.68];
+  } else {
+   self.titleLabel.textColor = chromeIsDark
+    ? [NSColor colorWithCalibratedWhite:0.96 alpha:hovered ? 0.98 : 0.82]
+    : [NSColor colorWithCalibratedWhite:0.11 alpha:hovered ? 0.95 : 0.78];
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  [self updateTabShape];
+  [CATransaction commit];
+  [self.layer removeAnimationForKey:@"inactiveHover"];
  }
+ [self layoutTabSubviews];
 }
 - (NSView*)hitTest:(NSPoint)point {
  if(self.hidden || self.alphaValue<0.05) return nil;
@@ -1990,6 +2122,7 @@ typedef NS_ENUM(NSInteger, SlateNavMotion) { SlateNavMotionNone=0, SlateNavMotio
   }
  }
  [delegate hideSplitDrag];
+ [delegate syncHorizontalHoverToCurrentMouse];
 }
 - (NSMenu*)menuForEvent:(NSEvent*)event {
  SlateDelegate* delegate=(SlateDelegate*)self.target;
@@ -2405,23 +2538,13 @@ static NSColor* SlateHorizontalGroupInk(NSColor* tint, BOOL chromeIsDark) {
  if(self.renaming && !self.renameBox.hidden) return [super hitTest:point];
  return NSPointInRect(point, self.frame) ? self : nil;
 }
-- (void)updateTrackingAreas {
- [super updateTrackingAreas];
- if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
- self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
-  owner:self userInfo:nil];
- [self addTrackingArea:self.trackingArea];
-}
-- (void)mouseEntered:(NSEvent*)event {
- (void)event;
- self.hovered = YES;
+- (void)setGroupHovered:(BOOL)hovered {
+ if(self.hovered == hovered) return;
+ self.hovered = hovered;
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
  [self updateStyle];
-}
-- (void)mouseExited:(NSEvent*)event {
- (void)event;
- self.hovered = NO;
- [self updateStyle];
+ [CATransaction commit];
 }
 - (BOOL)chromeIsDark {
  BOOL isDark = self.owner ? [self.owner isDarkAppearance] : YES;
@@ -2861,16 +2984,26 @@ NSView* SplitChild(NSView* parent, NSString* identifier) {
  [super updateTrackingAreas];
  for(NSTrackingArea* area in [self.trackingAreas copy]) [self removeTrackingArea:area];
  [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited|NSTrackingMouseMoved|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect
+  options:NSTrackingMouseEnteredAndExited|NSTrackingMouseMoved|NSTrackingActiveAlways|NSTrackingInVisibleRect
   owner:self userInfo:nil]];
 }
 - (TabId)tabIdAtPoint:(NSPoint)point {
  for(NSView* view in self.owner.tabPills.arrangedSubviews) {
+  if(![view isKindOfClass:SlateTabPill.class]) continue;
   SlateTabPill* pill=(SlateTabPill*)view;
   NSRect frame=[self convertRect:pill.frame fromView:pill.superview];
-  if(NSPointInRect(point,NSInsetRect(frame,-4,-8))) return pill.tabId;
+  if(NSPointInRect(point,NSInsetRect(frame,0,-6))) return pill.tabId;
  }
  return 0;
+}
+- (NSString*)groupIdAtPoint:(NSPoint)point {
+ for(NSView* view in self.owner.tabPills.arrangedSubviews) {
+  if(![view isKindOfClass:SlateTabGroupPill.class]) continue;
+  SlateTabGroupPill* gPill=(SlateTabGroupPill*)view;
+  NSRect frame=[self convertRect:gPill.frame fromView:gPill.superview];
+  if(NSPointInRect(point,NSInsetRect(frame,0,-6))) return gPill.groupId;
+ }
+ return nil;
 }
 - (void)mouseDown:(NSEvent*)event {
  NSPoint point=[self convertPoint:event.locationInWindow fromView:nil];
@@ -2903,9 +3036,21 @@ NSView* SplitChild(NSView* parent, NSString* identifier) {
  return [self.owner tabMenuForTab:hit];
 }
 - (void)mouseEntered:(NSEvent*)event { [self.owner tabClusterHover:YES]; [self mouseMoved:event]; }
-- (void)mouseExited:(NSEvent*)event { [self.owner tabClusterHover:NO]; }
+- (void)mouseExited:(NSEvent*)event {
+ (void)event;
+ [self.owner hoverTab:0];
+ [self.owner hoverHorizontalGroup:nil];
+ [self.owner tabClusterHover:NO];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ [self.owner hoverTab:0];
+ [self.owner hoverHorizontalGroup:nil];
+}
 - (void)mouseMoved:(NSEvent*)event {
- [self.owner hoverTab:[self tabIdAtPoint:[self convertPoint:event.locationInWindow fromView:nil]]];
+ const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+ [self.owner hoverTab:[self tabIdAtPoint:pt]];
+ [self.owner hoverHorizontalGroup:[self groupIdAtPoint:pt]];
 }
 - (void)otherMouseDown:(NSEvent*)event {
  if(event.buttonNumber==2) {
@@ -3011,9 +3156,14 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  [super updateTrackingAreas];
  if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
  self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
   owner:self userInfo:nil];
  [self addTrackingArea:self.trackingArea];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ self.hovered = NO;
+ [self updateLayer];
 }
 - (void)mouseEntered:(NSEvent*)event {
  self.hovered = YES;
@@ -3099,22 +3249,6 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  }
  // Route favicon and title drags through the row's drag-aware mouse handler.
  return self;
-}
-- (void)updateTrackingAreas {
- [super updateTrackingAreas];
- if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
- self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
-  owner:self userInfo:nil];
- [self addTrackingArea:self.trackingArea];
-}
-- (void)mouseEntered:(NSEvent*)event {
- self.hovering = YES;
- [self updateLayoutForHover];
-}
-- (void)mouseExited:(NSEvent*)event {
- self.hovering = NO;
- [self updateLayoutForHover];
 }
 - (void)mouseDown:(NSEvent*)event {
  if(self.owner && self.tabId && self.superview)
@@ -3222,6 +3356,10 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
   self.closeButton.frame = NSMakeRect(rightOffset, round((rowH - 16.0) / 2.0), 16.0, 16.0);
   rightOffset -= 21.0;
  } else {
+  if(self.closeButton.hovered) {
+   self.closeButton.hovered = NO;
+   [self.closeButton updateLayer];
+  }
   self.closeButton.hidden = YES;
  }
 
@@ -3277,6 +3415,7 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
 @property(strong) CALayer* groupBorderTop;
 @property(strong) CALayer* groupBorderBottom;
 @property(strong) CALayer* pillLayer;
+- (void)setRowHovered:(BOOL)hovered animated:(BOOL)animated;
 @end
 
 @implementation SlateCapsuleRow
@@ -3294,43 +3433,31 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  }
  return self;
 }
-- (void)updateTrackingAreas {
- [super updateTrackingAreas];
- if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
- self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
-  owner:self userInfo:nil];
- [self addTrackingArea:self.trackingArea];
+- (void)prepareForReuse {
+ [super prepareForReuse];
+ [self setRowHovered:NO animated:NO];
 }
-- (void)mouseEntered:(NSEvent*)event {
- self.hovered = YES;
- self.hoverTransitioning = YES;
- if(self.owner && self.containerGroupId.length) [self.owner updateSidebarGroupHover:self.containerGroupId];
- [self updateLayer];
- self.hoverTransitioning = NO;
+- (void)setRowHovered:(BOOL)hovered animated:(BOOL)animated {
+ const BOOL rowChanged = (self.hovered != hovered);
+ if(rowChanged) {
+  self.hovered = hovered;
+  self.hoverTransitioning = animated;
+  [self updateLayer];
+  self.hoverTransitioning = NO;
+ } else if(hovered) {
+  return;
+ }
  for(NSView* sub in self.subviews) {
   if([sub isKindOfClass:SlateSideRowCell.class]) {
-   [(SlateSideRowCell*)sub setHovering:YES];
-   [(SlateSideRowCell*)sub updateLayoutForHover];
+   SlateSideRowCell* cell = (SlateSideRowCell*)sub;
+   if(cell.hovering != hovered) {
+    cell.hovering = hovered;
+    [cell updateLayoutForHover];
+   }
   } else if([sub respondsToSelector:@selector(setHeaderHovering:)]) {
-   [(id)sub performSelector:@selector(setHeaderHovering:) withObject:@YES];
-  }
- }
-}
-- (void)mouseExited:(NSEvent*)event {
- self.hovered = NO;
- self.hoverTransitioning = YES;
- if(self.owner && self.containerGroupId.length && [self.owner.hoveredGroupId isEqualToString:self.containerGroupId]) {
-  [self.owner updateSidebarGroupHover:nil];
- }
- [self updateLayer];
- self.hoverTransitioning = NO;
- for(NSView* sub in self.subviews) {
-  if([sub isKindOfClass:SlateSideRowCell.class]) {
-   [(SlateSideRowCell*)sub setHovering:NO];
-   [(SlateSideRowCell*)sub updateLayoutForHover];
-  } else if([sub respondsToSelector:@selector(setHeaderHovering:)]) {
-   [(id)sub performSelector:@selector(setHeaderHovering:) withObject:@NO];
+   [(id)sub performSelector:@selector(setHeaderHovering:) withObject:@(hovered)];
+  } else if([sub respondsToSelector:@selector(setAddRowHovered:animated:)]) {
+   ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(sub, @selector(setAddRowHovered:animated:), hovered, animated);
   }
  }
 }
@@ -3408,6 +3535,10 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  [CATransaction begin];
  const BOOL animateHover = self.hoverTransitioning && !ArdiaReduceMotion();
  [CATransaction setDisableActions:!animateHover];
+ if(!animateHover) {
+  [self.pillLayer removeAllAnimations];
+  [self.groupLayer removeAllAnimations];
+ }
  if(animateHover) {
   [CATransaction setAnimationDuration:self.hovered ? kArdiaHoverInDuration : kArdiaHoverOutDuration];
   [CATransaction setAnimationTimingFunction:ArdiaCurveHoverFade()];
@@ -3595,11 +3726,14 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
 @property(weak) SlateDelegate* owner;
 @property(strong) NSMutableArray<SlatePinSquare*>* squares;
 @property(strong) NSLayoutConstraint* heightConstraint;
+@property(strong) NSTrackingArea* hoverTrack;
+@property(weak) SlatePinSquare* hoveredSquare;
 @property std::vector<TabId> pinnedIds;
 - (void)rebuildWithTabs:(const std::vector<slate::Tab>&)tabs selectedId:(TabId)selectedId;
 - (void)updateLayoutForWidth:(CGFloat)width;
 - (void)handleDragFromSquare:(SlatePinSquare*)square atPoint:(NSPoint)pt;
 - (void)finishDrag;
+- (void)clearHoveredSquare;
 @end
 
 static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, int& outCols, CGFloat& outTileW, CGFloat& outTileH, CGFloat& outGap) {
@@ -3642,22 +3776,6 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 - (BOOL)isFlipped { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
-- (void)updateTrackingAreas {
- [super updateTrackingAreas];
- if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
- self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
-  owner:self userInfo:nil];
- [self addTrackingArea:self.trackingArea];
-}
-- (void)mouseEntered:(NSEvent*)event {
- self.hovered = YES;
- [self updateStyleAnimated:YES];
-}
-- (void)mouseExited:(NSEvent*)event {
- self.hovered = NO;
- [self updateStyleAnimated:YES];
-}
 - (void)mouseDown:(NSEvent*)event {
  self.dragStarted = NO;
  self.pressed = YES;
@@ -3832,6 +3950,53 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.hoverTrack) [self removeTrackingArea:self.hoverTrack];
+ self.hoverTrack = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.hoverTrack];
+}
+- (void)clearHoveredSquare {
+ if(self.hoveredSquare) {
+  SlatePinSquare* prev = self.hoveredSquare;
+  self.hoveredSquare = nil;
+  if(prev.hovered) {
+   prev.hovered = NO;
+   [prev updateStyleAnimated:NO];
+  }
+ }
+ for(SlatePinSquare* sq in self.squares) {
+  if(sq.hovered) {
+   sq.hovered = NO;
+   [sq updateStyleAnimated:NO];
+  }
+ }
+}
+- (void)updateHoveredSquareAtWindowPoint:(NSPoint)winPt {
+ const NSPoint pt = [self convertPoint:winPt fromView:nil];
+ SlatePinSquare* hit = nil;
+ if(NSPointInRect(pt, self.bounds)) {
+  for(SlatePinSquare* sq in self.squares) {
+   if(!sq.hidden && NSPointInRect(pt, sq.frame)) { hit = sq; break; }
+  }
+ }
+ if(hit == self.hoveredSquare) return;
+ if(self.hoveredSquare) {
+  self.hoveredSquare.hovered = NO;
+  [self.hoveredSquare updateStyleAnimated:NO];
+ }
+ self.hoveredSquare = hit;
+ if(hit) {
+  hit.hovered = YES;
+  [hit updateStyleAnimated:YES];
+ }
+}
+- (void)mouseEntered:(NSEvent*)event { [self updateHoveredSquareAtWindowPoint:event.locationInWindow]; }
+- (void)mouseMoved:(NSEvent*)event { [self updateHoveredSquareAtWindowPoint:event.locationInWindow]; }
+- (void)mouseExited:(NSEvent*)event { (void)event; [self clearHoveredSquare]; }
+- (void)viewDidHide { [super viewDidHide]; [self clearHoveredSquare]; }
 - (void)rebuildWithTabs:(const std::vector<slate::Tab>&)tabs selectedId:(TabId)selectedId {
  std::unordered_map<TabId, NSRect> prevFrames;
  for(SlatePinSquare* sq in self.squares) {
@@ -4108,15 +4273,17 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  [super updateTrackingAreas];
  if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
  self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
   owner:self userInfo:nil];
  [self addTrackingArea:self.trackingArea];
 }
 - (void)mouseEntered:(NSEvent*)event {
+ (void)event;
  self.hovered = YES;
  [self updateStyleAnimated:YES];
 }
 - (void)mouseExited:(NSEvent*)event {
+ (void)event;
  self.hovered = NO;
  [self updateStyleAnimated:YES];
 }
@@ -5338,25 +5505,12 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
-- (void)updateTrackingAreas {
- [super updateTrackingAreas];
- if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
- self.trackingArea=[[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
-  owner:self userInfo:nil];
- [self addTrackingArea:self.trackingArea];
-}
-- (void)mouseEntered:(NSEvent*)event {
- self.hovered=YES;
- self.hoverTransitioning=YES;
+- (void)setAddRowHovered:(BOOL)hovered animated:(BOOL)animated {
+ if(self.hovered == hovered) return;
+ self.hovered = hovered;
+ self.hoverTransitioning = animated;
  [self updateLayer];
- self.hoverTransitioning=NO;
-}
-- (void)mouseExited:(NSEvent*)event {
- self.hovered=NO;
- self.hoverTransitioning=YES;
- [self updateLayer];
- self.hoverTransitioning=NO;
+ self.hoverTransitioning = NO;
 }
 - (void)mouseDown:(NSEvent*)event {
  ArdiaAnimatePressScale(self.layer, 0.975, YES);
@@ -12965,6 +13119,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)windowDidResignKey:(NSNotification*)notification {
  (void)notification;
+ [self clearAllTabHovers];
 }
 - (void)windowDidBecomeKey:(NSNotification*)notification {
  [self.zoomIndicator dismiss];
@@ -14587,19 +14742,112 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   self.tabClusterHot=YES;
   [self setPlusVisible:YES];
  } else {
-  [self performSelector:@selector(hideTabChrome) withObject:nil afterDelay:0.22];
+  [self hoverTab:0];
+  [self hoverHorizontalGroup:nil];
+  [self performSelector:@selector(hideTabChrome) withObject:nil afterDelay:0.12];
  }
 }
 - (void)hideTabChrome {
  self.tabClusterHot=NO;
- self.hoveredTabId=0;
+ [self hoverTab:0];
+ [self hoverHorizontalGroup:nil];
  [self setPlusVisible:NO];
- [self applyHoverExpansion];
+}
+- (void)syncHorizontalHoverToCurrentMouse {
+ if(!self.tabCluster || !self.window || !self.window.isVisible || self.tabCluster.hidden || self.tabCluster.hiddenOrHasHiddenAncestor) {
+  [self hoverTab:0];
+  [self hoverHorizontalGroup:nil];
+  return;
+ }
+ const NSPoint screenPt = NSEvent.mouseLocation;
+ if(!NSPointInRect(screenPt, self.window.frame)) {
+  [self hoverTab:0];
+  [self hoverHorizontalGroup:nil];
+  return;
+ }
+ const NSPoint winPt = [self.window convertPointFromScreen:screenPt];
+ const NSPoint pt = [self.tabCluster convertPoint:winPt fromView:nil];
+ if(!NSPointInRect(pt, self.tabCluster.bounds) || ![self.tabCluster isKindOfClass:SlateTabCluster.class]) {
+  [self hoverTab:0];
+  [self hoverHorizontalGroup:nil];
+  return;
+ }
+ SlateTabCluster* cluster = (SlateTabCluster*)self.tabCluster;
+ [self hoverTab:[cluster tabIdAtPoint:pt]];
+ [self hoverHorizontalGroup:[cluster groupIdAtPoint:pt]];
+}
+- (void)clearAllTabHovers {
+ if([self.tabList isKindOfClass:SlateSidebarTable.class]) {
+  [(SlateSidebarTable*)self.tabList clearHoveredRow];
+ }
+ if(self.pinnedGrid) [self.pinnedGrid clearHoveredSquare];
+ [self hoverTab:0];
+ [self hoverHorizontalGroup:nil];
+}
+- (void)hoverHorizontalGroup:(NSString*)groupId {
+ if((!self.hoveredHorizontalGroupId && !groupId) || [self.hoveredHorizontalGroupId isEqualToString:groupId]) return;
+ self.hoveredHorizontalGroupId = groupId;
+ if(!self.tabPills) return;
+ for(NSView* view in self.tabPills.arrangedSubviews) {
+  if(![view isKindOfClass:SlateTabGroupPill.class]) continue;
+  SlateTabGroupPill* gPill = (SlateTabGroupPill*)view;
+  const BOOL hot = groupId.length && [gPill.groupId isEqualToString:groupId];
+  [gPill setGroupHovered:hot];
+ }
 }
 - (void)hoverTab:(TabId)identifier {
  if(self.hoveredTabId==identifier) return;
+ const TabId prevId = self.hoveredTabId;
  self.hoveredTabId=identifier;
- [self applyHoverExpansion];
+ if(![self stripRevealed] || !self.tabPills) return;
+
+ const BOOL regularTabs = (self.tabStyle == 1);
+ BOOL needsWidthRelayout = NO;
+
+ if(!regularTabs) {
+  auto isAlwaysFilled = [&](TabId tid) -> BOOL {
+   if(!tid) return YES;
+   const auto* t = model.find(tid);
+   if(!t) return YES;
+   return t->selected || workspace.member(tid) || TabHasMedia(*t) || [self tabIsAudible:tid];
+  };
+  if((prevId && !isAlwaysFilled(prevId)) || (identifier && !isAlwaysFilled(identifier))) {
+   needsWidthRelayout = YES;
+  }
+ }
+
+ if(!needsWidthRelayout) {
+  // O(1) instant hover update: touch ONLY the previous and next tab pills (0ms lag, zero full-strip rebuild).
+  for(NSView* view in self.tabPills.arrangedSubviews) {
+   if(![view isKindOfClass:SlateTabPill.class]) continue;
+   SlateTabPill* pill = (SlateTabPill*)view;
+   if(pill.tabId == identifier) {
+    [pill setHoverVisual:YES];
+   } else if(pill.tabId == prevId || pill.hovered) {
+    [pill setHoverVisual:NO];
+   }
+  }
+  return;
+ }
+
+ // Compact Pill mode expansion/collapse: update only the affected pills + relayout widths cleanly.
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ for(NSView* view in self.tabPills.arrangedSubviews) {
+  if(![view isKindOfClass:SlateTabPill.class]) continue;
+  SlateTabPill* pill = (SlateTabPill*)view;
+  if(pill.tabId == identifier || pill.tabId == prevId || pill.hovered) {
+   const auto* tab = model.find(pill.tabId);
+   if(!tab) continue;
+   const BOOL hovered = (pill.tabId == identifier);
+   const BOOL filled = tab->selected || hovered || workspace.member(tab->id) || TabHasMedia(*tab) || [self tabIsAudible:tab->id];
+   NSString* title = filled ? (hovered && !tab->selected ? TabPeekLabel(*tab, YES) : TabLabel(*tab)) : @"";
+   [pill applySelected:tab->selected filled:filled hovered:hovered title:title incognito:tab->incognito];
+  }
+ }
+ [self layoutTabPillsWithAvailableWidth:[self availableTabStripWidth]];
+ [self updateSplitTabShape];
+ [CATransaction commit];
 }
 - (void)updateSplitTabShape {
  if(!self.tabPills) return;

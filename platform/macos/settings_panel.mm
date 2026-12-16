@@ -72,7 +72,8 @@
   return self;
 }
 - (void)updateLayer {
-  self.layer.backgroundColor = [NSColor.separatorColor colorWithAlphaComponent:0.42].CGColor;
+  BOOL dark = [self.effectiveAppearance.name containsString:@"Dark"];
+  self.layer.backgroundColor = [NSColor.separatorColor colorWithAlphaComponent:dark ? 0.36 : 0.30].CGColor;
 }
 - (BOOL)wantsUpdateLayer { return YES; }
 @end
@@ -84,7 +85,7 @@
 - (instancetype)initWithFrame:(NSRect)frameRect {
   if (self = [super initWithFrame:frameRect]) {
     self.wantsLayer = YES;
-    self.layer.cornerRadius = 11.0;
+    self.layer.cornerRadius = 12.0;
     if (@available(macOS 11.0, *)) {
       self.layer.cornerCurve = kCACornerCurveContinuous;
     }
@@ -95,14 +96,15 @@
 - (BOOL)wantsUpdateLayer { return YES; }
 - (void)updateLayer {
   BOOL dark = [self.effectiveAppearance.name containsString:@"Dark"];
-  self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.045 : 0.026].CGColor;
-  self.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:dark ? 0.45 : 0.35].CGColor;
+  self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.042 : 0.022].CGColor;
+  self.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:dark ? 0.38 : 0.28].CGColor;
 }
 @end
 
 @interface SlateQuietButton : NSButton
 @property (nonatomic, assign) BOOL hovered;
 @property (nonatomic, assign) BOOL primary;
+@property (nonatomic, assign) BOOL destructive;
 @end
 @implementation SlateQuietButton
 - (instancetype)initWithFrame:(NSRect)frameRect title:(NSString*)title target:(id)target action:(SEL)action primary:(BOOL)primary {
@@ -115,70 +117,9 @@
     self.bezelStyle = NSBezelStyleRegularSquare;
     self.font = [NSFont systemFontOfSize:12 weight:primary ? NSFontWeightMedium : NSFontWeightRegular];
     self.wantsLayer = YES;
-    self.layer.cornerRadius = 7.0;
+    self.layer.cornerRadius = 7.5;
     if (@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
     self.layer.borderWidth = 1.0;
-    [self syncStyle];
-  }
-  return self;
-}
-- (void)updateTrackingAreas {
-  [super updateTrackingAreas];
-  for (NSTrackingArea* a in [self.trackingAreas copy]) [self removeTrackingArea:a];
-  [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
-                                                     options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
-                                                       owner:self
-                                                    userInfo:nil]];
-}
-- (void)mouseEntered:(NSEvent*)event { _hovered = YES; [self syncStyle]; }
-- (void)mouseExited:(NSEvent*)event { _hovered = NO; [self syncStyle]; }
-- (void)setEnabled:(BOOL)enabled { [super setEnabled:enabled]; [self syncStyle]; }
-- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; [self syncStyle]; }
-- (void)syncStyle {
-  [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-    CGFloat alpha = self.enabled ? 1.0 : 0.45;
-    if (_primary) {
-      NSColor* bg = [NSColor.labelColor colorWithAlphaComponent:_hovered ? 0.88 : 0.96];
-      self.layer.backgroundColor = [bg colorWithAlphaComponent:bg.alphaComponent * alpha].CGColor;
-      self.layer.borderColor = NSColor.clearColor.CGColor;
-      NSColor* fg = [NSColor.windowBackgroundColor colorWithAlphaComponent:alpha];
-      self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
-        NSFontAttributeName: self.font,
-        NSForegroundColorAttributeName: fg
-      }];
-    } else {
-      CGFloat fill = _hovered ? 0.085 : 0.04;
-      self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:fill].CGColor;
-      self.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.55].CGColor;
-      NSColor* fg = [NSColor.labelColor colorWithAlphaComponent:alpha];
-      self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
-        NSFontAttributeName: self.font,
-        NSForegroundColorAttributeName: fg
-      }];
-    }
-  }];
-}
-@end
-
-@interface SlateSettingsRailButton : NSButton
-@property (nonatomic, assign) BOOL selectedItem;
-@property (nonatomic, assign) BOOL hovered;
-@property (nonatomic, copy) NSString* iconName;
-@property (nonatomic, copy) NSString* itemTitle;
-@end
-@implementation SlateSettingsRailButton
-- (instancetype)initWithFrame:(NSRect)frameRect pageId:(NSString*)pageId title:(NSString*)title icon:(NSString*)icon {
-  if (self = [super initWithFrame:frameRect]) {
-    self.identifier = pageId;
-    _itemTitle = [title copy];
-    _iconName = [icon copy];
-    self.bordered = NO;
-    self.bezelStyle = NSBezelStyleInline;
-    self.alignment = NSTextAlignmentLeft;
-    self.imagePosition = NSImageLeading;
-    self.wantsLayer = YES;
-    self.layer.cornerRadius = 8.0;
-    if (@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
     [self syncStyle];
   }
   return self;
@@ -191,30 +132,117 @@
                                                        owner:self
                                                     userInfo:nil]];
 }
-- (void)mouseEntered:(NSEvent*)event { _hovered = YES; [self syncStyle]; }
-- (void)mouseExited:(NSEvent*)event { _hovered = NO; [self syncStyle]; }
+- (void)mouseEntered:(NSEvent*)event { (void)event; _hovered = YES; [self syncStyle]; }
+- (void)mouseExited:(NSEvent*)event { (void)event; _hovered = NO; [self syncStyle]; }
+- (void)setEnabled:(BOOL)enabled { [super setEnabled:enabled]; [self syncStyle]; }
+- (void)setDestructive:(BOOL)destructive { _destructive = destructive; [self syncStyle]; }
+- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; [self syncStyle]; }
+- (void)syncStyle {
+  [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+    CGFloat alpha = self.enabled ? 1.0 : 0.45;
+    if (_primary) {
+      NSColor* bg = [NSColor.labelColor colorWithAlphaComponent:_hovered ? 0.86 : 0.94];
+      self.layer.backgroundColor = [bg colorWithAlphaComponent:bg.alphaComponent * alpha].CGColor;
+      self.layer.borderColor = NSColor.clearColor.CGColor;
+      NSColor* fg = [NSColor.windowBackgroundColor colorWithAlphaComponent:alpha];
+      self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
+        NSFontAttributeName: self.font,
+        NSForegroundColorAttributeName: fg
+      }];
+    } else if (_destructive) {
+      NSColor* red = NSColor.systemRedColor;
+      self.layer.backgroundColor = [red colorWithAlphaComponent:_hovered ? 0.16 : 0.09].CGColor;
+      self.layer.borderColor = [red colorWithAlphaComponent:_hovered ? 0.42 : 0.28].CGColor;
+      self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [red colorWithAlphaComponent:alpha]
+      }];
+    } else {
+      CGFloat fill = _hovered ? 0.09 : 0.042;
+      self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:fill].CGColor;
+      self.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:_hovered ? 0.62 : 0.44].CGColor;
+      NSColor* fg = [NSColor.labelColor colorWithAlphaComponent:alpha];
+      self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
+        NSFontAttributeName: self.font,
+        NSForegroundColorAttributeName: fg
+      }];
+    }
+  }];
+}
+@end
+
+// Razor-aligned sidebar rail item with fixed-width centered icon column and left-aligned label column.
+@interface SlateSettingsRailButton : NSButton
+@property (nonatomic, assign) BOOL selectedItem;
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, copy) NSString* iconName;
+@property (nonatomic, copy) NSString* itemTitle;
+@property (nonatomic, strong) NSImageView* iconImageView;
+@property (nonatomic, strong) NSTextField* labelView;
+@end
+@implementation SlateSettingsRailButton
+- (BOOL)isFlipped { return YES; }
+- (instancetype)initWithFrame:(NSRect)frameRect pageId:(NSString*)pageId title:(NSString*)title icon:(NSString*)icon {
+  if (self = [super initWithFrame:frameRect]) {
+    self.identifier = pageId;
+    _itemTitle = [title copy];
+    _iconName = [icon copy];
+    self.title = @"";
+    self.bordered = NO;
+    self.bezelStyle = NSBezelStyleRegularSquare;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 8.0;
+    if (@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+
+    _iconImageView = [[NSImageView alloc] initWithFrame:NSMakeRect(10, 7, 18, 18)];
+    _iconImageView.imageScaling = NSImageScaleProportionallyDown;
+    [self addSubview:_iconImageView];
+
+    _labelView = [NSTextField labelWithString:_itemTitle ?: @""];
+    _labelView.lineBreakMode = NSLineBreakByTruncatingTail;
+    _labelView.frame = NSMakeRect(36, 7, MAX(40, NSWidth(frameRect) - 44), 17);
+    _labelView.autoresizingMask = NSViewWidthSizable;
+    [self addSubview:_labelView];
+
+    [self syncStyle];
+  }
+  return self;
+}
+- (void)layout {
+  [super layout];
+  const CGFloat h = NSHeight(self.bounds);
+  const CGFloat w = NSWidth(self.bounds);
+  _iconImageView.frame = NSMakeRect(10, round((h - 17.0) * 0.5), 18, 17);
+  _labelView.frame = NSMakeRect(36, round((h - 17.0) * 0.5), MAX(40, w - 44), 17);
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  for (NSTrackingArea* a in [self.trackingAreas copy]) [self removeTrackingArea:a];
+  [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
+                                                     options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                       owner:self
+                                                    userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent*)event { (void)event; _hovered = YES; [self syncStyle]; }
+- (void)mouseExited:(NSEvent*)event { (void)event; _hovered = NO; [self syncStyle]; }
 - (void)setSelectedItem:(BOOL)selectedItem { _selectedItem = selectedItem; [self syncStyle]; }
 - (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; [self syncStyle]; }
 - (void)syncStyle {
   [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-    NSImage* sym = [NSImage imageWithSystemSymbolName:_iconName accessibilityDescription:nil];
+    NSImage* sym = [NSImage imageWithSystemSymbolName:_iconName accessibilityDescription:_itemTitle];
     if (sym) {
-      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.5
-                                                                                        weight:_selectedItem ? NSFontWeightMedium : NSFontWeightRegular];
-      self.image = [sym imageWithSymbolConfiguration:cfg];
+      NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:13.0
+                                                                                        weight:_selectedItem ? NSFontWeightSemibold : NSFontWeightRegular];
+      _iconImageView.image = [sym imageWithSymbolConfiguration:cfg];
     }
     NSColor* ink = _selectedItem ? NSColor.labelColor : NSColor.secondaryLabelColor;
-    self.contentTintColor = ink;
-    NSFont* font = [NSFont systemFontOfSize:13 weight:_selectedItem ? NSFontWeightMedium : NSFontWeightRegular];
-    self.attributedTitle = [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  %@", _itemTitle ?: @""]
-                                                           attributes:@{
-      NSFontAttributeName: font,
-      NSForegroundColorAttributeName: ink
-    }];
+    _iconImageView.contentTintColor = _selectedItem ? NSColor.labelColor : [NSColor.labelColor colorWithAlphaComponent:0.58];
+    _labelView.font = [NSFont systemFontOfSize:13 weight:_selectedItem ? NSFontWeightMedium : NSFontWeightRegular];
+    _labelView.textColor = ink;
     if (_selectedItem) {
-      self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.085].CGColor;
+      self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.09].CGColor;
     } else if (_hovered) {
-      self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.04].CGColor;
+      self.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.045].CGColor;
     } else {
       self.layer.backgroundColor = NSColor.clearColor.CGColor;
     }
@@ -268,7 +296,7 @@
 
 #pragma mark - Settings Panel
 
-@interface SlateSettingsPanel ()
+@interface SlateSettingsPanel () <NSWindowDelegate>
 @property (nonatomic, strong) NSVisualEffectView* railView;
 @property (nonatomic, strong) NSView* containerView;
 @property (nonatomic, copy) NSString* currentPage;
@@ -276,6 +304,7 @@
 @property (nonatomic, strong) NSMutableArray<SlateThemeSwatchButton*>* swatchButtons;
 @property (nonatomic, strong) NSTextField* activeAccentLabel;
 @property (nonatomic, assign) BOOL attachedToColorPanel;
+@property (nonatomic, assign) CGFloat lastRenderedContainerWidth;
 @property (nonatomic, strong) NSSegmentedControl* appearanceSegment;
 @property (nonatomic, strong) NSSegmentedControl* tabStyleSegment;
 @property (nonatomic, strong) NSSwitch* switch120Hz;
@@ -322,7 +351,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 }
 
 - (instancetype)init {
-  NSRect contentRect = NSMakeRect(0, 0, 740, 540);
+  NSRect contentRect = NSMakeRect(0, 0, 820, 580);
   NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
   if (self = [super initWithContentRect:contentRect styleMask:style backing:NSBackingStoreBuffered defer:NO]) {
@@ -330,9 +359,10 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     self.titlebarAppearsTransparent = YES;
     self.titleVisibility = NSWindowTitleHidden;
     self.backgroundColor = NSColor.windowBackgroundColor;
-    self.minSize = NSMakeSize(660, 480);
+    self.minSize = NSMakeSize(740, 520);
     self.releasedWhenClosed = NO;
     self.hidesOnDeactivate = NO;
+    self.delegate = self;
     _currentPage = @"appearance";
     _railButtons = [NSMutableArray array];
     _swatchButtons = [NSMutableArray array];
@@ -344,11 +374,33 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   return self;
 }
 
+- (void)relayoutForWidthChangeIfNeeded {
+  if (!self.isVisible) return;
+  if ([self.firstResponder isKindOfClass:[NSTextView class]]) return;
+  CGFloat w = NSWidth(_containerView.bounds);
+  if (fabs(w - _lastRenderedContainerWidth) < 2.0) return;
+  if ([_currentPage isEqualToString:@"spaces"] ||
+      [_currentPage isEqualToString:@"appearance"] ||
+      [_currentPage isEqualToString:@"extensions"]) {
+    [self renderCurrentPage];
+  }
+}
+
+- (void)windowDidResize:(NSNotification*)notification {
+  (void)notification;
+  if (!self.inLiveResize) [self relayoutForWidthChangeIfNeeded];
+}
+
+- (void)windowDidEndLiveResize:(NSNotification*)notification {
+  (void)notification;
+  [self relayoutForWidthChangeIfNeeded];
+}
+
 - (void)setupLayout {
   NSView* root = self.contentView;
   root.wantsLayer = YES;
 
-  _railView = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 188, 540)];
+  _railView = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 200, 580)];
   _railView.translatesAutoresizingMaskIntoConstraints = NO;
   _railView.material = NSVisualEffectMaterialSidebar;
   _railView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
@@ -359,7 +411,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   divider.translatesAutoresizingMaskIntoConstraints = NO;
   [root addSubview:divider];
 
-  _containerView = [[NSView alloc] initWithFrame:NSMakeRect(189, 0, 551, 540)];
+  _containerView = [[NSView alloc] initWithFrame:NSMakeRect(201, 0, 619, 580)];
   _containerView.translatesAutoresizingMaskIntoConstraints = NO;
   _containerView.wantsLayer = YES;
   [root addSubview:_containerView];
@@ -368,7 +420,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     [_railView.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
     [_railView.topAnchor constraintEqualToAnchor:root.topAnchor],
     [_railView.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
-    [_railView.widthAnchor constraintEqualToConstant:188],
+    [_railView.widthAnchor constraintEqualToConstant:200],
 
     [divider.leadingAnchor constraintEqualToAnchor:_railView.trailingAnchor],
     [divider.topAnchor constraintEqualToAnchor:root.topAnchor],
@@ -399,33 +451,46 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     NSForegroundColorAttributeName: NSColor.tertiaryLabelColor,
     NSKernAttributeName: @1.1
   }];
-  caption.frame = NSMakeRect(18, 48, 150, 14);
+  caption.frame = NSMakeRect(22, 46, 156, 14);
   [railDoc addSubview:caption];
 
-  NSArray<NSDictionary*>* items = @[
-    @{@"id":@"appearance", @"title":@"Appearance", @"icon":@"circle.lefthalf.filled"},
-    @{@"id":@"spaces",     @"title":@"Spaces",     @"icon":@"square.stack"},
-    @{@"id":@"search",     @"title":@"Search",     @"icon":@"magnifyingglass"},
-    @{@"id":@"general",    @"title":@"General",    @"icon":@"slider.horizontal.3"},
-    @{@"id":@"tabs",       @"title":@"Tabs",       @"icon":@"rectangle.split.3x1"},
-    @{@"id":@"downloads",  @"title":@"Downloads",  @"icon":@"arrow.down.circle"},
-    @{@"id":@"passwords",  @"title":@"Passwords",  @"icon":@"key"},
-    @{@"id":@"privacy",    @"title":@"Privacy",    @"icon":@"shield"},
-    @{@"id":@"extensions", @"title":@"Extensions", @"icon":@"puzzlepiece.extension"},
-    @{@"id":@"about",      @"title":@"About",      @"icon":@"info.circle"}
+  NSArray<NSArray<NSDictionary*>*>* groups = @[
+    @[
+      @{@"id":@"appearance", @"title":@"Appearance", @"icon":@"circle.lefthalf.filled"},
+      @{@"id":@"spaces",     @"title":@"Spaces",     @"icon":@"square.stack"},
+      @{@"id":@"tabs",       @"title":@"Tabs",       @"icon":@"rectangle.split.3x1"},
+      @{@"id":@"general",    @"title":@"General",    @"icon":@"slider.horizontal.3"}
+    ],
+    @[
+      @{@"id":@"search",     @"title":@"Search",     @"icon":@"magnifyingglass"},
+      @{@"id":@"downloads",  @"title":@"Downloads",  @"icon":@"arrow.down.circle"},
+      @{@"id":@"passwords",  @"title":@"Passwords",  @"icon":@"key"},
+      @{@"id":@"privacy",    @"title":@"Privacy",    @"icon":@"shield"},
+      @{@"id":@"extensions", @"title":@"Extensions", @"icon":@"puzzlepiece.extension"}
+    ],
+    @[
+      @{@"id":@"about",      @"title":@"About",      @"icon":@"info.circle"}
+    ]
   ];
 
-  CGFloat y = 72;
-  for (NSDictionary* it in items) {
-    SlateSettingsRailButton* btn = [[SlateSettingsRailButton alloc] initWithFrame:NSMakeRect(10, y, 168, 30)
-                                                                           pageId:it[@"id"]
-                                                                            title:it[@"title"]
-                                                                             icon:it[@"icon"]];
-    btn.target = self;
-    btn.action = @selector(railButtonClicked:);
-    [railDoc addSubview:btn];
-    [_railButtons addObject:btn];
-    y += 33;
+  CGFloat y = 70;
+  for (NSUInteger g = 0; g < groups.count; ++g) {
+    if (g > 0) {
+      SlateSettingsHairline* sep = [[SlateSettingsHairline alloc] initWithFrame:NSMakeRect(16, y + 4, 168, 1)];
+      [railDoc addSubview:sep];
+      y += 14;
+    }
+    for (NSDictionary* it in groups[g]) {
+      SlateSettingsRailButton* btn = [[SlateSettingsRailButton alloc] initWithFrame:NSMakeRect(12, y, 176, 32)
+                                                                             pageId:it[@"id"]
+                                                                              title:it[@"title"]
+                                                                               icon:it[@"icon"]];
+      btn.target = self;
+      btn.action = @selector(railButtonClicked:);
+      [railDoc addSubview:btn];
+      [_railButtons addObject:btn];
+      y += 35;
+    }
   }
 
   [self updateRailSelection];
@@ -523,15 +588,21 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
 #pragma mark - Page Canvas Helpers
 
+static const CGFloat kSettingsRowH = 58.0;
+static const CGFloat kSettingsPadX = 32.0;
+
 - (SlateSettingsFlippedView*)makePageCanvasWithScroll:(NSScrollView**)outScroll {
   NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:_containerView.bounds];
   scroll.hasVerticalScroller = YES;
+  scroll.hasHorizontalScroller = NO;
   scroll.autohidesScrollers = YES;
+  scroll.scrollerStyle = NSScrollerStyleOverlay;
   scroll.drawsBackground = NO;
   scroll.borderType = NSNoBorder;
   scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 
-  CGFloat w = MAX(480.0, NSWidth(_containerView.bounds));
+  CGFloat w = MAX(520.0, NSWidth(_containerView.bounds));
+  _lastRenderedContainerWidth = NSWidth(_containerView.bounds);
   SlateSettingsFlippedView* doc = [[SlateSettingsFlippedView alloc] initWithFrame:NSMakeRect(0, 0, w, NSHeight(_containerView.bounds))];
   doc.autoresizingMask = NSViewWidthSizable;
   scroll.documentView = doc;
@@ -541,7 +612,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 }
 
 - (void)finishCanvas:(SlateSettingsFlippedView*)doc scroll:(NSScrollView*)scroll contentHeight:(CGFloat)h {
-  CGFloat finalH = MAX(NSHeight(_containerView.bounds), h + 32.0);
+  CGFloat finalH = MAX(NSHeight(_containerView.bounds), h + 36.0);
   NSRect f = doc.frame;
   f.size.height = finalH;
   doc.frame = f;
@@ -551,36 +622,37 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
 - (CGFloat)addPageHeaderTo:(NSView*)doc title:(NSString*)title subtitle:(NSString*)subtitle {
   NSTextField* h = [NSTextField labelWithString:title];
-  h.font = [NSFont systemFontOfSize:19 weight:NSFontWeightSemibold];
+  h.font = [NSFont systemFontOfSize:20 weight:NSFontWeightSemibold];
   h.textColor = NSColor.labelColor;
-  h.frame = NSMakeRect(32, 34, NSWidth(doc.bounds) - 64, 24);
+  h.frame = NSMakeRect(kSettingsPadX, 32, NSWidth(doc.bounds) - kSettingsPadX * 2.0, 25);
   h.autoresizingMask = NSViewWidthSizable;
   [doc addSubview:h];
 
   if (subtitle.length) {
     NSTextField* s = [NSTextField labelWithString:subtitle];
-    s.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
+    s.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
     s.textColor = NSColor.secondaryLabelColor;
-    s.frame = NSMakeRect(32, 60, NSWidth(doc.bounds) - 64, 16);
+    s.lineBreakMode = NSLineBreakByTruncatingTail;
+    s.frame = NSMakeRect(kSettingsPadX, 60, NSWidth(doc.bounds) - kSettingsPadX * 2.0, 17);
     s.autoresizingMask = NSViewWidthSizable;
     [doc addSubview:s];
-    return 94.0;
+    return 96.0;
   }
   return 74.0;
 }
 
 - (CGFloat)addSectionCaptionTo:(NSView*)doc y:(CGFloat)y text:(NSString*)text {
   NSTextField* cap = [NSTextField labelWithString:text];
-  cap.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+  cap.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
   cap.textColor = NSColor.secondaryLabelColor;
-  cap.frame = NSMakeRect(34, y, NSWidth(doc.bounds) - 68, 15);
+  cap.frame = NSMakeRect(kSettingsPadX + 4, y, NSWidth(doc.bounds) - kSettingsPadX * 2.0 - 8, 15);
   cap.autoresizingMask = NSViewWidthSizable;
   [doc addSubview:cap];
-  return y + 22.0;
+  return y + 23.0;
 }
 
 - (SlateSettingsCard*)addCardTo:(NSView*)doc y:(CGFloat)y height:(CGFloat)h {
-  SlateSettingsCard* card = [[SlateSettingsCard alloc] initWithFrame:NSMakeRect(32, y, NSWidth(doc.bounds) - 64, h)];
+  SlateSettingsCard* card = [[SlateSettingsCard alloc] initWithFrame:NSMakeRect(kSettingsPadX, y, NSWidth(doc.bounds) - kSettingsPadX * 2.0, h)];
   card.autoresizingMask = NSViewWidthSizable;
   [doc addSubview:card];
   return card;
@@ -594,10 +666,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
 - (NSSwitch*)addSwitchRowToCard:(SlateSettingsCard*)card y:(CGFloat)y title:(NSString*)title subtitle:(NSString*)sub on:(BOOL)on action:(SEL)action {
   CGFloat w = NSWidth(card.bounds);
+  const CGFloat rightReserved = 64.0;
   NSTextField* t = [NSTextField labelWithString:title];
   t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
   t.textColor = NSColor.labelColor;
-  t.frame = NSMakeRect(16, y + 10, w - 82, 17);
+  t.lineBreakMode = NSLineBreakByTruncatingTail;
+  t.frame = NSMakeRect(16, y + 11, MAX(120, w - 16 - rightReserved), 17);
   t.autoresizingMask = NSViewWidthSizable;
   [card addSubview:t];
 
@@ -605,12 +679,15 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   s.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
   s.textColor = NSColor.secondaryLabelColor;
   s.lineBreakMode = NSLineBreakByTruncatingTail;
-  s.frame = NSMakeRect(16, y + 29, w - 82, 15);
+  s.frame = NSMakeRect(16, y + 30, MAX(120, w - 16 - rightReserved), 15);
   s.autoresizingMask = NSViewWidthSizable;
   [card addSubview:s];
 
-  NSSwitch* sw = [[NSSwitch alloc] initWithFrame:NSMakeRect(w - 52, y + 16, 36, 22)];
+  NSSwitch* sw = [[NSSwitch alloc] initWithFrame:NSZeroRect];
   sw.controlSize = NSControlSizeSmall;
+  [sw sizeToFit];
+  NSSize swSz = sw.frame.size;
+  sw.frame = NSMakeRect(w - 16 - swSz.width, y + round((kSettingsRowH - swSz.height) * 0.5), swSz.width, swSz.height);
   sw.state = on ? NSControlStateValueOn : NSControlStateValueOff;
   sw.target = self;
   sw.action = action;
@@ -621,10 +698,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
 - (SlateQuietButton*)addActionRowToCard:(SlateSettingsCard*)card y:(CGFloat)y title:(NSString*)title subtitle:(NSString*)sub buttonTitle:(NSString*)btnTitle buttonWidth:(CGFloat)btnW action:(SEL)action subtitleOut:(NSTextField**)subOut {
   CGFloat w = NSWidth(card.bounds);
+  const CGFloat rightReserved = btnW + 30.0;
   NSTextField* t = [NSTextField labelWithString:title];
   t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
   t.textColor = NSColor.labelColor;
-  t.frame = NSMakeRect(16, y + 10, w - btnW - 44, 17);
+  t.lineBreakMode = NSLineBreakByTruncatingTail;
+  t.frame = NSMakeRect(16, y + 11, MAX(120, w - 16 - rightReserved), 17);
   t.autoresizingMask = NSViewWidthSizable;
   [card addSubview:t];
 
@@ -632,12 +711,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   s.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
   s.textColor = NSColor.secondaryLabelColor;
   s.lineBreakMode = NSLineBreakByTruncatingMiddle;
-  s.frame = NSMakeRect(16, y + 29, w - btnW - 44, 15);
+  s.frame = NSMakeRect(16, y + 30, MAX(120, w - 16 - rightReserved), 15);
   s.autoresizingMask = NSViewWidthSizable;
   [card addSubview:s];
   if (subOut) *subOut = s;
 
-  SlateQuietButton* btn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(w - btnW - 16, y + 14, btnW, 26)
+  SlateQuietButton* btn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(w - 16 - btnW, y + round((kSettingsRowH - 28.0) * 0.5), btnW, 28)
                                                             title:btnTitle
                                                            target:self
                                                            action:action
@@ -645,6 +724,67 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   btn.autoresizingMask = NSViewMinXMargin;
   [card addSubview:btn];
   return btn;
+}
+
+- (NSPopUpButton*)addPopupRowToCard:(SlateSettingsCard*)card y:(CGFloat)y title:(NSString*)title subtitle:(NSString*)sub popupWidth:(CGFloat)popW action:(SEL)action {
+  CGFloat w = NSWidth(card.bounds);
+  const CGFloat rightReserved = popW + 30.0;
+  NSTextField* t = [NSTextField labelWithString:title];
+  t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+  t.textColor = NSColor.labelColor;
+  t.lineBreakMode = NSLineBreakByTruncatingTail;
+  t.frame = NSMakeRect(16, y + 11, MAX(120, w - 16 - rightReserved), 17);
+  t.autoresizingMask = NSViewWidthSizable;
+  [card addSubview:t];
+
+  NSTextField* s = [NSTextField labelWithString:sub];
+  s.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  s.textColor = NSColor.secondaryLabelColor;
+  s.lineBreakMode = NSLineBreakByTruncatingTail;
+  s.frame = NSMakeRect(16, y + 30, MAX(120, w - 16 - rightReserved), 15);
+  s.autoresizingMask = NSViewWidthSizable;
+  [card addSubview:s];
+
+  NSPopUpButton* pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(w - 16 - popW, y + round((kSettingsRowH - 24.0) * 0.5), popW, 24) pullsDown:NO];
+  pop.controlSize = NSControlSizeSmall;
+  pop.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
+  pop.autoresizingMask = NSViewMinXMargin;
+  pop.target = self;
+  pop.action = action;
+  [card addSubview:pop];
+  return pop;
+}
+
+- (NSSegmentedControl*)addSegmentedRowToCard:(SlateSettingsCard*)card y:(CGFloat)y title:(NSString*)title subtitle:(NSString*)sub labels:(NSArray<NSString*>*)labels width:(CGFloat)segW action:(SEL)action {
+  CGFloat w = NSWidth(card.bounds);
+  const CGFloat rightReserved = segW + 30.0;
+  NSTextField* t = [NSTextField labelWithString:title];
+  t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+  t.textColor = NSColor.labelColor;
+  t.lineBreakMode = NSLineBreakByTruncatingTail;
+  t.frame = NSMakeRect(16, y + 11, MAX(120, w - 16 - rightReserved), 17);
+  t.autoresizingMask = NSViewWidthSizable;
+  [card addSubview:t];
+
+  NSTextField* s = [NSTextField labelWithString:sub];
+  s.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  s.textColor = NSColor.secondaryLabelColor;
+  s.lineBreakMode = NSLineBreakByTruncatingTail;
+  s.frame = NSMakeRect(16, y + 30, MAX(120, w - 16 - rightReserved), 15);
+  s.autoresizingMask = NSViewWidthSizable;
+  [card addSubview:s];
+
+  NSSegmentedControl* seg = [NSSegmentedControl segmentedControlWithLabels:labels
+                                                              trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                                    target:self
+                                                                    action:action];
+  seg.controlSize = NSControlSizeSmall;
+  [seg sizeToFit];
+  CGFloat segH = MAX(22.0, NSHeight(seg.frame));
+  seg.frame = NSMakeRect(w - 16 - segW, y + round((kSettingsRowH - segH) * 0.5), segW, segH);
+  seg.autoresizingMask = NSViewMinXMargin;
+  [card addSubview:seg];
+  return seg;
 }
 
 #pragma mark - Page Routing
@@ -685,7 +825,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     [self renderSpacesPage];
   } else if ([_currentPage isEqualToString:@"search"]) {
     NSView* search = [SlateSearchServices settingsViewWithProfile:self.slateDelegate.spacesManager.currentSpaceId ?: @"default"];
-    search.frame = NSInsetRect(_containerView.bounds, 8, 12);
+    search.frame = NSMakeRect(kSettingsPadX - 10, 14, MAX(440, NSWidth(_containerView.bounds) - (kSettingsPadX - 10) * 2.0), MAX(360, NSHeight(_containerView.bounds) - 28));
     search.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_containerView addSubview:search];
   } else if ([_currentPage isEqualToString:@"general"]) {
@@ -713,49 +853,34 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   SlateSettingsFlippedView* doc = [self makePageCanvasWithScroll:&scroll];
   CGFloat y = [self addPageHeaderTo:doc title:@"Appearance" subtitle:@"Quiet chrome, adaptive light & dark modes, and subtle accents."];
 
-  // Mode Card
+  // Theme Mode Card
   y = [self addSectionCaptionTo:doc y:y text:@"Theme"];
-  SlateSettingsCard* modeCard = [self addCardTo:doc y:y height:58];
-  CGFloat cw = NSWidth(modeCard.bounds);
-
-  NSTextField* modeTitle = [NSTextField labelWithString:@"Appearance Mode"];
-  modeTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  modeTitle.frame = NSMakeRect(16, 11, cw - 240, 17);
-  modeTitle.autoresizingMask = NSViewWidthSizable;
-  [modeCard addSubview:modeTitle];
-
-  NSTextField* modeSub = [NSTextField labelWithString:@"Match macOS or lock to Light or Dark"];
-  modeSub.font = [NSFont systemFontOfSize:11.5];
-  modeSub.textColor = NSColor.secondaryLabelColor;
-  modeSub.frame = NSMakeRect(16, 30, cw - 240, 15);
-  modeSub.autoresizingMask = NSViewWidthSizable;
-  [modeCard addSubview:modeSub];
-
-  _appearanceSegment = [NSSegmentedControl segmentedControlWithLabels:@[@"System", @"Light", @"Dark"]
-                                                         trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                               target:self
-                                                               action:@selector(appearanceSegmentChanged:)];
-  _appearanceSegment.controlSize = NSControlSizeSmall;
-  _appearanceSegment.frame = NSMakeRect(cw - 210, 17, 194, 24);
-  _appearanceSegment.autoresizingMask = NSViewMinXMargin;
-  [modeCard addSubview:_appearanceSegment];
+  SlateSettingsCard* modeCard = [self addCardTo:doc y:y height:kSettingsRowH];
+  _appearanceSegment = [self addSegmentedRowToCard:modeCard
+                                                 y:0
+                                             title:@"Appearance Mode"
+                                          subtitle:@"Match macOS or lock to Light or Dark"
+                                            labels:@[@"System", @"Light", @"Dark"]
+                                             width:196
+                                            action:@selector(appearanceSegmentChanged:)];
 
   // Accent Swatches Card
-  y += 58 + 20;
+  y += kSettingsRowH + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Accent"];
-  SlateSettingsCard* accentCard = [self addCardTo:doc y:y height:102];
-  cw = NSWidth(accentCard.bounds);
+  SlateSettingsCard* accentCard = [self addCardTo:doc y:y height:106];
+  CGFloat cw = NSWidth(accentCard.bounds);
 
   NSTextField* accentTitle = [NSTextField labelWithString:@"Browser Tint"];
   accentTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  accentTitle.frame = NSMakeRect(16, 12, 160, 17);
+  accentTitle.frame = NSMakeRect(16, 14, cw - 170, 17);
+  accentTitle.autoresizingMask = NSViewWidthSizable;
   [accentCard addSubview:accentTitle];
 
-  _activeAccentLabel = [NSTextField labelWithString:@"Slate"];
-  _activeAccentLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  _activeAccentLabel = [NSTextField labelWithString:@"Graphite"];
+  _activeAccentLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
   _activeAccentLabel.textColor = NSColor.secondaryLabelColor;
   _activeAccentLabel.alignment = NSTextAlignmentRight;
-  _activeAccentLabel.frame = NSMakeRect(cw - 140, 13, 124, 15);
+  _activeAccentLabel.frame = NSMakeRect(cw - 156, 15, 140, 15);
   _activeAccentLabel.autoresizingMask = NSViewMinXMargin;
   [accentCard addSubview:_activeAccentLabel];
 
@@ -772,9 +897,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     @{@"id":@"marigold", @"title":@"Ochre",      @"color":[NSColor colorWithSRGBRed:0.77 green:0.64 blue:0.33 alpha:1]}
   ];
 
-  CGFloat sx = 16;
+  // Dynamically space swatches cleanly inside the left zone so they NEVER collide with Custom…
+  const CGFloat customBtnW = 82.0;
+  const CGFloat swatchZoneW = MAX(240.0, cw - 32.0 - customBtnW - 16.0);
+  const CGFloat swatchSz = 26.0;
+  const CGFloat swatchStep = MIN(34.0, floor((swatchZoneW - swatchSz) / MAX(1.0, (CGFloat)(palette.count - 1))));
+  CGFloat sx = 16.0;
   for (NSDictionary* item in palette) {
-    SlateThemeSwatchButton* b = [[SlateThemeSwatchButton alloc] initWithFrame:NSMakeRect(sx, 48, 28, 28)
+    SlateThemeSwatchButton* b = [[SlateThemeSwatchButton alloc] initWithFrame:NSMakeRect(sx, 54, swatchSz, swatchSz)
                                                                           key:item[@"id"]
                                                                         title:item[@"title"]
                                                                         color:item[@"color"]];
@@ -782,10 +912,10 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     b.action = @selector(swatchClicked:);
     [accentCard addSubview:b];
     [_swatchButtons addObject:b];
-    sx += 34;
+    sx += swatchStep;
   }
 
-  SlateQuietButton* customBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 92, 49, 76, 26)
+  SlateQuietButton* customBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - customBtnW, 53, customBtnW, 28)
                                                                   title:@"Custom…"
                                                                  target:self
                                                                  action:@selector(chooseCustomColor:)
@@ -793,30 +923,37 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   customBtn.autoresizingMask = NSViewMinXMargin;
   [accentCard addSubview:customBtn];
 
-  y += 102 + 22;
+  // New Tab Background Card
+  y += 106 + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"New Tab"];
-  SlateSettingsCard* bgCard = [self addCardTo:doc y:y height:56];
+  SlateSettingsCard* bgCard = [self addCardTo:doc y:y height:kSettingsRowH];
   cw = NSWidth(bgCard.bounds);
+  NSString* curBg = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
+  NSString* bgDesc = curBg.length
+    ? [NSString stringWithFormat:@"Active: %@", curBg.lastPathComponent]
+    : @"Use your own photo on the New Tab page";
+
+  const CGFloat chooseW = 88.0;
+  const CGFloat resetW = 64.0;
+  const CGFloat rightReserved = chooseW + 8.0 + resetW + 30.0;
+
   NSTextField* bgTitle = [NSTextField labelWithString:@"Custom Background"];
   bgTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  bgTitle.frame = NSMakeRect(16, 10, 180, 17);
+  bgTitle.lineBreakMode = NSLineBreakByTruncatingTail;
+  bgTitle.frame = NSMakeRect(16, 11, MAX(120, cw - 16 - rightReserved), 17);
+  bgTitle.autoresizingMask = NSViewWidthSizable;
   [bgCard addSubview:bgTitle];
-  NSTextField* bgSub = [NSTextField labelWithString:@"Use your own photo on the New Tab page"];
+
+  NSTextField* bgSub = [NSTextField labelWithString:bgDesc];
   bgSub.font = [NSFont systemFontOfSize:11.5];
   bgSub.textColor = NSColor.secondaryLabelColor;
-  bgSub.frame = NSMakeRect(16, 29, cw - 220, 15);
+  bgSub.lineBreakMode = NSLineBreakByTruncatingMiddle;
+  bgSub.frame = NSMakeRect(16, 30, MAX(120, cw - 16 - rightReserved), 15);
   bgSub.autoresizingMask = NSViewWidthSizable;
   [bgCard addSubview:bgSub];
 
-  SlateQuietButton* clearBgBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 190, 15, 68, 26)
-                                                                   title:@"Reset"
-                                                                  target:self
-                                                                  action:@selector(resetNewTabBgClicked:)
-                                                                 primary:NO];
-  clearBgBtn.autoresizingMask = NSViewMinXMargin;
-  [bgCard addSubview:clearBgBtn];
-
-  SlateQuietButton* pickBgBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 114, 15, 98, 26)
+  const CGFloat btnY = round((kSettingsRowH - 28.0) * 0.5);
+  SlateQuietButton* pickBgBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - chooseW, btnY, chooseW, 28)
                                                                   title:@"Choose…"
                                                                  target:self
                                                                  action:@selector(chooseNewTabBgClicked:)
@@ -824,7 +961,16 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   pickBgBtn.autoresizingMask = NSViewMinXMargin;
   [bgCard addSubview:pickBgBtn];
 
-  [self finishCanvas:doc scroll:scroll contentHeight:y + 74];
+  SlateQuietButton* clearBgBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(NSMinX(pickBgBtn.frame) - 8 - resetW, btnY, resetW, 28)
+                                                                   title:@"Reset"
+                                                                  target:self
+                                                                  action:@selector(resetNewTabBgClicked:)
+                                                                 primary:NO];
+  clearBgBtn.enabled = (curBg.length > 0);
+  clearBgBtn.autoresizingMask = NSViewMinXMargin;
+  [bgCard addSubview:clearBgBtn];
+
+  [self finishCanvas:doc scroll:scroll contentHeight:y + kSettingsRowH];
 }
 
 - (void)chooseNewTabBgClicked:(id)sender {
@@ -849,6 +995,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     if ([[NSFileManager defaultManager] copyItemAtPath:panel.URL.path toPath:dest error:nil]) {
       [NSUserDefaults.standardUserDefaults setObject:dest forKey:@"SlateNewTabBackgroundPath"];
       [[NSNotificationCenter defaultCenter] postNotificationName:@"SlateNewTabBackgroundDidChange" object:nil];
+      [self renderCurrentPage];
     }
   }];
 }
@@ -859,6 +1006,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   if (cur.length) [[NSFileManager defaultManager] removeItemAtPath:cur error:nil];
   [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SlateNewTabBackgroundPath"];
   [[NSNotificationCenter defaultCenter] postNotificationName:@"SlateNewTabBackgroundDidChange" object:nil];
+  [self renderCurrentPage];
 }
 
 - (void)appearanceSegmentChanged:(NSSegmentedControl*)sender {
@@ -955,135 +1103,101 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 - (void)renderGeneralPage {
   NSScrollView* scroll = nil;
   SlateSettingsFlippedView* doc = [self makePageCanvasWithScroll:&scroll];
-  CGFloat y = [self addPageHeaderTo:doc title:@"General" subtitle:@"Performance and system defaults."];
+  CGFloat y = [self addPageHeaderTo:doc title:@"General" subtitle:@"Performance, memory, link previews, and system defaults."];
 
   y = [self addSectionCaptionTo:doc y:y text:@"Browser"];
-  SlateSettingsCard* card = [self addCardTo:doc y:y height:111];
+  SlateSettingsCard* card = [self addCardTo:doc y:y height:kSettingsRowH * 2];
   _switch120Hz = [self addSwitchRowToCard:card y:0
                                     title:@"Pages at 120 Hz"
                                  subtitle:@"Render scrolling and animations up to 120 fps on ProMotion displays"
                                        on:self.slateDelegate.pages120Hz
                                    action:@selector(toggle120HzClicked:)];
-  [self addDividerToCard:card y:55];
-  [self addActionRowToCard:card y:56
+  [self addDividerToCard:card y:kSettingsRowH - 1];
+  [self addActionRowToCard:card y:kSettingsRowH
                      title:@"Default Web Browser"
                   subtitle:@"Open web links from other apps in Slate"
                buttonTitle:@"Set Default"
-               buttonWidth:92
+               buttonWidth:94
                     action:@selector(makeDefaultClicked:)
                subtitleOut:nil];
-  y += 111 + 22;
+  y += kSettingsRowH * 2 + 22;
 
   y = [self addSectionCaptionTo:doc y:y text:@"Memory & Performance"];
-  SlateSettingsCard* memCard = [self addCardTo:doc y:y height:169];
+  SlateSettingsCard* memCard = [self addCardTo:doc y:y height:kSettingsRowH * 3];
   NSNumber* memPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateMemoryOptimizerEnabled"];
   _switchMemoryOptimizer = [self addSwitchRowToCard:memCard y:0
                                               title:@"Optimize Heavy Sites"
                                            subtitle:@"Pause offscreen feed previews and hidden muted streams on media sites"
                                                  on:(!memPref || memPref.boolValue)
                                              action:@selector(toggleMemoryOptimizerClicked:)];
-  [self addDividerToCard:memCard y:55];
+  [self addDividerToCard:memCard y:kSettingsRowH - 1];
 
-  // Auto-Sleep Idle Tabs popup row
-  {
-    CGFloat mcw = NSWidth(memCard.bounds);
-    NSTextField* t = [NSTextField labelWithString:@"Auto-Sleep Idle Tabs"];
-    t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    t.frame = NSMakeRect(16, 56 + 10, mcw - 170, 17);
-    t.autoresizingMask = NSViewWidthSizable;
-    [memCard addSubview:t];
-
-    NSTextField* s = [NSTextField labelWithString:@"Unload inactive tabs to 0 MB (never sleeps audio, PiP, or downloads)"];
-    s.font = [NSFont systemFontOfSize:11.5];
-    s.textColor = NSColor.secondaryLabelColor;
-    s.lineBreakMode = NSLineBreakByTruncatingTail;
-    s.frame = NSMakeRect(16, 56 + 29, mcw - 170, 15);
-    s.autoresizingMask = NSViewWidthSizable;
-    [memCard addSubview:s];
-
-    NSPopUpButton* pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(mcw - 140, 56 + 14, 124, 26) pullsDown:NO];
-    pop.autoresizingMask = NSViewMinXMargin;
-    pop.controlSize = NSControlSizeSmall;
-    NSArray<NSDictionary*>* opts = @[
-      @{@"t": @"Off", @"m": @0},
-      @{@"t": @"5 minutes", @"m": @5},
-      @{@"t": @"10 minutes", @"m": @10},
-      @{@"t": @"30 minutes", @"m": @30},
-      @{@"t": @"1 hour", @"m": @60},
-      @{@"t": @"2 hours", @"m": @120}
-    ];
-    for (NSDictionary* opt in opts) {
-      [pop addItemWithTitle:opt[@"t"]];
-      pop.lastItem.tag = [opt[@"m"] integerValue];
-    }
-    NSNumber* sleepPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateAutoSleepMinutes"];
-    NSInteger curMins = sleepPref ? sleepPref.integerValue : 10;
-    if (![pop selectItemWithTag:curMins]) [pop selectItemWithTag:10];
-    pop.target = self;
-    pop.action = @selector(autoSleepChanged:);
-    [memCard addSubview:pop];
-    _autoSleepPopup = pop;
+  NSPopUpButton* sleepPop = [self addPopupRowToCard:memCard
+                                                  y:kSettingsRowH
+                                              title:@"Auto-Sleep Idle Tabs"
+                                           subtitle:@"Unload inactive tabs to 0 MB (never sleeps audio, PiP, or downloads)"
+                                         popupWidth:132
+                                             action:@selector(autoSleepChanged:)];
+  NSArray<NSDictionary*>* sleepOpts = @[
+    @{@"t": @"Off", @"m": @0},
+    @{@"t": @"5 minutes", @"m": @5},
+    @{@"t": @"10 minutes", @"m": @10},
+    @{@"t": @"30 minutes", @"m": @30},
+    @{@"t": @"1 hour", @"m": @60},
+    @{@"t": @"2 hours", @"m": @120}
+  ];
+  for (NSDictionary* opt in sleepOpts) {
+    [sleepPop addItemWithTitle:opt[@"t"]];
+    sleepPop.lastItem.tag = [opt[@"m"] integerValue];
   }
-  [self addDividerToCard:memCard y:112];
+  NSNumber* sleepPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateAutoSleepMinutes"];
+  NSInteger curMins = sleepPref ? sleepPref.integerValue : 10;
+  if (![sleepPop selectItemWithTag:curMins]) [sleepPop selectItemWithTag:10];
+  _autoSleepPopup = sleepPop;
+
+  [self addDividerToCard:memCard y:kSettingsRowH * 2 - 1];
   NSTextField* trimSub = nil;
-  [self addActionRowToCard:memCard y:113
+  [self addActionRowToCard:memCard y:kSettingsRowH * 2
                      title:@"Reclaim Unused Memory"
                   subtitle:@"Clear WebKit back/forward caches, prune offscreen DOM, and trim malloc"
                buttonTitle:@"Trim Now"
-               buttonWidth:88
+               buttonWidth:90
                     action:@selector(trimMemoryClicked:)
                subtitleOut:&trimSub];
   _trimMemorySubtitle = trimSub;
-  y += 169 + 22;
+  y += kSettingsRowH * 3 + 22;
 
   y = [self addSectionCaptionTo:doc y:y text:@"Link Peek"];
-  SlateSettingsCard* peekCard = [self addCardTo:doc y:y height:111];
-  {
-    CGFloat pcw = NSWidth(peekCard.bounds);
-    NSTextField* t = [NSTextField labelWithString:@"Click Shortcut to Peek Links"];
-    t.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    t.frame = NSMakeRect(16, 10, pcw - 170, 17);
-    t.autoresizingMask = NSViewWidthSizable;
-    [peekCard addSubview:t];
-
-    NSTextField* s = [NSTextField labelWithString:@"Preview links in a floating card (pinch open or ⌘O to promote; ⌥⇧-click opens Split View)"];
-    s.font = [NSFont systemFontOfSize:11.5];
-    s.textColor = NSColor.secondaryLabelColor;
-    s.lineBreakMode = NSLineBreakByTruncatingTail;
-    s.frame = NSMakeRect(16, 29, pcw - 170, 15);
-    s.autoresizingMask = NSViewWidthSizable;
-    [peekCard addSubview:s];
-
-    NSPopUpButton* pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(pcw - 140, 14, 124, 26) pullsDown:NO];
-    pop.autoresizingMask = NSViewMinXMargin;
-    pop.controlSize = NSControlSizeSmall;
-    [pop addItemWithTitle:@"Shift + Click"]; pop.lastItem.tag = 1;
-    [pop addItemWithTitle:@"Option + Click"]; pop.lastItem.tag = 2;
-    [pop addItemWithTitle:@"Off"]; pop.lastItem.tag = 0;
-
-    NSString* peekMod = [NSUserDefaults.standardUserDefaults stringForKey:@"SlatePeekModifier"];
-    NSInteger selTag = 1;
-    if ([peekMod isEqualToString:@"alt"]) selTag = 2;
-    else if ([peekMod isEqualToString:@"off"]) selTag = 0;
-    else if (!peekMod.length) {
-      NSNumber* legacy = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateShiftClickPeekEnabled"];
-      if (legacy && !legacy.boolValue) selTag = 0;
-    }
-    [pop selectItemWithTag:selTag];
-    pop.target = self;
-    pop.action = @selector(peekModifierChanged:);
-    [peekCard addSubview:pop];
+  SlateSettingsCard* peekCard = [self addCardTo:doc y:y height:kSettingsRowH * 2];
+  NSPopUpButton* peekPop = [self addPopupRowToCard:peekCard
+                                                 y:0
+                                             title:@"Click Shortcut to Peek Links"
+                                          subtitle:@"Preview links in a floating card (pinch or ⌘O to promote; ⌥⇧-click splits)"
+                                        popupWidth:132
+                                            action:@selector(peekModifierChanged:)];
+  [peekPop addItemWithTitle:@"Shift + Click"]; peekPop.lastItem.tag = 1;
+  [peekPop addItemWithTitle:@"Option + Click"]; peekPop.lastItem.tag = 2;
+  [peekPop addItemWithTitle:@"Off"]; peekPop.lastItem.tag = 0;
+  NSString* peekMod = [NSUserDefaults.standardUserDefaults stringForKey:@"SlatePeekModifier"];
+  NSInteger selTag = 1;
+  if ([peekMod isEqualToString:@"alt"]) selTag = 2;
+  else if ([peekMod isEqualToString:@"off"]) selTag = 0;
+  else if (!peekMod.length) {
+    NSNumber* legacy = [NSUserDefaults.standardUserDefaults objectForKey:@"SlateShiftClickPeekEnabled"];
+    if (legacy && !legacy.boolValue) selTag = 0;
   }
-  [self addDividerToCard:peekCard y:55];
+  [peekPop selectItemWithTag:selTag];
+
+  [self addDividerToCard:peekCard y:kSettingsRowH - 1];
   NSNumber* pinnedExternalPref = [NSUserDefaults.standardUserDefaults objectForKey:@"SlatePeekPinnedExternalLinksEnabled"];
   BOOL pinnedExternalPeek = (!pinnedExternalPref || pinnedExternalPref.boolValue);
-  [self addSwitchRowToCard:peekCard y:56
+  [self addSwitchRowToCard:peekCard y:kSettingsRowH
                      title:@"Peek External Links from Pinned Tabs"
                   subtitle:@"Open cross-site links clicked in pinned tabs inside Link Peek"
                         on:pinnedExternalPeek
                     action:@selector(togglePinnedExternalPeekClicked:)];
 
-  [self finishCanvas:doc scroll:scroll contentHeight:y + 111];
+  [self finishCanvas:doc scroll:scroll contentHeight:y + kSettingsRowH * 2];
 }
 
 - (void)peekModifierChanged:(NSPopUpButton*)sender {
@@ -1140,59 +1254,43 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   CGFloat y = [self addPageHeaderTo:doc title:@"Tabs" subtitle:@"Layout, sidebar behavior, and bookmarks bar."];
 
   y = [self addSectionCaptionTo:doc y:y text:@"Style"];
-  SlateSettingsCard* styleCard = [self addCardTo:doc y:y height:58];
-  CGFloat cw = NSWidth(styleCard.bounds);
+  SlateSettingsCard* styleCard = [self addCardTo:doc y:y height:kSettingsRowH];
+  _tabStyleSegment = [self addSegmentedRowToCard:styleCard
+                                               y:0
+                                           title:@"Tab Shape"
+                                        subtitle:@"Floating capsules or classic browser tabs"
+                                          labels:@[@"Pill", @"Regular"]
+                                           width:152
+                                          action:@selector(tabStyleSegmentChanged:)];
 
-  NSTextField* stTitle = [NSTextField labelWithString:@"Tab Shape"];
-  stTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  stTitle.frame = NSMakeRect(16, 11, cw - 230, 17);
-  stTitle.autoresizingMask = NSViewWidthSizable;
-  [styleCard addSubview:stTitle];
-
-  NSTextField* stSub = [NSTextField labelWithString:@"Floating capsules or classic tabs"];
-  stSub.font = [NSFont systemFontOfSize:11.5];
-  stSub.textColor = NSColor.secondaryLabelColor;
-  stSub.frame = NSMakeRect(16, 30, cw - 230, 15);
-  stSub.autoresizingMask = NSViewWidthSizable;
-  [styleCard addSubview:stSub];
-
-  _tabStyleSegment = [NSSegmentedControl segmentedControlWithLabels:@[@"Pill", @"Regular"]
-                                                       trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                             target:self
-                                                             action:@selector(tabStyleSegmentChanged:)];
-  _tabStyleSegment.controlSize = NSControlSizeSmall;
-  _tabStyleSegment.frame = NSMakeRect(cw - 166, 17, 150, 24);
-  _tabStyleSegment.autoresizingMask = NSViewMinXMargin;
-  [styleCard addSubview:_tabStyleSegment];
-
-  y += 58 + 20;
+  y += kSettingsRowH + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Layout"];
-  SlateSettingsCard* layoutCard = [self addCardTo:doc y:y height:223];
+  SlateSettingsCard* layoutCard = [self addCardTo:doc y:y height:kSettingsRowH * 4];
   _switchVerticalTabs = [self addSwitchRowToCard:layoutCard y:0
                                            title:@"Sidebar Tabs"
                                         subtitle:@"Show tabs vertically along the left edge (⇧⌘S)"
                                               on:self.slateDelegate.verticalTabs
                                           action:@selector(toggleVerticalTabsClicked:)];
-  [self addDividerToCard:layoutCard y:55];
-  _switchCollapseTabs = [self addSwitchRowToCard:layoutCard y:56
+  [self addDividerToCard:layoutCard y:kSettingsRowH - 1];
+  _switchCollapseTabs = [self addSwitchRowToCard:layoutCard y:kSettingsRowH
                                            title:@"Fold Tabs Away"
                                         subtitle:@"Hide the tab strip until you hover the edge (⌘S)"
                                               on:self.slateDelegate.tabsCollapsed
                                           action:@selector(toggleCollapseTabsClicked:)];
-  [self addDividerToCard:layoutCard y:111];
-  _switchHideIconSidebar = [self addSwitchRowToCard:layoutCard y:112
+  [self addDividerToCard:layoutCard y:kSettingsRowH * 2 - 1];
+  _switchHideIconSidebar = [self addSwitchRowToCard:layoutCard y:kSettingsRowH * 2
                                               title:@"Hide Sidebar in Icon Mode"
                                            subtitle:@"Allow hiding the vertical sidebar when narrowed to icons"
                                                  on:self.slateDelegate.allowHideIconSidebar
                                              action:@selector(toggleHideIconSidebarClicked:)];
-  [self addDividerToCard:layoutCard y:167];
-  _switchBookmarks = [self addSwitchRowToCard:layoutCard y:168
+  [self addDividerToCard:layoutCard y:kSettingsRowH * 3 - 1];
+  _switchBookmarks = [self addSwitchRowToCard:layoutCard y:kSettingsRowH * 3
                                         title:@"Bookmarks Bar"
                                      subtitle:@"Show bookmarks below the address bar (⇧⌘B)"
                                            on:self.slateDelegate.showBookmarksBar
                                        action:@selector(toggleBookmarksClicked:)];
 
-  [self finishCanvas:doc scroll:scroll contentHeight:y + 223];
+  [self finishCanvas:doc scroll:scroll contentHeight:y + kSettingsRowH * 4];
 }
 
 - (void)tabStyleSegmentChanged:(NSSegmentedControl*)sender {
@@ -1243,11 +1341,22 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   SlateSpace* selected = [mgr spaceForIdentifier:_selectedSpaceId] ?: mgr.currentSpace ?: spaces.firstObject;
   if (selected) _selectedSpaceId = selected.identifier;
 
-  // Horizontal Space Selector Bar + New Space button
-  CGFloat cw = NSWidth(doc.bounds) - 64;
-  NSView* barWrap = [[NSView alloc] initWithFrame:NSMakeRect(32, y, cw, 34)];
+  // Horizontal scrollable Space Selector Bar + pinned "+ New" button
+  CGFloat cw = NSWidth(doc.bounds) - kSettingsPadX * 2.0;
+  NSView* barWrap = [[NSView alloc] initWithFrame:NSMakeRect(kSettingsPadX, y, cw, 34)];
   barWrap.autoresizingMask = NSViewWidthSizable;
   [doc addSubview:barWrap];
+
+  const CGFloat newBtnW = 84.0;
+  NSScrollView* pillsScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, MAX(120, cw - newBtnW - 10.0), 34)];
+  pillsScroll.drawsBackground = NO;
+  pillsScroll.borderType = NSNoBorder;
+  pillsScroll.hasVerticalScroller = NO;
+  pillsScroll.hasHorizontalScroller = NO;
+  pillsScroll.autoresizingMask = NSViewWidthSizable;
+  SlateSettingsFlippedView* pillsDoc = [[SlateSettingsFlippedView alloc] initWithFrame:NSMakeRect(0, 0, 120, 34)];
+  pillsScroll.documentView = pillsDoc;
+  [barWrap addSubview:pillsScroll];
 
   CGFloat px = 0;
   for (NSInteger i = 0; i < (NSInteger)spaces.count; ++i) {
@@ -1255,24 +1364,23 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     BOOL isSel = [sp.identifier isEqualToString:selected.identifier];
     NSString* title = sp.name ?: @"Space";
     NSSize textSz = [title sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:isSel ? NSFontWeightSemibold : NSFontWeightRegular]}];
-    CGFloat pillW = MIN(150.0, MAX(68.0, ceil(textSz.width) + 38.0));
-    if (px + pillW > cw - 92.0) break;
+    CGFloat pillW = MIN(152.0, MAX(72.0, ceil(textSz.width) + 40.0));
 
     NSButton* pill = [[NSButton alloc] initWithFrame:NSMakeRect(px, 2, pillW, 30)];
     pill.bordered = NO;
     pill.bezelStyle = NSBezelStyleInline;
     pill.wantsLayer = YES;
-    pill.layer.cornerRadius = 9.0;
+    pill.layer.cornerRadius = 8.5;
     if (@available(macOS 11.0, *)) pill.layer.cornerCurve = kCACornerCurveContinuous;
     NSColor* swColor = [SlateSpacesManager swatchColorForAccentId:sp.accentId hex:sp.accentHex];
     pill.layer.backgroundColor = isSel
       ? [swColor colorWithAlphaComponent:0.18].CGColor
       : [NSColor.labelColor colorWithAlphaComponent:0.045].CGColor;
-    pill.layer.borderWidth = isSel ? 1.0 : 0.5;
+    pill.layer.borderWidth = isSel ? 1.0 : 0.75;
     pill.layer.borderColor = isSel
-      ? [swColor colorWithAlphaComponent:0.55].CGColor
-      : [NSColor.separatorColor colorWithAlphaComponent:0.25].CGColor;
-    pill.title = [NSString stringWithFormat:@"  %@", title];
+      ? [swColor colorWithAlphaComponent:0.52].CGColor
+      : [NSColor.separatorColor colorWithAlphaComponent:0.30].CGColor;
+    pill.title = [NSString stringWithFormat:@" %@", title];
     pill.font = [NSFont systemFontOfSize:12 weight:isSel ? NSFontWeightSemibold : NSFontWeightRegular];
     pill.contentTintColor = isSel ? NSColor.labelColor : NSColor.secondaryLabelColor;
     if (@available(macOS 11.0, *)) {
@@ -1283,11 +1391,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     pill.identifier = sp.identifier;
     pill.target = self;
     pill.action = @selector(settingsSpacePillClicked:);
-    [barWrap addSubview:pill];
+    [pillsDoc addSubview:pill];
     px += pillW + 6.0;
   }
+  pillsDoc.frame = NSMakeRect(0, 0, MAX(NSWidth(pillsScroll.bounds), px), 34);
 
-  SlateQuietButton* addSpaceBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 86, 3, 86, 28)
+  SlateQuietButton* addSpaceBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - newBtnW, 3, newBtnW, 28)
                                                                     title:@"+ New"
                                                                    target:self
                                                                    action:@selector(settingsNewSpaceClicked:)
@@ -1299,16 +1408,16 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   if (selected) {
     // Space Identity Hero Banner
     NSColor* heroTint = [SlateSpacesManager swatchColorForAccentId:selected.accentId hex:selected.accentHex];
-    SlateSettingsCard* heroCard = [self addCardTo:doc y:y height:76];
+    SlateSettingsCard* heroCard = [self addCardTo:doc y:y height:78];
     CGFloat hcw = NSWidth(heroCard.bounds);
 
-    NSView* badge = [[NSView alloc] initWithFrame:NSMakeRect(16, 14, 48, 48)];
+    NSView* badge = [[NSView alloc] initWithFrame:NSMakeRect(16, 15, 48, 48)];
     badge.wantsLayer = YES;
     badge.layer.cornerRadius = 13.0;
     if (@available(macOS 11.0, *)) badge.layer.cornerCurve = kCACornerCurveContinuous;
-    badge.layer.backgroundColor = [heroTint colorWithAlphaComponent:0.18].CGColor;
+    badge.layer.backgroundColor = [heroTint colorWithAlphaComponent:0.16].CGColor;
     badge.layer.borderWidth = 1.0;
-    badge.layer.borderColor = [heroTint colorWithAlphaComponent:0.38].CGColor;
+    badge.layer.borderColor = [heroTint colorWithAlphaComponent:0.36].CGColor;
     [heroCard addSubview:badge];
 
     NSImageView* badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(12, 12, 24, 24)];
@@ -1322,7 +1431,8 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
     NSTextField* heroName = [NSTextField labelWithString:selected.name ?: @"Space"];
     heroName.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
-    heroName.frame = NSMakeRect(76, 17, hcw - 190, 21);
+    heroName.lineBreakMode = NSLineBreakByTruncatingTail;
+    heroName.frame = NSMakeRect(76, 18, MAX(120, hcw - 196), 21);
     heroName.autoresizingMask = NSViewWidthSizable;
     [heroCard addSubview:heroName];
 
@@ -1340,13 +1450,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     NSTextField* heroSub = [NSTextField labelWithString:storageDesc];
     heroSub.font = [NSFont systemFontOfSize:11.5];
     heroSub.textColor = NSColor.secondaryLabelColor;
-    heroSub.frame = NSMakeRect(76, 40, hcw - 190, 16);
+    heroSub.lineBreakMode = NSLineBreakByTruncatingTail;
+    heroSub.frame = NSMakeRect(76, 42, MAX(120, hcw - 196), 16);
     heroSub.autoresizingMask = NSViewWidthSizable;
     [heroCard addSubview:heroSub];
 
     BOOL isActiveSpace = [selected.identifier isEqualToString:mgr.currentSpaceId];
     if (!isActiveSpace) {
-      SlateQuietButton* switchBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(hcw - 94, 24, 78, 28)
+      SlateQuietButton* switchBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(hcw - 16 - 82, 25, 82, 28)
                                                                       title:@"Switch"
                                                                      target:self
                                                                      action:@selector(settingsSwitchToSelectedSpace:)
@@ -1354,28 +1465,36 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       switchBtn.autoresizingMask = NSViewMinXMargin;
       [heroCard addSubview:switchBtn];
     } else {
+      NSView* tagPill = [[NSView alloc] initWithFrame:NSMakeRect(hcw - 16 - 60, 27, 60, 24)];
+      tagPill.wantsLayer = YES;
+      tagPill.layer.cornerRadius = 12.0;
+      tagPill.layer.backgroundColor = [heroTint colorWithAlphaComponent:0.15].CGColor;
+      tagPill.layer.borderWidth = 0.75;
+      tagPill.layer.borderColor = [heroTint colorWithAlphaComponent:0.35].CGColor;
+      tagPill.autoresizingMask = NSViewMinXMargin;
       NSTextField* activeTag = [NSTextField labelWithString:@"Active"];
       activeTag.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
       activeTag.textColor = heroTint;
-      activeTag.alignment = NSTextAlignmentRight;
-      activeTag.frame = NSMakeRect(hcw - 84, 29, 68, 16);
-      activeTag.autoresizingMask = NSViewMinXMargin;
-      [heroCard addSubview:activeTag];
+      activeTag.alignment = NSTextAlignmentCenter;
+      activeTag.frame = NSMakeRect(0, 4, 60, 15);
+      [tagPill addSubview:activeTag];
+      [heroCard addSubview:tagPill];
     }
-    y += 76 + 20;
+    y += 78 + 22;
 
     // This Space Identity & Appearance Card
     y = [self addSectionCaptionTo:doc y:y text:@"This Space"];
-    SlateSettingsCard* idCard = [self addCardTo:doc y:y height:274];
+    const CGFloat idCardH = 54 + 86 + 86 + kSettingsRowH;
+    SlateSettingsCard* idCard = [self addCardTo:doc y:y height:idCardH];
     CGFloat icw = NSWidth(idCard.bounds);
 
-    // Row 1: Name
+    // Row 1 (0..54): Name
     NSTextField* nameLbl = [NSTextField labelWithString:@"Name"];
     nameLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    nameLbl.frame = NSMakeRect(16, 17, 120, 17);
+    nameLbl.frame = NSMakeRect(16, 18, 120, 17);
     [idCard addSubview:nameLbl];
 
-    _spaceNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(icw - 224, 13, 208, 24)];
+    _spaceNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(icw - 16 - 220, 15, 220, 24)];
     _spaceNameField.stringValue = selected.name ?: @"";
     _spaceNameField.placeholderString = @"Space name";
     _spaceNameField.bezelStyle = NSTextFieldRoundedBezel;
@@ -1384,12 +1503,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     _spaceNameField.target = self;
     _spaceNameField.action = @selector(settingsSpaceNameCommitted:);
     [idCard addSubview:_spaceNameField];
-    [self addDividerToCard:idCard y:51];
+    [self addDividerToCard:idCard y:53];
 
-    // Row 2: Icon Strip
+    // Row 2 (54..140): Icon Strip — evenly spaced across full inner card width (zero overflow!)
     NSTextField* iconLbl = [NSTextField labelWithString:@"Icon"];
     iconLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    iconLbl.frame = NSMakeRect(16, 63, 120, 17);
+    iconLbl.frame = NSMakeRect(16, 66, 120, 17);
     [idCard addSubview:iconLbl];
 
     NSArray<NSString*>* curatedIcons = @[
@@ -1397,10 +1516,13 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       @"sparkles", @"book", @"music.note", @"gamecontroller",
       @"paintpalette", @"cart", @"airplane", @"heart"
     ];
-    CGFloat ix = 16;
+    const CGFloat innerW = MAX(320.0, icw - 32.0);
+    const CGFloat iconGap = 6.0;
+    const CGFloat iconBtnW = floor((innerW - iconGap * (curatedIcons.count - 1)) / (CGFloat)curatedIcons.count);
+    CGFloat ix = 16.0;
     for (NSString* sym in curatedIcons) {
       BOOL chosen = [selected.symbol isEqualToString:sym];
-      NSButton* ib = [[NSButton alloc] initWithFrame:NSMakeRect(ix, 88, 32, 30)];
+      NSButton* ib = [[NSButton alloc] initWithFrame:NSMakeRect(ix, 92, iconBtnW, 32)];
       ib.bordered = NO;
       ib.bezelStyle = NSBezelStyleInline;
       ib.wantsLayer = YES;
@@ -1420,27 +1542,31 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       ib.target = self;
       ib.action = @selector(settingsSpaceIconClicked:);
       [idCard addSubview:ib];
-      ix += 36;
+      ix += iconBtnW + iconGap;
     }
-    [self addDividerToCard:idCard y:130];
+    [self addDividerToCard:idCard y:139];
 
-    // Row 3: Per-Space Accent Swatches
+    // Row 3 (140..226): Per-Space Accent Swatches — evenly distributed across inner card width
     NSTextField* colLbl = [NSTextField labelWithString:@"Space Accent"];
     colLbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    colLbl.frame = NSMakeRect(16, 142, 160, 17);
+    colLbl.frame = NSMakeRect(16, 152, 140, 17);
     [idCard addSubview:colLbl];
 
     NSTextField* colNote = [NSTextField labelWithString:mgr.spacesFollowAppearance ? @"Overridden by global Appearance" : @"Tints chrome when this Space is active"];
     colNote.font = [NSFont systemFontOfSize:11];
     colNote.textColor = NSColor.secondaryLabelColor;
     colNote.alignment = NSTextAlignmentRight;
-    colNote.frame = NSMakeRect(icw - 250, 144, 234, 15);
-    colNote.autoresizingMask = NSViewMinXMargin;
+    colNote.lineBreakMode = NSLineBreakByTruncatingTail;
+    colNote.frame = NSMakeRect(164, 154, MAX(120, icw - 180), 15);
+    colNote.autoresizingMask = NSViewWidthSizable;
     [idCard addSubview:colNote];
 
-    CGFloat sx = 16;
-    for (NSDictionary* preset in [SlateSpacesManager accentPresets]) {
-      SlateThemeSwatchButton* sb = [[SlateThemeSwatchButton alloc] initWithFrame:NSMakeRect(sx, 170, 28, 28)
+    NSArray* presets = [SlateSpacesManager accentPresets];
+    const CGFloat swSz = 26.0;
+    const CGFloat swStep = MIN(36.0, floor((innerW - swSz) / MAX(1.0, (CGFloat)(presets.count - 1))));
+    CGFloat sx = 16.0;
+    for (NSDictionary* preset in presets) {
+      SlateThemeSwatchButton* sb = [[SlateThemeSwatchButton alloc] initWithFrame:NSMakeRect(sx, 180, swSz, swSz)
                                                                              key:preset[@"id"]
                                                                            title:preset[@"title"]
                                                                            color:preset[@"color"]];
@@ -1448,44 +1574,36 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       sb.target = self;
       sb.action = @selector(settingsSpaceSwatchClicked:);
       [idCard addSubview:sb];
-      sx += 34;
+      sx += swStep;
     }
-    [self addDividerToCard:idCard y:214];
+    [self addDividerToCard:idCard y:225];
 
-    // Row 4: Per-Space Downloads Folder
+    // Row 4 (226..284): Per-Space Downloads Folder
     NSString* dlDesc = selected.downloads.length
       ? [selected.downloads stringByReplacingOccurrencesOfString:NSHomeDirectory() withString:@"~"]
       : @"Default Downloads folder";
     NSTextField* dlSub = nil;
-    [self addActionRowToCard:idCard y:216
+    [self addActionRowToCard:idCard y:226
                        title:@"Downloads Folder"
                     subtitle:dlDesc
                  buttonTitle:@"Change…"
-                 buttonWidth:84
+                 buttonWidth:88
                       action:@selector(settingsSpaceDownloadsClicked:)
                  subtitleOut:&dlSub];
     _spaceDownloadsSubtitle = dlSub;
-    y += 274 + 20;
+    y += idCardH + 22;
   }
 
   // All Spaces Workspace Behavior Card
   y = [self addSectionCaptionTo:doc y:y text:@"All Spaces"];
-  SlateSettingsCard* allCard = [self addCardTo:doc y:y height:167];
-  CGFloat acw = NSWidth(allCard.bounds);
+  SlateSettingsCard* allCard = [self addCardTo:doc y:y height:kSettingsRowH * 3];
 
-  NSTextField* defTitle = [NSTextField labelWithString:@"Default Space"];
-  defTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  defTitle.frame = NSMakeRect(16, 11, acw - 210, 17);
-  [allCard addSubview:defTitle];
-  NSTextField* defSub = [NSTextField labelWithString:@"Workspace opened when Slate launches fresh"];
-  defSub.font = [NSFont systemFontOfSize:11.5];
-  defSub.textColor = NSColor.secondaryLabelColor;
-  defSub.frame = NSMakeRect(16, 30, acw - 210, 15);
-  [allCard addSubview:defSub];
-
-  _defaultSpacePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(acw - 176, 14, 160, 26) pullsDown:NO];
-  _defaultSpacePopup.controlSize = NSControlSizeSmall;
-  _defaultSpacePopup.autoresizingMask = NSViewMinXMargin;
+  _defaultSpacePopup = [self addPopupRowToCard:allCard
+                                             y:0
+                                         title:@"Default Space"
+                                      subtitle:@"Workspace opened when Slate launches fresh"
+                                    popupWidth:156
+                                        action:@selector(settingsDefaultSpaceChanged:)];
   for (SlateSpace* sp in spaces) {
     [_defaultSpacePopup addItemWithTitle:sp.name ?: @"Space"];
     _defaultSpacePopup.lastItem.representedObject = sp.identifier;
@@ -1493,29 +1611,26 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       [_defaultSpacePopup selectItem:_defaultSpacePopup.lastItem];
     }
   }
-  _defaultSpacePopup.target = self;
-  _defaultSpacePopup.action = @selector(settingsDefaultSpaceChanged:);
-  [allCard addSubview:_defaultSpacePopup];
-  [self addDividerToCard:allCard y:55];
+  [self addDividerToCard:allCard y:kSettingsRowH - 1];
 
-  _switchShowSpaceSwitcher = [self addSwitchRowToCard:allCard y:56
+  _switchShowSpaceSwitcher = [self addSwitchRowToCard:allCard y:kSettingsRowH
                                                 title:@"Show Space Switcher in Sidebar"
                                              subtitle:@"Display Space icons along the bottom of the sidebar"
                                                    on:mgr.showSpaceSwitcher
                                                action:@selector(settingsShowSpaceSwitcherChanged:)];
-  [self addDividerToCard:allCard y:111];
+  [self addDividerToCard:allCard y:kSettingsRowH * 2 - 1];
 
-  _switchSpacesFollowAppearance = [self addSwitchRowToCard:allCard y:112
+  _switchSpacesFollowAppearance = [self addSwitchRowToCard:allCard y:kSettingsRowH * 2
                                                      title:@"Spaces Follow Global Appearance"
                                                   subtitle:@"Use one shared tint across all Spaces instead of per-Space accents"
                                                         on:mgr.spacesFollowAppearance
                                                     action:@selector(settingsSpacesFollowAppearanceChanged:)];
-  y += 167 + 20;
+  y += kSettingsRowH * 3 + 22;
 
   // Data & Removal Card
   if (selected) {
     y = [self addSectionCaptionTo:doc y:y text:@"Data"];
-    CGFloat dataH = selected.isFirst ? 56 : 112;
+    CGFloat dataH = selected.isFirst ? kSettingsRowH : (kSettingsRowH * 2);
     SlateSettingsCard* dataCard = [self addCardTo:doc y:y height:dataH];
     [self addActionRowToCard:dataCard y:0
                        title:@"Clear Space Website Data"
@@ -1523,18 +1638,20 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
                               ? @"Erase cookies, cache, and site storage for this Space"
                               : @"Erase cookies, cache, and site storage for the shared data group"
                  buttonTitle:@"Clear…"
-                 buttonWidth:84
+                 buttonWidth:88
                       action:@selector(settingsClearSpaceDataClicked:)
                  subtitleOut:nil];
     if (!selected.isFirst) {
-      [self addDividerToCard:dataCard y:55];
-      [self addActionRowToCard:dataCard y:56
-                         title:[NSString stringWithFormat:@"Delete “%@”", selected.name ?: @"Space"]
-                      subtitle:@"Close its tabs and remove this Space from Slate"
-                   buttonTitle:@"Delete…"
-                   buttonWidth:84
-                        action:@selector(settingsDeleteSpaceClicked:)
-                   subtitleOut:nil];
+      [self addDividerToCard:dataCard y:kSettingsRowH - 1];
+      SlateQuietButton* delBtn = [self addActionRowToCard:dataCard y:kSettingsRowH
+                                                    title:[NSString stringWithFormat:@"Delete “%@”", selected.name ?: @"Space"]
+                                                 subtitle:@"Close its tabs and remove this Space from Slate"
+                                              buttonTitle:@"Delete…"
+                                              buttonWidth:88
+                                                   action:@selector(settingsDeleteSpaceClicked:)
+                                              subtitleOut:nil];
+      delBtn.destructive = YES;
+      [delBtn syncStyle];
     }
     y += dataH + 16;
   }
@@ -1656,18 +1773,18 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   CGFloat y = [self addPageHeaderTo:doc title:@"Downloads" subtitle:@"Where Slate saves downloaded files."];
 
   y = [self addSectionCaptionTo:doc y:y text:@"Destination"];
-  SlateSettingsCard* card = [self addCardTo:doc y:y height:56];
+  SlateSettingsCard* card = [self addCardTo:doc y:y height:kSettingsRowH];
   NSTextField* pathSub = nil;
   [self addActionRowToCard:card y:0
                      title:@"Download Folder"
                   subtitle:@"~/Downloads"
                buttonTitle:@"Change…"
-               buttonWidth:84
+               buttonWidth:88
                     action:@selector(changeDownloadFolder:)
                subtitleOut:&pathSub];
   _downloadPathLabel = pathSub;
 
-  [self finishCanvas:doc scroll:scroll contentHeight:y + 56];
+  [self finishCanvas:doc scroll:scroll contentHeight:y + kSettingsRowH];
 }
 
 - (void)changeDownloadFolder:(id)sender {
@@ -1693,28 +1810,28 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   CGFloat y = [self addPageHeaderTo:doc title:@"Passwords" subtitle:@"Encrypted locally in your macOS Keychain."];
 
   y = [self addSectionCaptionTo:doc y:y text:@"Vault"];
-  SlateSettingsCard* card = [self addCardTo:doc y:y height:111];
+  SlateSettingsCard* card = [self addCardTo:doc y:y height:kSettingsRowH * 2];
   [self addActionRowToCard:card y:0
                      title:@"Saved Passwords"
                   subtitle:@"View, edit, and generate strong passwords"
                buttonTitle:@"Open Vault"
-               buttonWidth:94
+               buttonWidth:96
                     action:@selector(openPasswordsClicked:)
                subtitleOut:nil];
-  [self addDividerToCard:card y:55];
-  [self addActionRowToCard:card y:56
+  [self addDividerToCard:card y:kSettingsRowH - 1];
+  [self addActionRowToCard:card y:kSettingsRowH
                      title:@"Import Browser Data"
                   subtitle:@"Import logins, bookmarks, and history from other browsers"
                buttonTitle:@"Import…"
-               buttonWidth:84
+               buttonWidth:88
                     action:@selector(importDataClicked:)
                subtitleOut:nil];
 
-  y += 111 + 20;
+  y += kSettingsRowH * 2 + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Autofill"];
   SlateSettingsCard* servicesCard = [self addCardTo:doc y:y height:228];
   NSView* services = [SlatePasswordServices.shared settingsView];
-  services.frame = NSMakeRect(8, 6, NSWidth(servicesCard.bounds) - 16, 216);
+  services.frame = NSMakeRect(10, 6, NSWidth(servicesCard.bounds) - 20, 216);
   services.autoresizingMask = NSViewWidthSizable;
   [servicesCard addSubview:services];
 
@@ -1737,58 +1854,59 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
   // Protection Card
   y = [self addSectionCaptionTo:doc y:y text:@"Protection"];
-  SlateSettingsCard* shieldCard = [self addCardTo:doc y:y height:279];
+  SlateSettingsCard* shieldCard = [self addCardTo:doc y:y height:kSettingsRowH * 5];
   _switchShields = [self addSwitchRowToCard:shieldCard y:0
                                       title:@"Ad & Tracker Blocker"
                                    subtitle:@"Native WebKit filter (EasyList, EasyPrivacy, and Slate rules)"
                                          on:slate::WebKitShields::Shared().IsEnabled()
                                      action:@selector(toggleShieldsClicked:)];
-  [self addDividerToCard:shieldCard y:55];
-  [self addSwitchRowToCard:shieldCard y:56
+  [self addDividerToCard:shieldCard y:kSettingsRowH - 1];
+  [self addSwitchRowToCard:shieldCard y:kSettingsRowH
                      title:@"Always Block Ads in Incognito"
                   subtitle:@"Keep native ad blocking on in Private tabs even when off in normal tabs"
                         on:slate::WebKitShields::Shared().IsAlwaysBlockInIncognito()
                     action:@selector(toggleAlwaysIncognitoAdsClicked:)];
-  [self addDividerToCard:shieldCard y:111];
-  _switchStrictPrivacy = [self addSwitchRowToCard:shieldCard y:112
+  [self addDividerToCard:shieldCard y:kSettingsRowH * 2 - 1];
+  _switchStrictPrivacy = [self addSwitchRowToCard:shieldCard y:kSettingsRowH * 2
                                             title:@"Strict Tracking Protection"
                                          subtitle:@"Strip URL tracking parameters and send GPC & Do Not Track"
                                                on:[SlatePrivacySecurity strictTrackingProtectionEnabled]
                                            action:@selector(toggleStrictPrivacyClicked:)];
-  [self addDividerToCard:shieldCard y:167];
-  _switchHttpsOnly = [self addSwitchRowToCard:shieldCard y:168
+  [self addDividerToCard:shieldCard y:kSettingsRowH * 3 - 1];
+  _switchHttpsOnly = [self addSwitchRowToCard:shieldCard y:kSettingsRowH * 3
                                         title:@"HTTPS-Only Mode"
                                      subtitle:@"Upgrade insecure http:// requests to https:// automatically"
                                            on:[SlatePrivacySecurity httpsOnlyEnabled]
                                        action:@selector(toggleHttpsOnlyClicked:)];
-  [self addDividerToCard:shieldCard y:223];
-  _switchWebRTCBlock = [self addSwitchRowToCard:shieldCard y:224
+  [self addDividerToCard:shieldCard y:kSettingsRowH * 4 - 1];
+  _switchWebRTCBlock = [self addSwitchRowToCard:shieldCard y:kSettingsRowH * 4
                                           title:@"Block WebRTC IP Leaks in Incognito"
                                        subtitle:@"Disable RTCPeerConnection in Private tabs"
                                              on:[SlatePrivacySecurity blockWebRTCInIncognito]
                                          action:@selector(toggleWebRTCBlockClicked:)];
 
   // Incognito VPN / Proxy Tunnel Card
-  y += 279 + 20;
+  y += kSettingsRowH * 5 + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Incognito Tunnel"];
-  SlateSettingsCard* vpnCard = [self addCardTo:doc y:y height:234];
+  SlateSettingsCard* vpnCard = [self addCardTo:doc y:y height:242];
   CGFloat cw = NSWidth(vpnCard.bounds);
 
   NSTextField* vpnTitle = [NSTextField labelWithString:@"VPN / Proxy Routing"];
   vpnTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  vpnTitle.frame = NSMakeRect(16, 12, cw - 32, 17);
+  vpnTitle.frame = NSMakeRect(16, 14, cw - 32, 17);
   vpnTitle.autoresizingMask = NSViewWidthSizable;
   [vpnCard addSubview:vpnTitle];
 
   NSTextField* vpnSub = [NSTextField labelWithString:@"Route Private tabs through Tor or a SOCKS5 / HTTP proxy"];
   vpnSub.font = [NSFont systemFontOfSize:11.5];
   vpnSub.textColor = NSColor.secondaryLabelColor;
-  vpnSub.frame = NSMakeRect(16, 30, cw - 32, 15);
+  vpnSub.frame = NSMakeRect(16, 33, cw - 32, 15);
   vpnSub.autoresizingMask = NSViewWidthSizable;
   [vpnCard addSubview:vpnSub];
 
-  NSPopUpButton* modePop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16, 54, cw - 32, 25) pullsDown:NO];
+  NSPopUpButton* modePop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16, 58, cw - 32, 24) pullsDown:NO];
   modePop.controlSize = NSControlSizeSmall;
+  modePop.font = [NSFont systemFontOfSize:12];
   modePop.autoresizingMask = NSViewWidthSizable;
   [modePop addItemsWithTitles:@[
     @"Off (Direct)",
@@ -1802,7 +1920,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   self.vpnModePopup = modePop;
   [vpnCard addSubview:modePop];
 
-  self.vpnHostField = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 88, cw - 134, 24)];
+  self.vpnHostField = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 92, cw - 134, 24)];
   self.vpnHostField.controlSize = NSControlSizeSmall;
   self.vpnHostField.font = [NSFont systemFontOfSize:12];
   self.vpnHostField.placeholderString = @"Host (e.g. 10.64.0.1)";
@@ -1810,7 +1928,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   self.vpnHostField.autoresizingMask = NSViewWidthSizable;
   [vpnCard addSubview:self.vpnHostField];
 
-  self.vpnPortField = [[NSTextField alloc] initWithFrame:NSMakeRect(cw - 110, 88, 94, 24)];
+  self.vpnPortField = [[NSTextField alloc] initWithFrame:NSMakeRect(cw - 110, 92, 94, 24)];
   self.vpnPortField.controlSize = NSControlSizeSmall;
   self.vpnPortField.font = [NSFont systemFontOfSize:12];
   self.vpnPortField.placeholderString = @"Port";
@@ -1820,7 +1938,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [vpnCard addSubview:self.vpnPortField];
 
   CGFloat half = floor((cw - 40) / 2.0);
-  self.vpnUserField = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 120, half, 24)];
+  self.vpnUserField = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 124, half, 24)];
   self.vpnUserField.controlSize = NSControlSizeSmall;
   self.vpnUserField.font = [NSFont systemFontOfSize:12];
   self.vpnUserField.placeholderString = @"Username (optional)";
@@ -1828,7 +1946,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   self.vpnUserField.autoresizingMask = NSViewWidthSizable | NSViewMaxXMargin;
   [vpnCard addSubview:self.vpnUserField];
 
-  self.vpnPassField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(24 + half, 120, cw - 40 - half, 24)];
+  self.vpnPassField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(24 + half, 124, cw - 40 - half, 24)];
   self.vpnPassField.controlSize = NSControlSizeSmall;
   self.vpnPassField.font = [NSFont systemFontOfSize:12];
   self.vpnPassField.placeholderString = @"Password (Keychain)";
@@ -1839,19 +1957,19 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   self.vpnFailClosedCheck = [NSButton checkboxWithTitle:@"Kill Switch: block Incognito if tunnel is unreachable" target:nil action:nil];
   self.vpnFailClosedCheck.controlSize = NSControlSizeSmall;
   self.vpnFailClosedCheck.state = [SlatePrivacySecurity incognitoProxyFailClosed] ? NSControlStateValueOn : NSControlStateValueOff;
-  self.vpnFailClosedCheck.font = [NSFont systemFontOfSize:11.5];
-  self.vpnFailClosedCheck.frame = NSMakeRect(16, 152, cw - 32, 18);
+  self.vpnFailClosedCheck.font = [NSFont systemFontOfSize:12];
+  self.vpnFailClosedCheck.frame = NSMakeRect(16, 158, cw - 32, 18);
   self.vpnFailClosedCheck.autoresizingMask = NSViewWidthSizable;
   [vpnCard addSubview:self.vpnFailClosedCheck];
 
-  SlateQuietButton* saveVpn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(16, 180, 92, 26)
+  SlateQuietButton* saveVpn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(16, 190, 88, 28)
                                                                 title:@"Save"
                                                                target:self
                                                                action:@selector(saveVpnClicked:)
                                                               primary:YES];
   [vpnCard addSubview:saveVpn];
 
-  SlateQuietButton* testVpn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(116, 180, 96, 26)
+  SlateQuietButton* testVpn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(112, 190, 96, 28)
                                                                 title:@"Test Tunnel"
                                                                target:self
                                                                action:@selector(testVpnClicked:)
@@ -1859,17 +1977,17 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [vpnCard addSubview:testVpn];
 
   BOOL tunnelOn = [SlatePrivacySecurity isIncognitoTunnelActive];
-  self.vpnStatusDot = [[NSView alloc] initWithFrame:NSMakeRect(18, 214, 6, 6)];
+  self.vpnStatusDot = [[NSView alloc] initWithFrame:NSMakeRect(222, 201, 6, 6)];
   self.vpnStatusDot.wantsLayer = YES;
   self.vpnStatusDot.layer.cornerRadius = 3;
-  self.vpnStatusDot.layer.backgroundColor = (tunnelOn ? NSColor.labelColor : NSColor.tertiaryLabelColor).CGColor;
+  self.vpnStatusDot.layer.backgroundColor = (tunnelOn ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor).CGColor;
   [vpnCard addSubview:self.vpnStatusDot];
 
   self.vpnStatusLabel = [NSTextField labelWithString:tunnelOn ? @"Active on new Incognito tabs" : @"Tunnel off"];
-  self.vpnStatusLabel.font = [NSFont systemFontOfSize:11];
+  self.vpnStatusLabel.font = [NSFont systemFontOfSize:11.5];
   self.vpnStatusLabel.textColor = NSColor.secondaryLabelColor;
   self.vpnStatusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-  self.vpnStatusLabel.frame = NSMakeRect(30, 210, cw - 46, 14);
+  self.vpnStatusLabel.frame = NSMakeRect(234, 196, MAX(100, cw - 250), 16);
   self.vpnStatusLabel.autoresizingMask = NSViewWidthSizable;
   [vpnCard addSubview:self.vpnStatusLabel];
   [self updateVpnFieldStates];
@@ -1877,16 +1995,16 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   // Allowed Sites Card
   auto sites = slate::WebKitShields::Shared().DisabledSites();
   std::sort(sites.begin(), sites.end());
-  y += 234 + 20;
+  y += 242 + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Allowed Sites"];
-  CGFloat sitesH = sites.empty() ? 48.0 : (CGFloat)(sites.size() * 44.0);
+  CGFloat sitesH = sites.empty() ? 50.0 : (CGFloat)(sites.size() * 48.0);
   SlateSettingsCard* sitesCard = [self addCardTo:doc y:y height:sitesH];
   cw = NSWidth(sitesCard.bounds);
   if (sites.empty()) {
     NSTextField* empty = [NSTextField labelWithString:@"No exceptions — all sites are protected."];
     empty.font = [NSFont systemFontOfSize:12];
     empty.textColor = NSColor.secondaryLabelColor;
-    empty.frame = NSMakeRect(16, 16, cw - 32, 16);
+    empty.frame = NSMakeRect(16, 17, cw - 32, 16);
     empty.autoresizingMask = NSViewWidthSizable;
     [sitesCard addSubview:empty];
   } else {
@@ -1895,12 +2013,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       NSString* name = [NSString stringWithUTF8String:sites[i].c_str()];
       NSTextField* label = [NSTextField labelWithString:name];
       label.font = [NSFont systemFontOfSize:12.5];
-      label.frame = NSMakeRect(16, ry + 14, cw - 110, 16);
+      label.frame = NSMakeRect(16, ry + 16, cw - 110, 16);
       label.lineBreakMode = NSLineBreakByTruncatingMiddle;
       label.autoresizingMask = NSViewWidthSizable;
       [sitesCard addSubview:label];
 
-      SlateQuietButton* remove = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 84, ry + 9, 68, 26)
+      SlateQuietButton* remove = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - 72, ry + 10, 72, 28)
                                                                    title:@"Remove"
                                                                   target:self
                                                                   action:@selector(removeAllowedSiteClicked:)
@@ -1908,8 +2026,8 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
       remove.identifier = name;
       remove.autoresizingMask = NSViewMinXMargin;
       [sitesCard addSubview:remove];
-      if (i + 1 < sites.size()) [self addDividerToCard:sitesCard y:ry + 43];
-      ry += 44;
+      if (i + 1 < sites.size()) [self addDividerToCard:sitesCard y:ry + 47];
+      ry += 48;
     }
   }
 
@@ -2014,20 +2132,20 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   // Master Extensions On/Off Card
   BOOL extGlobalOn = [SlateExtensionsManager sharedManager].globalEnabled;
   y = [self addSectionCaptionTo:doc y:y text:@"Extensions"];
-  SlateSettingsCard* masterCard = [self addCardTo:doc y:y height:56];
+  SlateSettingsCard* masterCard = [self addCardTo:doc y:y height:kSettingsRowH];
   [self addSwitchRowToCard:masterCard y:0
                      title:@"Enable Chrome Extensions"
                   subtitle:@"Turn all installed extensions on or off (managed only in Settings)"
                         on:extGlobalOn
                     action:@selector(toggleExtensionsMaster:)];
 
-  y += 56 + 20;
+  y += kSettingsRowH + 22;
   // Chrome Web Store Card
   y = [self addSectionCaptionTo:doc y:y text:@"Chrome Web Store"];
-  SlateSettingsCard* storeCard = [self addCardTo:doc y:y height:114];
+  SlateSettingsCard* storeCard = [self addCardTo:doc y:y height:120];
   CGFloat cw = NSWidth(storeCard.bounds);
 
-  NSTextField* storeField = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 14, cw - 122, 26)];
+  NSTextField* storeField = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 15, cw - 124, 26)];
   storeField.controlSize = NSControlSizeSmall;
   storeField.font = [NSFont systemFontOfSize:12];
   storeField.placeholderString = @"Paste Chrome Web Store URL or 32-char extension ID…";
@@ -2035,7 +2153,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   self.storeInstallField = storeField;
   [storeCard addSubview:storeField];
 
-  SlateQuietButton* storeInstallBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 98, 14, 82, 26)
+  SlateQuietButton* storeInstallBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - 84, 14, 84, 28)
                                                                         title:@"Install"
                                                                        target:self
                                                                        action:@selector(installFromStoreFieldClicked:)
@@ -2047,28 +2165,34 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   storeStatus.font = [NSFont systemFontOfSize:11];
   storeStatus.textColor = NSColor.secondaryLabelColor;
   storeStatus.lineBreakMode = NSLineBreakByTruncatingTail;
-  storeStatus.frame = NSMakeRect(16, 46, cw - 32, 15);
+  storeStatus.frame = NSMakeRect(16, 48, cw - 32, 15);
   storeStatus.autoresizingMask = NSViewWidthSizable;
   self.storeInstallStatus = storeStatus;
   [storeCard addSubview:storeStatus];
 
-  [self addDividerToCard:storeCard y:68];
+  [self addDividerToCard:storeCard y:71];
 
-  SlateQuietButton* browseStoreBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(16, 78, 154, 26)
-                                                                       title:@"Open Chrome Web Store"
+  const CGFloat bGap = 8.0;
+  const CGFloat rowAvail = MAX(360.0, cw - 32.0);
+  const CGFloat b1W = floor((rowAvail - bGap * 2.0) * 0.38);
+  const CGFloat b2W = floor((rowAvail - bGap * 2.0) * 0.32);
+  const CGFloat b3W = MAX(96.0, rowAvail - b1W - b2W - bGap * 2.0);
+
+  SlateQuietButton* browseStoreBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(16, 82, b1W, 28)
+                                                                       title:@"Chrome Web Store"
                                                                       target:self
                                                                       action:@selector(openChromeWebStoreClicked:)
                                                                      primary:NO];
   [storeCard addSubview:browseStoreBtn];
 
-  SlateQuietButton* crxBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(178, 78, 134, 26)
+  SlateQuietButton* crxBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(16 + b1W + bGap, 82, b2W, 28)
                                                                title:@"Install .crx / .zip…"
                                                               target:self
                                                               action:@selector(installExtensionArchiveClicked:)
                                                              primary:NO];
   [storeCard addSubview:crxBtn];
 
-  SlateQuietButton* unpackedBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(320, 78, 120, 26)
+  SlateQuietButton* unpackedBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(16 + b1W + bGap + b2W + bGap, 82, b3W, 28)
                                                                     title:@"Load Unpacked…"
                                                                    target:self
                                                                    action:@selector(loadUnpackedExtensionClicked:)
@@ -2076,7 +2200,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [storeCard addSubview:unpackedBtn];
 
   // Installed Extensions Card
-  y += 114 + 20;
+  y += 120 + 22;
   NSArray<SlateExtensionRecord*>* list = [SlateExtensionsManager sharedManager].extensions;
   y = [self addSectionCaptionTo:doc y:y text:[NSString stringWithFormat:@"Installed (%lu)", (unsigned long)list.count]];
 
@@ -2092,14 +2216,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     return;
   }
 
-  const CGFloat rowH = 82.0;
+  const CGFloat rowH = 88.0;
   SlateSettingsCard* listCard = [self addCardTo:doc y:y height:list.count * rowH];
   cw = NSWidth(listCard.bounds);
   CGFloat ry = 0;
   for (NSUInteger i = 0; i < list.count; ++i) {
     SlateExtensionRecord* rec = list[i];
 
-    NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, ry + 16, 28, 28)];
+    NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, ry + 15, 28, 28)];
     iconView.image = rec.icon ?: [NSImage imageWithSystemSymbolName:@"puzzlepiece.extension" accessibilityDescription:nil];
     iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
     [listCard addSubview:iconView];
@@ -2109,7 +2233,7 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     nameField.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     nameField.textColor = NSColor.labelColor;
     nameField.lineBreakMode = NSLineBreakByTruncatingTail;
-    nameField.frame = NSMakeRect(54, ry + 12, cw - 120, 17);
+    nameField.frame = NSMakeRect(54, ry + 12, cw - 118, 17);
     nameField.autoresizingMask = NSViewWidthSizable;
     [listCard addSubview:nameField];
 
@@ -2118,12 +2242,15 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     descField.font = [NSFont systemFontOfSize:11.5];
     descField.textColor = NSColor.secondaryLabelColor;
     descField.lineBreakMode = NSLineBreakByTruncatingTail;
-    descField.frame = NSMakeRect(54, ry + 30, cw - 120, 15);
+    descField.frame = NSMakeRect(54, ry + 31, cw - 118, 15);
     descField.autoresizingMask = NSViewWidthSizable;
     [listCard addSubview:descField];
 
-    NSSwitch* sw = [[NSSwitch alloc] initWithFrame:NSMakeRect(cw - 52, ry + 16, 36, 22)];
+    NSSwitch* sw = [[NSSwitch alloc] initWithFrame:NSZeroRect];
     sw.controlSize = NSControlSizeSmall;
+    [sw sizeToFit];
+    NSSize swSz = sw.frame.size;
+    sw.frame = NSMakeRect(cw - 16 - swSz.width, ry + 17, swSz.width, swSz.height);
     sw.state = rec.enabled ? NSControlStateValueOn : NSControlStateValueOff;
     sw.identifier = rec.identifier;
     sw.target = self;
@@ -2133,54 +2260,40 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 
     NSButton* privCheck = [NSButton checkboxWithTitle:@"Allow in Incognito" target:self action:@selector(toggleExtensionPrivate:)];
     privCheck.controlSize = NSControlSizeSmall;
-    privCheck.font = [NSFont systemFontOfSize:11];
+    privCheck.font = [NSFont systemFontOfSize:11.5];
     privCheck.state = rec.allowInPrivate ? NSControlStateValueOn : NSControlStateValueOff;
     privCheck.identifier = rec.identifier;
-    privCheck.frame = NSMakeRect(54, ry + 52, 140, 18);
+    privCheck.frame = NSMakeRect(54, ry + 56, 148, 18);
     [listCard addSubview:privCheck];
 
-    CGFloat btnX = cw - 76;
-    SlateQuietButton* removeBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(btnX, ry + 49, 60, 22)
-                                                                    title:@"Remove"
-                                                                   target:self
-                                                                   action:@selector(removeExtensionClicked:)
-                                                                  primary:NO];
-    removeBtn.identifier = rec.identifier;
-    removeBtn.autoresizingMask = NSViewMinXMargin;
-    [listCard addSubview:removeBtn];
+    // Right-to-left stack for action buttons so any combination aligns with exact 6pt spacing and zero overlap.
+    __block CGFloat rightEdge = cw - 16.0;
+    const CGFloat actY = ry + 53.0;
+    const CGFloat actH = 24.0;
 
-    CGFloat nextBtnX = btnX - 68;
+    auto placeRightBtn = ^(NSString* label, CGFloat bw, SEL act, BOOL isDestructive) {
+      rightEdge -= bw;
+      SlateQuietButton* btn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(rightEdge, actY, bw, actH)
+                                                                title:label
+                                                               target:self
+                                                               action:act
+                                                              primary:NO];
+      btn.identifier = rec.identifier;
+      btn.autoresizingMask = NSViewMinXMargin;
+      if (isDestructive) { btn.destructive = YES; [btn syncStyle]; }
+      [listCard addSubview:btn];
+      rightEdge -= 6.0;
+    };
+
+    placeRightBtn(@"Remove", 64, @selector(removeExtensionClicked:), YES);
     if (rec.hasOptionsPage && rec.enabled) {
-      SlateQuietButton* optBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(nextBtnX, ry + 49, 62, 22)
-                                                                   title:@"Options"
-                                                                  target:self
-                                                                  action:@selector(openExtensionOptions:)
-                                                                 primary:NO];
-      optBtn.identifier = rec.identifier;
-      optBtn.autoresizingMask = NSViewMinXMargin;
-      [listCard addSubview:optBtn];
-      nextBtnX -= 84;
+      placeRightBtn(@"Options", 64, @selector(openExtensionOptions:), NO);
     }
     if (rec.sidePanelPath.length && rec.enabled && extGlobalOn) {
-      SlateQuietButton* spBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(nextBtnX - 16, ry + 49, 78, 22)
-                                                                  title:@"Side Panel"
-                                                                 target:self
-                                                                 action:@selector(openExtensionSidePanel:)
-                                                                primary:NO];
-      spBtn.identifier = rec.identifier;
-      spBtn.autoresizingMask = NSViewMinXMargin;
-      [listCard addSubview:spBtn];
-      nextBtnX -= 84;
+      placeRightBtn(@"Side Panel", 78, @selector(openExtensionSidePanel:), NO);
     }
     if (rec.enabled && extGlobalOn) {
-      SlateQuietButton* popBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(nextBtnX + 6, ry + 49, 56, 22)
-                                                                   title:@"Open"
-                                                                  target:self
-                                                                  action:@selector(openExtensionPopupClicked:)
-                                                                 primary:NO];
-      popBtn.identifier = rec.identifier;
-      popBtn.autoresizingMask = NSViewMinXMargin;
-      [listCard addSubview:popBtn];
+      placeRightBtn(@"Open", 56, @selector(openExtensionPopupClicked:), NO);
     }
 
     if (i + 1 < list.count) [self addDividerToCard:listCard y:ry + rowH - 1];
@@ -2312,13 +2425,13 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
 - (void)renderAboutPage {
   NSScrollView* scroll = nil;
   SlateSettingsFlippedView* doc = [self makePageCanvasWithScroll:&scroll];
-  CGFloat y = 32;
+  CGFloat y = [self addPageHeaderTo:doc title:@"About" subtitle:@"Version info, updates, and keyboard shortcuts."];
 
-  // Brand Card
-  SlateSettingsCard* hero = [self addCardTo:doc y:y height:82];
+  // Brand Hero Card
+  SlateSettingsCard* hero = [self addCardTo:doc y:y height:88];
   CGFloat cw = NSWidth(hero.bounds);
 
-  NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, 17, 48, 48)];
+  NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, 18, 52, 52)];
   NSImage* appIcon = [NSApp applicationIconImage] ?: [NSImage imageNamed:@"AppIcon"];
   if (!appIcon) {
     NSString* iconPath = [[NSBundle mainBundle] pathForResource:@"AppIcon" ofType:@"png"];
@@ -2328,9 +2441,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
   [hero addSubview:iconView];
 
+  const CGFloat specsW = 102.0;
+  const CGFloat replayW = 94.0;
+  const CGFloat rightReserve = specsW + 8.0 + replayW + 30.0;
+
   NSTextField* title = [NSTextField labelWithString:@"Slate"];
-  title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
-  title.frame = NSMakeRect(76, 17, cw - 200, 22);
+  title.font = [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold];
+  title.lineBreakMode = NSLineBreakByTruncatingTail;
+  title.frame = NSMakeRect(80, 21, MAX(100, cw - 80 - rightReserve), 23);
   title.autoresizingMask = NSViewWidthSizable;
   [hero addSubview:title];
 
@@ -2340,19 +2458,12 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   NSTextField* ver = [NSTextField labelWithString:version];
   ver.font = [NSFont systemFontOfSize:12];
   ver.textColor = NSColor.secondaryLabelColor;
-  ver.frame = NSMakeRect(76, 40, cw - 200, 16);
+  ver.lineBreakMode = NSLineBreakByTruncatingTail;
+  ver.frame = NSMakeRect(80, 46, MAX(100, cw - 80 - rightReserve), 16);
   ver.autoresizingMask = NSViewWidthSizable;
   [hero addSubview:ver];
 
-  SlateQuietButton* replayBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 220, 28, 96, 26)
-                                                                  title:@"Replay Intro"
-                                                                 target:self
-                                                                 action:@selector(replayIntroClicked:)
-                                                                primary:NO];
-  replayBtn.autoresizingMask = NSViewMinXMargin;
-  [hero addSubview:replayBtn];
-
-  SlateQuietButton* specsBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 116, 28, 100, 26)
+  SlateQuietButton* specsBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - specsW, 30, specsW, 28)
                                                                  title:@"System Specs"
                                                                 target:self
                                                                 action:@selector(viewSpecsClicked:)
@@ -2360,16 +2471,25 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   specsBtn.autoresizingMask = NSViewMinXMargin;
   [hero addSubview:specsBtn];
 
+  SlateQuietButton* replayBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(NSMinX(specsBtn.frame) - 8 - replayW, 30, replayW, 28)
+                                                                  title:@"Replay Intro"
+                                                                 target:self
+                                                                 action:@selector(replayIntroClicked:)
+                                                                primary:NO];
+  replayBtn.autoresizingMask = NSViewMinXMargin;
+  [hero addSubview:replayBtn];
+
   // Updates Card
-  y += 82 + 20;
+  y += 88 + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Updates"];
-  SlateSettingsCard* updCard = [self addCardTo:doc y:y height:146];
+  SlateSettingsCard* updCard = [self addCardTo:doc y:y height:150];
   cw = NSWidth(updCard.bounds);
   SlateAppUpdater* updater = [SlateAppUpdater sharedUpdater];
 
+  const CGFloat checkW = 136.0;
   NSTextField* updTitle = [NSTextField labelWithString:@"Software Updates"];
   updTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-  updTitle.frame = NSMakeRect(16, 12, cw - 170, 17);
+  updTitle.frame = NSMakeRect(16, 13, MAX(120, cw - checkW - 44), 17);
   updTitle.autoresizingMask = NSViewWidthSizable;
   [updCard addSubview:updTitle];
 
@@ -2377,11 +2497,11 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [updateNote bind:NSValueBinding toObject:updater withKeyPath:@"status" options:nil];
   updateNote.font = [NSFont systemFontOfSize:11.5];
   updateNote.textColor = NSColor.secondaryLabelColor;
-  updateNote.frame = NSMakeRect(16, 31, cw - 170, 30);
+  updateNote.frame = NSMakeRect(16, 33, MAX(120, cw - checkW - 44), 30);
   updateNote.autoresizingMask = NSViewWidthSizable;
   [updCard addSubview:updateNote];
 
-  SlateQuietButton* check = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 146, 16, 130, 26)
+  SlateQuietButton* check = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - checkW, 20, checkW, 28)
                                                               title:@"Check for Updates…"
                                                              target:updater
                                                              action:@selector(checkForUpdates:)
@@ -2390,13 +2510,14 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   [check bind:NSEnabledBinding toObject:updater withKeyPath:@"canCheckForUpdates" options:nil];
   [updCard addSubview:check];
 
-  [self addDividerToCard:updCard y:70];
+  [self addDividerToCard:updCard y:73];
 
   NSButton* automatic = [NSButton checkboxWithTitle:@"Automatically check for updates" target:self action:@selector(updateChecksChanged:)];
   automatic.controlSize = NSControlSizeSmall;
   automatic.font = [NSFont systemFontOfSize:12];
   automatic.state = updater.automaticallyChecksForUpdates ? NSControlStateValueOn : NSControlStateValueOff;
-  automatic.frame = NSMakeRect(16, 84, cw - 32, 18);
+  automatic.frame = NSMakeRect(16, 87, cw - 32, 18);
+  automatic.autoresizingMask = NSViewWidthSizable;
   [updCard addSubview:automatic];
 
   NSButton* downloads = [NSButton checkboxWithTitle:@"Automatically download updates" target:self action:@selector(updateDownloadsChanged:)];
@@ -2404,24 +2525,28 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
   downloads.font = [NSFont systemFontOfSize:12];
   downloads.state = updater.automaticallyDownloadsUpdates ? NSControlStateValueOn : NSControlStateValueOff;
   downloads.enabled = updater.automaticallyChecksForUpdates;
-  downloads.frame = NSMakeRect(16, 110, cw - 32, 18);
+  downloads.frame = NSMakeRect(16, 114, cw - 32, 18);
+  downloads.autoresizingMask = NSViewWidthSizable;
   [updCard addSubview:downloads];
 
-  // Keyboard Shortcuts Card
-  y += 146 + 20;
+  // Keyboard Shortcuts Card with crisp aligned keycap badges
+  y += 150 + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Shortcuts"];
   NSArray* shortcuts = @[
-    @[@"⌘ T", @"New Tab"],
-    @[@"⌘ W", @"Close Tab"],
-    @[@"⌘ L", @"Focus Address Bar"],
-    @[@"⌘ 1–9", @"Switch Tab"],
-    @[@"⇧ ⌘ S", @"Toggle Sidebar Tabs"],
-    @[@"⌘ S", @"Fold / Unfold Tab Strip"],
-    @[@"⇧ ⌘ B", @"Toggle Bookmarks Bar"],
-    @[@"⌥ ⌘ P", @"Picture-in-Picture"],
-    @[@"⌘ ,", @"Open Settings"]
+    @[@"⌘ T",     @"New Tab"],
+    @[@"⌘ W",     @"Close Tab"],
+    @[@"⌘ L",     @"Focus Address Bar"],
+    @[@"⇧ ↩",     @"Ask Slate AI from Omnibox"],
+    @[@"⌘ 1–9",   @"Switch Tab"],
+    @[@"⇧ ⌘ S",   @"Toggle Sidebar Tabs"],
+    @[@"⌘ S",     @"Fold / Unfold Tab Strip"],
+    @[@"⇧ ⌘ B",   @"Toggle Bookmarks Bar"],
+    @[@"⌥ ⌘ I",   @"Toggle Slate Inspector"],
+    @[@"⌥ ⌘ P",   @"Picture-in-Picture"],
+    @[@"⌘ ,",     @"Open Settings"]
   ];
-  CGFloat scH = shortcuts.count * 32.0;
+  const CGFloat scRowH = 38.0;
+  CGFloat scH = shortcuts.count * scRowH;
   SlateSettingsCard* scCard = [self addCardTo:doc y:y height:scH];
   cw = NSWidth(scCard.bounds);
   CGFloat sy = 0;
@@ -2430,20 +2555,33 @@ static SlateSettingsPanel* s_sharedSettingsPanel = nil;
     NSTextField* descField = [NSTextField labelWithString:sc[1]];
     descField.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
     descField.textColor = NSColor.labelColor;
-    descField.frame = NSMakeRect(16, sy + 8, cw - 110, 16);
+    descField.lineBreakMode = NSLineBreakByTruncatingTail;
+    descField.frame = NSMakeRect(16, sy + 11, cw - 120, 16);
     descField.autoresizingMask = NSViewWidthSizable;
     [scCard addSubview:descField];
 
-    NSTextField* keyField = [NSTextField labelWithString:sc[0]];
-    keyField.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
-    keyField.textColor = NSColor.secondaryLabelColor;
-    keyField.alignment = NSTextAlignmentRight;
-    keyField.frame = NSMakeRect(cw - 88, sy + 8, 72, 16);
-    keyField.autoresizingMask = NSViewMinXMargin;
-    [scCard addSubview:keyField];
+    NSString* keyStr = sc[0];
+    NSFont* keyFont = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightMedium];
+    CGFloat capW = MAX(42.0, ceil([keyStr sizeWithAttributes:@{NSFontAttributeName: keyFont}].width) + 16.0);
+    NSView* cap = [[NSView alloc] initWithFrame:NSMakeRect(cw - 16 - capW, sy + 8, capW, 22)];
+    cap.wantsLayer = YES;
+    cap.layer.cornerRadius = 5.5;
+    if (@available(macOS 11.0, *)) cap.layer.cornerCurve = kCACornerCurveContinuous;
+    cap.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.06].CGColor;
+    cap.layer.borderWidth = 0.75;
+    cap.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.40].CGColor;
+    cap.autoresizingMask = NSViewMinXMargin;
 
-    if (i + 1 < shortcuts.count) [self addDividerToCard:scCard y:sy + 31];
-    sy += 32;
+    NSTextField* keyField = [NSTextField labelWithString:keyStr];
+    keyField.font = keyFont;
+    keyField.textColor = NSColor.secondaryLabelColor;
+    keyField.alignment = NSTextAlignmentCenter;
+    keyField.frame = NSMakeRect(0, 4, capW, 14);
+    [cap addSubview:keyField];
+    [scCard addSubview:cap];
+
+    if (i + 1 < shortcuts.count) [self addDividerToCard:scCard y:sy + scRowH - 1];
+    sy += scRowH;
   }
 
   [self finishCanvas:doc scroll:scroll contentHeight:y + scH];
