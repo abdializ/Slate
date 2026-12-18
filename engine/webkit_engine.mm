@@ -68,7 +68,7 @@ static NSUInteger gSlatePeekUpSeq = 0;
 static NSUInteger gSlatePeekUsedSeq = 0;
 static BOOL gSlatePeekPressedSinceUp = NO;
 
-// Recent user interaction tracker (3.5s grace window) so async user-triggered
+// Recent user interaction tracker (8.0s same-site grace window) so async user-triggered
 // window.open() flows (e.g. click -> fetch() -> open test/exam/OAuth window)
 // succeed on the first try while unsolicited automatic pop-ups remain blocked.
 static __weak WKWebView* gSlateLastGestureView = nil;
@@ -1121,7 +1121,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     }
     if (!isUserInitiated && gSlateLastGestureView == webView && gSlateLastGestureAt >= 0.0) {
       const CFTimeInterval dt = CACurrentMediaTime() - gSlateLastGestureAt;
-      if (dt >= 0.0 && dt < 3.5) {
+      if (dt >= 0.0 && dt < 8.0) {
         const BOOL hostMatches =
             (!openerHostNS.length && !gSlateLastGestureHost.length) ||
             SlateSameSiteDomain(gSlateLastGestureHost, openerHostNS) ||
@@ -1202,6 +1202,46 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 - (void)webViewDidClose:(WKWebView *)webView {
   if (self.events && self.events->popup_close_requested) {
     self.events->popup_close_requested();
+  }
+}
+
+// WKUIDelegatePrivate: Report real browser window geometry so DOM window.outerWidth,
+// window.outerHeight, screenX, and screenY are non-zero (required by Safari/WebKit
+// pop-up blocker checks on Oleeo, HireVue, Pearson, Canvas, and OAuth pop-ups).
+- (void)_webView:(WKWebView *)webView getWindowFrameWithCompletionHandler:(void (^)(CGRect))completionHandler {
+  if (!completionHandler) return;
+  CGRect frame = CGRectZero;
+  if (webView.window) {
+    frame = NSRectToCGRect(webView.window.frame);
+  } else {
+    NSWindow* fallbackWin = NSApp.keyWindow ?: NSApp.mainWindow;
+    if (fallbackWin) {
+      frame = NSRectToCGRect(fallbackWin.frame);
+    } else if (!NSIsEmptyRect(webView.bounds)) {
+      frame = CGRectMake(0.0, 0.0, NSWidth(webView.bounds), NSHeight(webView.bounds));
+    } else {
+      frame = CGRectMake(100.0, 100.0, 1280.0, 800.0);
+    }
+  }
+  if (frame.size.width < 1.0 || frame.size.height < 1.0) {
+    frame = CGRectMake(frame.origin.x, frame.origin.y,
+                       MAX(frame.size.width, MAX(NSWidth(webView.bounds), 1024.0)),
+                       MAX(frame.size.height, MAX(NSHeight(webView.bounds), 768.0)));
+  }
+  completionHandler(frame);
+}
+
+// Keep tabbed browser geometry intact if a script calls window.resizeTo()/moveTo().
+- (void)_webView:(WKWebView *)webView setWindowFrame:(CGRect)frame {
+  (void)webView;
+  (void)frame;
+}
+
+// Bring an already-open popup tab to the foreground when the opener calls popup.focus().
+- (void)_focusWebView:(WKWebView *)webView {
+  (void)webView;
+  if (self.events && self.events->focus_requested) {
+    self.events->focus_requested();
   }
 }
 

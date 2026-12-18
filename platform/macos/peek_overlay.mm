@@ -1562,6 +1562,13 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   return nil;
 }
 
+- (void)_webView:(WKWebView *)webView getWindowFrameWithCompletionHandler:(void (^)(CGRect))completionHandler {
+  if (!completionHandler) return;
+  CGRect frame = webView.window ? NSRectToCGRect(webView.window.frame)
+                                : CGRectMake(0.0, 0.0, MAX(NSWidth(webView.bounds), 960.0), MAX(NSHeight(webView.bounds), 720.0));
+  completionHandler(frame);
+}
+
 // MARK: - DisplayLink & Render Loop
 
 - (void)startTicking {

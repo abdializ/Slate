@@ -17818,6 +17818,15 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    // Defer destruction until WebKit's delegate callback has returned.
    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf performClose:identifier reason:slate::CloseReason::Remove]; });
   };
+  events.focus_requested=[weakSelf,identifier]() {
+   dispatch_async(dispatch_get_main_queue(), ^{
+    SlateDelegate* s = weakSelf;
+    if(!s || s.quitting || !model.find(identifier) || model.closing(identifier)) return;
+    if(identifier != model.selected()) {
+     [s activateTab:identifier];
+    }
+   });
+  };
   events.popup_blocked=[weakSelf,identifier](std::string opener_host,std::string target_url) {
    SlateDelegate* s = weakSelf;
    if(!s) return;

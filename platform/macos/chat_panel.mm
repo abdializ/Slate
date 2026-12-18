@@ -7404,6 +7404,13 @@ static BOOL SlatePromptNeedsDeepReasoning(NSString *prompt, BOOL hasAttachments)
   return nil;
 }
 
+- (void)_webView:(WKWebView *)webView getWindowFrameWithCompletionHandler:(void (^)(CGRect))completionHandler {
+  if (!completionHandler) return;
+  CGRect frame = webView.window ? NSRectToCGRect(webView.window.frame)
+                                : CGRectMake(0.0, 0.0, MAX(NSWidth(webView.bounds), 960.0), MAX(NSHeight(webView.bounds), 720.0));
+  completionHandler(frame);
+}
+
 - (void)layout {
   [super layout];
   const CGFloat w = NSWidth(self.bounds);
