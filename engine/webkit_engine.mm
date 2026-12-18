@@ -68,6 +68,40 @@ static NSUInteger gSlatePeekUpSeq = 0;
 static NSUInteger gSlatePeekUsedSeq = 0;
 static BOOL gSlatePeekPressedSinceUp = NO;
 
+// Recent user interaction tracker (3.5s grace window) so async user-triggered
+// window.open() flows (e.g. click -> fetch() -> open test/exam/OAuth window)
+// succeed on the first try while unsolicited automatic pop-ups remain blocked.
+static __weak WKWebView* gSlateLastGestureView = nil;
+static NSString* gSlateLastGestureHost = nil;
+static CFTimeInterval gSlateLastGestureAt = -1.0;
+
+static NSString* SlateRegistrableDomain(NSString* host) {
+  if (!host.length) return @"";
+  NSString* h = host.lowercaseString;
+  while ([h hasSuffix:@"."]) h = [h substringToIndex:h.length - 1];
+  if ([h hasPrefix:@"www."] && h.length > 4) h = [h substringFromIndex:4];
+  NSArray<NSString*>* parts = [h componentsSeparatedByString:@"."];
+  if (parts.count < 2) return h;
+  NSString* last = parts.lastObject;
+  NSString* second = parts[parts.count - 2];
+  static NSSet<NSString*>* kSecondLevelCc = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    kSecondLevelCc = [NSSet setWithArray:@[@"co", @"com", @"edu", @"ac", @"gov", @"org", @"net"]];
+  });
+  if (parts.count >= 3 && last.length == 2 && [kSecondLevelCc containsObject:second]) {
+    return [NSString stringWithFormat:@"%@.%@.%@", parts[parts.count - 3], second, last];
+  }
+  return [NSString stringWithFormat:@"%@.%@", second, last];
+}
+
+static BOOL SlateSameSiteDomain(NSString* a, NSString* b) {
+  if (!a.length || !b.length) return NO;
+  NSString* ra = SlateRegistrableDomain(a);
+  NSString* rb = SlateRegistrableDomain(b);
+  return ra.length > 0 && [ra isEqualToString:rb];
+}
+
 static NSString* SlatePeekModifierSetting(void) {
   NSString* mode = [NSUserDefaults.standardUserDefaults stringForKey:@"SlatePeekModifier"];
   if ([mode isEqualToString:@"shift"] || [mode isEqualToString:@"alt"] || [mode isEqualToString:@"off"]) {
@@ -121,21 +155,52 @@ static void SlateInstallPeekClickMonitor(void) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     const NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
-                             NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
+                             NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown |
+                             NSEventMaskKeyDown;
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent*(NSEvent* event) {
       if (event.type == NSEventTypeLeftMouseDown) {
         gSlatePeekPressedSinceUp = YES;
+        WKWebView* wv = SlateWebViewUnderEvent(event);
+        if (wv) {
+          gSlateLastGestureView = wv;
+          gSlateLastGestureHost = wv.URL.host.lowercaseString ?: @"";
+          gSlateLastGestureAt = CACurrentMediaTime();
+        }
         return event;
       }
       if (event.type == NSEventTypeLeftMouseUp) {
         gSlatePeekUpKeys = event.modifierFlags & kSlatePeekModMask;
         gSlatePeekUpAt = CACurrentMediaTime();
-        gSlatePeekUpView = SlateWebViewUnderEvent(event);
+        WKWebView* wv = SlateWebViewUnderEvent(event);
+        gSlatePeekUpView = wv;
+        if (wv) {
+          gSlateLastGestureView = wv;
+          gSlateLastGestureHost = wv.URL.host.lowercaseString ?: @"";
+          gSlateLastGestureAt = gSlatePeekUpAt;
+        }
         gSlatePeekUpScreenPoint = event.window
             ? [event.window convertPointToScreen:event.locationInWindow]
             : [NSEvent mouseLocation];
         gSlatePeekPressedSinceUp = NO;
         gSlatePeekUpSeq++;
+        return event;
+      }
+      if (event.type == NSEventTypeKeyDown) {
+        const NSEventModifierFlags cmdCtrl = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+        if ((event.modifierFlags & cmdCtrl) == 0) {
+          NSResponder* resp = event.window.firstResponder;
+          if ([resp isKindOfClass:[NSView class]]) {
+            for (NSView* v = (NSView*)resp; v; v = v.superview) {
+              if ([v isKindOfClass:[WKWebView class]]) {
+                WKWebView* wv = (WKWebView*)v;
+                gSlateLastGestureView = wv;
+                gSlateLastGestureHost = wv.URL.host.lowercaseString ?: @"";
+                gSlateLastGestureAt = CACurrentMediaTime();
+                break;
+              }
+            }
+          }
+        }
         return event;
       }
       if (event.type == NSEventTypeRightMouseDown || event.type == NSEventTypeOtherMouseDown) {
@@ -1033,8 +1098,52 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     }
   }
 
-  // Link Peek & Split View on target="_blank" links when modifier-clicked or cross-site from a pinned tab.
-  if (urlStr.length && self.events) {
+  // Smart Pop-up Blocker Gatekeeper:
+  // Allow pop-ups when (a) pop-up blocking is disabled globally, (b) the opener site or source
+  // iframe host is explicitly allowed, or (c) the pop-up was triggered by a direct user gesture
+  // (including async fetch() -> window.open() flows within a 3.5s same-site grace window).
+  // Unsolicited/automatic pop-ups are blocked and reported so the user can allow the site in 1 click.
+  {
+    NSString* openerHostNS = webView.URL.host ?: @"";
+    NSString* sourceFrameHostNS = navigationAction.sourceFrame.request.URL.host ?: @"";
+    const BOOL siteAllowed =
+        ![SlatePrivacySecurity blockPopupsEnabled] ||
+        [SlatePrivacySecurity popupsAllowedForHost:openerHostNS] ||
+        (sourceFrameHostNS.length > 0 && [SlatePrivacySecurity popupsAllowedForHost:sourceFrameHostNS]);
+    BOOL isUserInitiated =
+        (navigationAction.navigationType == WKNavigationTypeLinkActivated ||
+         navigationAction.navigationType == WKNavigationTypeFormSubmitted);
+    if (!isUserInitiated) {
+      SEL userInitSel = NSSelectorFromString(@"_isUserInitiated");
+      if ([navigationAction respondsToSelector:userInitSel]) {
+        isUserInitiated = reinterpret_cast<BOOL (*)(id, SEL)>(objc_msgSend)(navigationAction, userInitSel);
+      }
+    }
+    if (!isUserInitiated && gSlateLastGestureView == webView && gSlateLastGestureAt >= 0.0) {
+      const CFTimeInterval dt = CACurrentMediaTime() - gSlateLastGestureAt;
+      if (dt >= 0.0 && dt < 3.5) {
+        const BOOL hostMatches =
+            (!openerHostNS.length && !gSlateLastGestureHost.length) ||
+            SlateSameSiteDomain(gSlateLastGestureHost, openerHostNS) ||
+            (sourceFrameHostNS.length > 0 && SlateSameSiteDomain(gSlateLastGestureHost, sourceFrameHostNS));
+        if (hostMatches) {
+          isUserInitiated = YES;
+        }
+      }
+    }
+    if (!siteAllowed && !isUserInitiated) {
+      NSString* reportHost = openerHostNS.length ? openerHostNS : sourceFrameHostNS;
+      fprintf(stderr, "SLATE_POPUP_BLOCKED opener=%s url=%s\n",
+              reportHost.UTF8String ?: "", urlStr.UTF8String ?: "about:blank");
+      if (self.events && self.events->popup_blocked) {
+        self.events->popup_blocked(reportHost.UTF8String ?: "", urlStr.UTF8String ?: "");
+      }
+      return nil;
+    }
+  }
+
+  // Link Peek & Split View on genuine target="_blank" link clicks (never hijack scripted window.open).
+  if (urlStr.length && self.events && navigationAction.navigationType == WKNavigationTypeLinkActivated) {
     NSString* scheme = url.scheme.lowercaseString;
     if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
       const NSEventModifierFlags mods = navigationAction.modifierFlags & kSlatePeekModMask;
@@ -1067,6 +1176,13 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     const BOOL isMiddleClick = (navigationAction.buttonNumber == 2);
     const BOOL isCmdClick = (mods & NSEventModifierFlagCommand) != 0;
     const BOOL openInBackground = (isMiddleClick || isCmdClick) && ((mods & NSEventModifierFlagShift) == 0);
+    // Invisible 1x1 popup-blocker probe (e.g. exam sites calling window.open('', '', 'width=1,height=1').close()):
+    // keep the probe tab in the background so it returns a live non-closed Window without flashing focus.
+    const BOOL isTinyProbe =
+        (!urlStr.length || [urlStr isEqualToString:@"about:blank"]) &&
+        windowFeatures.width != nil && windowFeatures.height != nil &&
+        windowFeatures.width.doubleValue > 0.0 && windowFeatures.width.doubleValue <= 16.0 &&
+        windowFeatures.height.doubleValue > 0.0 && windowFeatures.height.doubleValue <= 16.0;
     // Keep Cmd+Click / Middle-Click background links lazy (0 MB WebKit RAM until clicked)
     // when it is a plain HTTP(S) link activation that does not need a synchronous window.opener.
     NSString* scheme = url.scheme.lowercaseString;
@@ -1078,7 +1194,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
       return nil;
     }
     return (__bridge WKWebView*)self.events->create_popup_tab(
-        (__bridge void*)configuration, urlStr.UTF8String ?: "about:blank", openInBackground);
+        (__bridge void*)configuration, urlStr.UTF8String ?: "about:blank", openInBackground || isTinyProbe);
   }
   return nil;
 }
@@ -1898,7 +2014,9 @@ class WebKitEngine final : public BrowserEngine {
       config.defaultWebpagePreferences = prefs;
       config.preferences.fraudulentWebsiteWarningEnabled = YES;
     }
-    config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    // Route all window.open() calls through our delegate gatekeeper so per-site allowlist,
+    // user-gesture grace window, and the omnibox Pop-up Blocked indicator work reliably.
+    config.preferences.javaScriptCanOpenWindowsAutomatically = YES;
 
     if (popup_configuration) {
       // Preserve the opener's store, including its private or per-space session.
@@ -2624,6 +2742,7 @@ class WebKitEngine final : public BrowserEngine {
     delegate_.incognito = incognito_;
     delegate_.webView = web_view_;
     if (web_view_.configuration && web_view_.configuration.preferences) {
+      web_view_.configuration.preferences.javaScriptCanOpenWindowsAutomatically = YES;
       [SlateFrameRate applyToPreferences:web_view_.configuration.preferences];
     }
 
@@ -3225,7 +3344,8 @@ static WKWebView* BuildSpareWebView(WKWebsiteDataStore* store) {
     config.defaultWebpagePreferences = prefs;
     config.preferences.fraudulentWebsiteWarningEnabled = YES;
   }
-  config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+  // Route all window.open() calls through our delegate gatekeeper.
+  config.preferences.javaScriptCanOpenWindowsAutomatically = YES;
   if (@available(macOS 12.3, *)) {
     config.preferences.elementFullscreenEnabled = YES;
     config.preferences.siteSpecificQuirksModeEnabled = YES;
@@ -3536,7 +3656,8 @@ void* create_peek_webview(void* website_data_store, bool incognito, ShieldContro
     config.preferences.fraudulentWebsiteWarningEnabled = YES;
   }
   config.allowsAirPlayForMediaPlayback = YES;
-  config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+  // Route all window.open() calls through our delegate gatekeeper.
+  config.preferences.javaScriptCanOpenWindowsAutomatically = YES;
   config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAudio;
   if (@available(macOS 12.3, *)) {
     config.preferences.elementFullscreenEnabled = YES;

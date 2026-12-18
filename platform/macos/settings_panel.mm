@@ -40,6 +40,7 @@
 - (IBAction)trimMemoryNow:(id)sender;
 - (void)toggleShields:(id)sender;
 - (void)resumeAdBlockSite:(NSString*)site;
+- (void)popupPermissionDidChangeForHost:(NSString*)host;
 - (IBAction)showPasswordsPanel:(id)sender;
 - (IBAction)showImportBrowserData:(id)sender;
 - (void)applyTabStyle;
@@ -320,6 +321,7 @@
 @property (nonatomic, strong) NSSwitch* switchStrictPrivacy;
 @property (nonatomic, strong) NSSwitch* switchHttpsOnly;
 @property (nonatomic, strong) NSSwitch* switchWebRTCBlock;
+@property (nonatomic, strong) NSSwitch* switchBlockPopups;
 @property (nonatomic, strong) NSPopUpButton* vpnModePopup;
 @property (nonatomic, strong) NSTextField* vpnHostField;
 @property (nonatomic, strong) NSTextField* vpnPortField;
@@ -805,6 +807,7 @@ static const CGFloat kSettingsPadX = 32.0;
   _switchStrictPrivacy = nil;
   _switchHttpsOnly = nil;
   _switchWebRTCBlock = nil;
+  _switchBlockPopups = nil;
   _vpnModePopup = nil;
   _vpnHostField = nil;
   _vpnPortField = nil;
@@ -1919,7 +1922,7 @@ static const CGFloat kSettingsPadX = 32.0;
 
   // Protection Card
   y = [self addSectionCaptionTo:doc y:y text:@"Protection"];
-  SlateSettingsCard* shieldCard = [self addCardTo:doc y:y height:kSettingsRowH * 5];
+  SlateSettingsCard* shieldCard = [self addCardTo:doc y:y height:kSettingsRowH * 6];
   _switchShields = [self addSwitchRowToCard:shieldCard y:0
                                       title:@"Ad & Tracker Blocker"
                                    subtitle:@"Native WebKit filter (EasyList, EasyPrivacy, and Slate rules)"
@@ -1949,12 +1952,77 @@ static const CGFloat kSettingsPadX = 32.0;
                                        subtitle:@"Disable RTCPeerConnection in Private tabs"
                                              on:[SlatePrivacySecurity blockWebRTCInIncognito]
                                          action:@selector(toggleWebRTCBlockClicked:)];
+  [self addDividerToCard:shieldCard y:kSettingsRowH * 5 - 1];
+  _switchBlockPopups = [self addSwitchRowToCard:shieldCard y:kSettingsRowH * 5
+                                          title:@"Block Unsolicited Pop-ups"
+                                       subtitle:@"Allow user-triggered pop-ups and per-site exceptions while blocking automatic pop-ups"
+                                             on:[SlatePrivacySecurity blockPopupsEnabled]
+                                         action:@selector(toggleBlockPopupsClicked:)];
+
+  // Allowed Pop-up Sites Card
+  NSArray<NSString*>* popupSites = [SlatePrivacySecurity allowedPopupHosts];
+  y += kSettingsRowH * 6 + 22;
+  y = [self addSectionCaptionTo:doc y:y text:@"Allowed Pop-up Sites"];
+  const CGFloat popupCardH = popupSites.count == 0
+      ? 50.0
+      : (CGFloat)(popupSites.count * 48.0 + (popupSites.count > 1 ? 48.0 : 0.0));
+  SlateSettingsCard* popupCard = [self addCardTo:doc y:y height:popupCardH];
+  CGFloat cw = NSWidth(popupCard.bounds);
+  if (popupSites.count == 0) {
+    NSTextField* emptyPop = [NSTextField labelWithString:@"No sites allowed — click the omnibox badge or Site Card to allow pop-ups on a site."];
+    emptyPop.font = [NSFont systemFontOfSize:12];
+    emptyPop.textColor = NSColor.secondaryLabelColor;
+    emptyPop.lineBreakMode = NSLineBreakByTruncatingTail;
+    emptyPop.frame = NSMakeRect(16, 17, cw - 32, 16);
+    emptyPop.autoresizingMask = NSViewWidthSizable;
+    [popupCard addSubview:emptyPop];
+  } else {
+    CGFloat ry = 0;
+    for (NSUInteger i = 0; i < popupSites.count; ++i) {
+      NSString* host = popupSites[i];
+      NSTextField* label = [NSTextField labelWithString:host];
+      label.font = [NSFont systemFontOfSize:12.5];
+      label.frame = NSMakeRect(16, ry + 16, cw - 110, 16);
+      label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+      label.autoresizingMask = NSViewWidthSizable;
+      [popupCard addSubview:label];
+
+      SlateQuietButton* remove = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - 72, ry + 10, 72, 28)
+                                                                   title:@"Remove"
+                                                                  target:self
+                                                                  action:@selector(removeAllowedPopupSiteClicked:)
+                                                                 primary:NO];
+      remove.identifier = host;
+      remove.autoresizingMask = NSViewMinXMargin;
+      [popupCard addSubview:remove];
+      if (i + 1 < popupSites.count || popupSites.count > 1) {
+        [self addDividerToCard:popupCard y:ry + 47];
+      }
+      ry += 48;
+    }
+    if (popupSites.count > 1) {
+      NSTextField* countLbl = [NSTextField labelWithString:[NSString stringWithFormat:@"%lu sites allowed to open pop-up windows", (unsigned long)popupSites.count]];
+      countLbl.font = [NSFont systemFontOfSize:12];
+      countLbl.textColor = NSColor.secondaryLabelColor;
+      countLbl.frame = NSMakeRect(16, ry + 16, cw - 126, 16);
+      countLbl.autoresizingMask = NSViewWidthSizable;
+      [popupCard addSubview:countLbl];
+
+      SlateQuietButton* clearAll = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - 84, ry + 10, 84, 28)
+                                                                     title:@"Clear All"
+                                                                    target:self
+                                                                    action:@selector(clearAllowedPopupSitesClicked:)
+                                                                   primary:NO];
+      clearAll.autoresizingMask = NSViewMinXMargin;
+      [popupCard addSubview:clearAll];
+    }
+  }
 
   // Incognito VPN / Proxy Tunnel Card
-  y += kSettingsRowH * 5 + 22;
+  y += popupCardH + 22;
   y = [self addSectionCaptionTo:doc y:y text:@"Incognito Tunnel"];
   SlateSettingsCard* vpnCard = [self addCardTo:doc y:y height:242];
-  CGFloat cw = NSWidth(vpnCard.bounds);
+  cw = NSWidth(vpnCard.bounds);
 
   NSTextField* vpnTitle = [NSTextField labelWithString:@"VPN / Proxy Routing"];
   vpnTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
@@ -2156,6 +2224,30 @@ static const CGFloat kSettingsPadX = 32.0;
 }
 - (void)toggleWebRTCBlockClicked:(NSSwitch*)sender {
   [SlatePrivacySecurity setBlockWebRTCInIncognito:(sender.state == NSControlStateValueOn)];
+}
+- (void)toggleBlockPopupsClicked:(NSSwitch*)sender {
+  [SlatePrivacySecurity setBlockPopupsEnabled:(sender.state == NSControlStateValueOn)];
+  if ([self.slateDelegate respondsToSelector:@selector(popupPermissionDidChangeForHost:)]) {
+    [self.slateDelegate popupPermissionDidChangeForHost:nil];
+  }
+}
+- (void)removeAllowedPopupSiteClicked:(NSButton*)sender {
+  NSString* host = sender.identifier;
+  if (host.length) {
+    [SlatePrivacySecurity setPopupsAllowed:NO forHost:host];
+    if ([self.slateDelegate respondsToSelector:@selector(popupPermissionDidChangeForHost:)]) {
+      [self.slateDelegate popupPermissionDidChangeForHost:host];
+    }
+  }
+  [self renderCurrentPage];
+}
+- (void)clearAllowedPopupSitesClicked:(id)sender {
+  (void)sender;
+  [SlatePrivacySecurity clearAllowedPopupHosts];
+  if ([self.slateDelegate respondsToSelector:@selector(popupPermissionDidChangeForHost:)]) {
+    [self.slateDelegate popupPermissionDidChangeForHost:nil];
+  }
+  [self renderCurrentPage];
 }
 - (void)removeAllowedSiteClicked:(NSButton*)sender {
   [self.slateDelegate resumeAdBlockSite:sender.identifier];

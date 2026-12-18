@@ -8,6 +8,8 @@
 static NSString* const kStrictKey = @"slate.privacy.strictTracking";
 static NSString* const kHttpsOnlyKey = @"slate.privacy.httpsOnly";
 static NSString* const kWebRTCBlockKey = @"slate.privacy.blockWebRTCIncognito";
+static NSString* const kBlockPopupsKey = @"slate.privacy.blockPopups";
+static NSString* const kAllowedPopupHostsKey = @"slate.privacy.allowedPopupHosts";
 static NSString* const kProxyModeKey = @"slate.privacy.incognitoProxy.mode";
 static NSString* const kProxyHostKey = @"slate.privacy.incognitoProxy.host";
 static NSString* const kProxyPortKey = @"slate.privacy.incognitoProxy.port";
@@ -32,6 +34,72 @@ static NSString* const kProxyKeychainAccount = @"incognito-proxy-password";
 
 + (BOOL)blockWebRTCInIncognito { return [self boolForKey:kWebRTCBlockKey defaultValue:YES]; }
 + (void)setBlockWebRTCInIncognito:(BOOL)enabled { [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kWebRTCBlockKey]; }
+
++ (BOOL)blockPopupsEnabled { return [self boolForKey:kBlockPopupsKey defaultValue:YES]; }
++ (void)setBlockPopupsEnabled:(BOOL)enabled { [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kBlockPopupsKey]; }
+
++ (NSString*)normalizedPopupHost:(NSString*)hostOrURL {
+  if (!hostOrURL.length) return @"";
+  NSString* s = [hostOrURL stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if ([s containsString:@"://"]) {
+    NSURL* u = [NSURL URLWithString:s];
+    if (u.host.length) s = u.host;
+  }
+  s = s.lowercaseString;
+  if ([s hasPrefix:@"www."] && s.length > 4) s = [s substringFromIndex:4];
+  while ([s hasSuffix:@"."] && s.length > 1) s = [s substringToIndex:s.length - 1];
+  return s;
+}
+
++ (NSArray<NSString*>*)allowedPopupHosts {
+  NSArray* stored = [NSUserDefaults.standardUserDefaults arrayForKey:kAllowedPopupHostsKey];
+  if (![stored isKindOfClass:NSArray.class]) return @[];
+  NSMutableArray<NSString*>* clean = [NSMutableArray array];
+  for (id item in stored) {
+    if ([item isKindOfClass:NSString.class]) {
+      NSString* norm = [self normalizedPopupHost:(NSString*)item];
+      if (norm.length && ![clean containsObject:norm]) [clean addObject:norm];
+    }
+  }
+  [clean sortUsingSelector:@selector(compare:)];
+  return clean;
+}
+
++ (BOOL)popupsAllowedForHost:(NSString*)hostOrURL {
+  NSString* target = [self normalizedPopupHost:hostOrURL];
+  if (!target.length) return NO;
+  for (NSString* allowed in [self allowedPopupHosts]) {
+    if ([target isEqualToString:allowed] ||
+        [target hasSuffix:[@"." stringByAppendingString:allowed]]) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
++ (void)setPopupsAllowed:(BOOL)allowed forHost:(NSString*)hostOrURL {
+  NSString* target = [self normalizedPopupHost:hostOrURL];
+  if (!target.length) return;
+  NSMutableArray<NSString*>* list = [[self allowedPopupHosts] mutableCopy];
+  if (allowed) {
+    if (![list containsObject:target]) [list addObject:target];
+  } else {
+    NSMutableIndexSet* removeIdxs = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < list.count; ++i) {
+      NSString* entry = list[i];
+      if ([target isEqualToString:entry] || [target hasSuffix:[@"." stringByAppendingString:entry]]) {
+        [removeIdxs addIndex:i];
+      }
+    }
+    [list removeObjectsAtIndexes:removeIdxs];
+  }
+  [list sortUsingSelector:@selector(compare:)];
+  [NSUserDefaults.standardUserDefaults setObject:list forKey:kAllowedPopupHostsKey];
+}
+
++ (void)clearAllowedPopupHosts {
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:kAllowedPopupHostsKey];
+}
 
 + (SlateProxyMode)incognitoProxyMode {
   return (SlateProxyMode)[NSUserDefaults.standardUserDefaults integerForKey:kProxyModeKey];

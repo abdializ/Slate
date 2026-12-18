@@ -37,6 +37,7 @@ struct EngineEvents {
   // Open a regular link in a new adjacent tab (e.g. Cmd+Click or Middle-Click).
   std::function<void(std::string url, bool background)> open_link_in_tab;
   std::function<void()> popup_close_requested;
+  std::function<void(std::string opener_host, std::string target_url)> popup_blocked;
   std::function<void(std::function<void(bool)>)> confirm_leave;
   std::function<void()> closed;
   std::function<std::vector<std::pair<std::string, std::string>>(std::string)> credential_autofill_query;

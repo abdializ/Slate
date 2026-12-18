@@ -3,6 +3,7 @@
 
 #import "platform/macos/site_card_panel.h"
 #import "platform/macos/plate_components.h"
+#import "platform/macos/privacy_security.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
@@ -15,6 +16,7 @@
 - (void)resetZoom:(id)sender;
 - (void)printPage:(id)sender;
 - (void)sharePage:(id)sender;
+- (void)popupPermissionDidChangeForHost:(NSString*)host;
 @end
 
 static const CGFloat kMenuRowHeight = 26.0;
@@ -355,7 +357,11 @@ static NSString* CleanSiteHost(NSURL* url) {
   }
 
   [self certifyIfNeeded];
-  [self renderContent];
+  if (self.isVisible && fabs(NSHeight(self.frame) - [self calculatedHeight]) > 0.5) {
+    [self resizeAndRenderAnimated:NO];
+  } else {
+    [self renderContent];
+  }
 }
 
 - (void)updateZoomPercent:(int)percent {
@@ -386,11 +392,17 @@ static NSString* CleanSiteHost(NSURL* url) {
   }
 }
 
+- (BOOL)supportsSitePopupToggle {
+  NSString* scheme = _pageURL.scheme.lowercaseString;
+  return ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) && _pageURL.host.length > 0;
+}
+
 - (CGFloat)calculatedHeight {
   if (_deeper) {
     return kMenuPadVertical + 44 + 22 + 56 + kMenuSeparatorHeight + (_serverTrust ? kMenuRowHeight : 0) + kMenuRowHeight + kMenuPadVertical;
   } else {
-    return kMenuPadVertical + 44 + kMenuRowHeight + kMenuRowHeight + kMenuRowHeight + kMenuSeparatorHeight + kMenuRowHeight + kMenuRowHeight + kMenuPadVertical;
+    const CGFloat popupRowH = [self supportsSitePopupToggle] ? kMenuRowHeight : 0;
+    return kMenuPadVertical + 44 + kMenuRowHeight + popupRowH + kMenuRowHeight + kMenuRowHeight + kMenuSeparatorHeight + kMenuRowHeight + kMenuRowHeight + kMenuPadVertical;
   }
 }
 
@@ -477,6 +489,35 @@ static NSString* CleanSiteHost(NSURL* url) {
     [weakSelf showDeeperViewAnimated:YES];
   };
   [_containerView addSubview:safetyRow];
+
+  // Pop-up Windows per-site toggle row
+  if ([self supportsSitePopupToggle]) {
+    y -= kMenuRowHeight;
+    NSString* host = _pageURL.host;
+    const BOOL globallyBlocking = [SlatePrivacySecurity blockPopupsEnabled];
+    const BOOL allowed = !globallyBlocking || [SlatePrivacySecurity popupsAllowedForHost:host];
+    SlateSiteCardRowView* popupRow = [[SlateSiteCardRowView alloc] initWithFrame:NSMakeRect(0, y, kMenuCardWidth, kMenuRowHeight)];
+    popupRow.leadingImage = [NSImage imageWithSystemSymbolName:(allowed ? @"macwindow.on.rectangle" : @"rectangle.badge.xmark")
+                                      accessibilityDescription:@"Pop-up Windows"];
+    popupRow.imageColor = allowed
+        ? [NSColor colorWithCalibratedRed:0.25 green:0.75 blue:0.40 alpha:1.0]
+        : [NSColor colorWithCalibratedRed:0.94 green:0.42 blue:0.28 alpha:1.0];
+    popupRow.title = @"Pop-up Windows";
+    popupRow.keyEquivalent = allowed ? @"Allowed" : @"Blocked";
+    popupRow.actionBlock = ^{
+      if (!globallyBlocking) {
+        [SlatePrivacySecurity setBlockPopupsEnabled:YES];
+        [SlatePrivacySecurity setPopupsAllowed:NO forHost:host];
+      } else {
+        [SlatePrivacySecurity setPopupsAllowed:!allowed forHost:host];
+      }
+      [weakSelf renderContent];
+      if ([weakSelf.owner respondsToSelector:@selector(popupPermissionDidChangeForHost:)]) {
+        [weakSelf.owner popupPermissionDidChangeForHost:host];
+      }
+    };
+    [_containerView addSubview:popupRow];
+  }
 
   // Copy Address Row
   y -= kMenuRowHeight;

@@ -759,6 +759,8 @@ struct RuntimeTab {
  int video_height=0;
  std::string video_quality;
  bool is_hdr=false;
+ std::string blocked_popup_host;
+ std::vector<std::string> blocked_popup_urls;
 };
 static slate::TabModel model;
 static std::map<TabId,RuntimeTab> runtimes;
@@ -1047,6 +1049,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSLayoutConstraint* securityButtonLeading;
 @property(strong) NSLayoutConstraint* addressLeading;
 @property(strong) NSLayoutConstraint* addressTrailing;
+@property(strong) NSButton* popupBlockedButton;
+@property(strong) NSLayoutConstraint* popupBlockedButtonWidth;
+@property(strong) NSLayoutConstraint* popupBlockedButtonTrailing;
 @property(strong) NSButton* autofillButton;
 @property(strong) NSLayoutConstraint* autofillButtonWidth;
 @property(strong) NSLayoutConstraint* autofillButtonTrailing;
@@ -1091,6 +1096,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (IBAction)useSelectionForFind:(id)sender;
 - (void)updatePipButtonState;
 - (void)updateAutofillButtonState;
+- (void)updatePopupBlockedButtonState;
+- (void)popupPermissionDidChangeForHost:(NSString*)host;
+- (IBAction)showPopupBlockedMenu:(id)sender;
 - (IBAction)triggerAutofillAction:(id)sender;
 - (IBAction)showSiteCard:(id)sender;
 - (void)updateSecurityChrome;
@@ -9767,6 +9775,26 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.autofillButton.action=@selector(triggerAutofillAction:);
  self.autofillButton.hidden=YES;
  [self.omnibox addSubview:self.autofillButton];
+ self.popupBlockedButton=[[NSButton alloc] initWithFrame:NSZeroRect];
+ self.popupBlockedButton.translatesAutoresizingMaskIntoConstraints=NO;
+ self.popupBlockedButton.bordered=NO;
+ self.popupBlockedButton.bezelStyle=NSBezelStyleRegularSquare;
+ self.popupBlockedButton.buttonType=NSButtonTypeMomentaryChange;
+ self.popupBlockedButton.imagePosition=NSImageOnly;
+ self.popupBlockedButton.imageScaling=NSImageScaleProportionallyDown;
+ self.popupBlockedButton.refusesFirstResponder=YES;
+ if (@available(macOS 11.0, *)) {
+  NSImageSymbolConfiguration* popCfg=[NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightMedium];
+  NSImage* popImg=[NSImage imageWithSystemSymbolName:@"rectangle.badge.xmark" accessibilityDescription:@"Pop-up Blocked"]
+   ?: [NSImage imageWithSystemSymbolName:@"macwindow.badge.plus" accessibilityDescription:@"Pop-up Blocked"];
+  self.popupBlockedButton.image=[popImg imageWithSymbolConfiguration:popCfg];
+ }
+ self.popupBlockedButton.contentTintColor=ColorSRGB(0.94,0.42,0.28);
+ self.popupBlockedButton.toolTip=@"Pop-up blocked — click to allow";
+ self.popupBlockedButton.target=self;
+ self.popupBlockedButton.action=@selector(showPopupBlockedMenu:);
+ self.popupBlockedButton.hidden=YES;
+ [self.omnibox addSubview:self.popupBlockedButton];
  self.pipButton=[[NSButton alloc] initWithFrame:NSZeroRect];
  self.pipButton.translatesAutoresizingMaskIntoConstraints=NO;
  self.pipButton.bordered=NO;
@@ -10165,7 +10193,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.autofillButtonWidth=[self.autofillButton.widthAnchor constraintEqualToConstant:0],
   [self.autofillButton.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
   [self.autofillButton.heightAnchor constraintEqualToConstant:18],
-  self.addressTrailing=[self.address.trailingAnchor constraintEqualToAnchor:self.autofillButton.leadingAnchor constant:-4],
+  self.popupBlockedButtonTrailing=[self.popupBlockedButton.trailingAnchor constraintEqualToAnchor:self.autofillButton.leadingAnchor constant:0],
+  self.popupBlockedButtonWidth=[self.popupBlockedButton.widthAnchor constraintEqualToConstant:0],
+  [self.popupBlockedButton.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor],
+  [self.popupBlockedButton.heightAnchor constraintEqualToConstant:18],
+  self.addressTrailing=[self.address.trailingAnchor constraintEqualToAnchor:self.popupBlockedButton.leadingAnchor constant:-4],
   [self.address.centerYAnchor constraintEqualToAnchor:self.omnibox.centerYAnchor]
  ]];
  // Suggest panel is lazily allocated on first omnibox query (zero second NSWindow at cold launch).
@@ -11142,6 +11174,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  self.downloadButton.barInk=ink;
  [self updateAutofillButtonState];
+ [self updatePopupBlockedButtonState];
  [self updatePipButtonState];
  [self updateCopyUrlButtonState];
  self.downloadButton.barMuted=muted;
@@ -12816,6 +12849,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.securityButtonWidth.constant=showSecurity ? 18 : 0;
  self.securityButtonLeading.constant=showSecurity ? 16 : 0;
  [self updateSecurityChrome];
+ [self updatePopupBlockedButtonState];
  [self updateCopyUrlButtonState];
  if([self.omnibox isKindOfClass:SlateOmnibox.class]) [(SlateOmnibox*)self.omnibox applyContrast];
  if(!show || !self.addressOpen) [self hideSuggestions];
@@ -12962,6 +12996,135 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.autofillButton.hidden = YES;
   self.autofillButtonWidth.constant = 0;
  }
+}
+- (void)updatePopupBlockedButtonState {
+ if(!self.popupBlockedButton) return;
+ const TabId selectedId = model.selected();
+ const auto* tab = model.find(selectedId);
+ auto rIt = runtimes.find(selectedId);
+ if(self.quitting || self.addressDirty || !tab || rIt == runtimes.end() || rIt->second.blocked_popup_host.empty()) {
+  self.popupBlockedButton.hidden = YES;
+  self.popupBlockedButtonWidth.constant = 0;
+  self.popupBlockedButtonTrailing.constant = 0;
+  return;
+ }
+ NSString* host = Text(rIt->second.blocked_popup_host);
+ if(![SlatePrivacySecurity blockPopupsEnabled] || [SlatePrivacySecurity popupsAllowedForHost:host]) {
+  rIt->second.blocked_popup_host.clear();
+  rIt->second.blocked_popup_urls.clear();
+  self.popupBlockedButton.hidden = YES;
+  self.popupBlockedButtonWidth.constant = 0;
+  self.popupBlockedButtonTrailing.constant = 0;
+  return;
+ }
+ self.popupBlockedButton.hidden = NO;
+ self.popupBlockedButtonWidth.constant = 22;
+ self.popupBlockedButtonTrailing.constant = -2;
+ self.popupBlockedButton.contentTintColor = ColorSRGB(0.94, 0.42, 0.28);
+ self.popupBlockedButton.toolTip = [NSString stringWithFormat:@"Pop-up blocked on %@ — click to allow", host];
+}
+- (void)popupPermissionDidChangeForHost:(NSString*)host {
+ const BOOL globallyOff = ![SlatePrivacySecurity blockPopupsEnabled];
+ const BOOL hostNowAllowed = globallyOff || (host.length && [SlatePrivacySecurity popupsAllowedForHost:host]);
+ if(hostNowAllowed) {
+  for(auto& kv : runtimes) {
+   if(!kv.second.blocked_popup_host.empty()) {
+    NSString* bh = Text(kv.second.blocked_popup_host);
+    if(globallyOff || [SlatePrivacySecurity popupsAllowedForHost:bh]) {
+     kv.second.blocked_popup_host.clear();
+     kv.second.blocked_popup_urls.clear();
+    }
+   }
+  }
+ }
+ [self updatePopupBlockedButtonState];
+}
+- (IBAction)showPopupBlockedMenu:(id)sender {
+ (void)sender;
+ if(!self.popupBlockedButton) return;
+ [[SlateShortcutTooltip sharedTooltip] hideForAnchor:self.popupBlockedButton animated:NO];
+ const TabId selectedId = model.selected();
+ auto rIt = runtimes.find(selectedId);
+ if(rIt == runtimes.end() || rIt->second.blocked_popup_host.empty()) {
+  [self updatePopupBlockedButtonState];
+  return;
+ }
+ NSString* host = Text(rIt->second.blocked_popup_host);
+ NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Pop-up Blocked"];
+ NSMenuItem* hdr = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Pop-up blocked on %@", host]
+                                              action:nil keyEquivalent:@""];
+ hdr.enabled = NO;
+ [menu addItem:hdr];
+ [menu addItem:[NSMenuItem separatorItem]];
+
+ NSMenuItem* allowReload = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Always allow pop-ups on %@ & Reload", host]
+                                                      action:@selector(allowPopupsForMenuHostAndReload:)
+                                               keyEquivalent:@""];
+ allowReload.target = self;
+ allowReload.representedObject = host;
+ if(@available(macOS 11.0, *)) {
+  allowReload.image = [NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"Allow and Reload"];
+ }
+ [menu addItem:allowReload];
+
+ NSMenuItem* allowOnly = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Always allow pop-ups on %@", host]
+                                                    action:@selector(allowPopupsForMenuHost:)
+                                             keyEquivalent:@""];
+ allowOnly.target = self;
+ allowOnly.representedObject = host;
+ if(@available(macOS 11.0, *)) {
+  allowOnly.image = [NSImage imageWithSystemSymbolName:@"macwindow.on.rectangle" accessibilityDescription:@"Allow Pop-ups"];
+ }
+ [menu addItem:allowOnly];
+
+ NSMutableArray<NSString*>* openable = [NSMutableArray array];
+ for(const auto& u : rIt->second.blocked_popup_urls) {
+  NSString* urlStr = Text(u);
+  NSURL* parsed = [NSURL URLWithString:urlStr];
+  NSString* sc = parsed.scheme.lowercaseString;
+  if([sc isEqualToString:@"http"] || [sc isEqualToString:@"https"]) {
+   [openable addObject:urlStr];
+  }
+ }
+ if(openable.count > 0) {
+  [menu addItem:[NSMenuItem separatorItem]];
+  NSUInteger shown = 0;
+  for(NSString* urlStr in openable) {
+   if(shown >= 5) break;
+   NSString* label = urlStr.length > 52 ? [[urlStr substringToIndex:51] stringByAppendingString:@"…"] : urlStr;
+   NSMenuItem* openItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Open %@", label]
+                                                     action:@selector(openBlockedPopupMenuURL:)
+                                              keyEquivalent:@""];
+   openItem.target = self;
+   openItem.representedObject = urlStr;
+   if(@available(macOS 11.0, *)) {
+    openItem.image = [NSImage imageWithSystemSymbolName:@"arrow.up.right.square" accessibilityDescription:@"Open Pop-up"];
+   }
+   [menu addItem:openItem];
+   ++shown;
+  }
+ }
+
+ NSRect frame = self.popupBlockedButton.bounds;
+ [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(frame) + 4) inView:self.popupBlockedButton];
+}
+- (void)allowPopupsForMenuHostAndReload:(NSMenuItem*)item {
+ NSString* host = [item.representedObject isKindOfClass:NSString.class] ? (NSString*)item.representedObject : nil;
+ if(!host.length) return;
+ [SlatePrivacySecurity setPopupsAllowed:YES forHost:host];
+ [self popupPermissionDidChangeForHost:host];
+ [self reload:nil];
+}
+- (void)allowPopupsForMenuHost:(NSMenuItem*)item {
+ NSString* host = [item.representedObject isKindOfClass:NSString.class] ? (NSString*)item.representedObject : nil;
+ if(!host.length) return;
+ [SlatePrivacySecurity setPopupsAllowed:YES forHost:host];
+ [self popupPermissionDidChangeForHost:host];
+}
+- (void)openBlockedPopupMenuURL:(NSMenuItem*)item {
+ NSString* urlStr = [item.representedObject isKindOfClass:NSString.class] ? (NSString*)item.representedObject : nil;
+ if(!urlStr.length) return;
+ [self openLinkFromTab:model.selected() url:urlStr background:NO];
 }
 - (void)updateCopyUrlButtonState {
  if(!self.urlCopyButton) return;
@@ -13400,6 +13563,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self updateLoadChrome];
  [self updateSecurityChrome];
  [self updateAutofillButtonState];
+ [self updatePopupBlockedButtonState];
  [self updatePipButtonState];
  [self updateCopyUrlButtonState];
 }
@@ -17478,8 +17642,18 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   const bool isPopupTab=self.pendingPopupTab==identifier && self.pendingPopupConfiguration!=nil;
   events.address_changed=[weakSelf,identifier,isPopupTab](std::string url) {
    if(isPopupTab && url=="about:blank") url="about:blank#popup";
-   if(url.starts_with("https://") || url.starts_with("http://") || url=="about:blank" || url=="about:blank#popup")
+   if(url.starts_with("https://") || url.starts_with("http://") || url=="about:blank" || url=="about:blank#popup") {
+    auto rIt = runtimes.find(identifier);
+    if(rIt != runtimes.end() && !rIt->second.blocked_popup_host.empty()) {
+     NSString* nextHost = [SlatePrivacySecurity normalizedPopupHost:Text(url)];
+     if(!nextHost.length || ![nextHost isEqualToString:Text(rIt->second.blocked_popup_host)]) {
+      rIt->second.blocked_popup_host.clear();
+      rIt->second.blocked_popup_urls.clear();
+      if(identifier == model.selected()) [weakSelf updatePopupBlockedButtonState];
+     }
+    }
     model.update(identifier,std::move(url),{});
+   }
    [weakSelf scheduleRefresh]; [weakSelf scheduleSave];
   };
   events.title_changed=[weakSelf,identifier](std::string title) {
@@ -17643,6 +17817,43 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   events.popup_close_requested=[weakSelf,identifier]() {
    // Defer destruction until WebKit's delegate callback has returned.
    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf performClose:identifier reason:slate::CloseReason::Remove]; });
+  };
+  events.popup_blocked=[weakSelf,identifier](std::string opener_host,std::string target_url) {
+   SlateDelegate* s = weakSelf;
+   if(!s) return;
+   auto it = runtimes.find(identifier);
+   if(it == runtimes.end()) return;
+   NSString* normHost = [SlatePrivacySecurity normalizedPopupHost:Text(opener_host)];
+   if(!normHost.length) {
+    const auto* tab = model.find(identifier);
+    if(tab) normHost = [SlatePrivacySecurity normalizedPopupHost:Text(tab->url)];
+   }
+   if(!normHost.length) return;
+   it->second.blocked_popup_host = normHost.UTF8String;
+   if(!target_url.empty() && target_url != "about:blank") {
+    auto& urls = it->second.blocked_popup_urls;
+    if(std::find(urls.begin(), urls.end(), target_url) == urls.end() && urls.size() < 6) {
+     urls.push_back(target_url);
+    }
+   }
+   if(identifier == model.selected()) {
+    [s updatePopupBlockedButtonState];
+    // Defer the pill hint to the next runloop turn so if the page immediately shows window.alert(),
+    // the hint pops right after the user clicks OK.
+    __weak SlateDelegate* tipOwner = s;
+    dispatch_async(dispatch_get_main_queue(), ^{
+     SlateDelegate* strong = tipOwner;
+     if(!strong || identifier != model.selected() || !strong.popupBlockedButton || strong.popupBlockedButton.hidden) return;
+     SlateShortcutTooltip* tip = [SlateShortcutTooltip sharedTooltip];
+     [tip showForAnchor:strong.popupBlockedButton title:@"Pop-up blocked — click to allow" keys:nil copied:NO];
+     const NSUInteger tipGen = tip.hideGen;
+     NSView* anchor = strong.popupBlockedButton;
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      SlateShortcutTooltip* cur = [SlateShortcutTooltip sharedTooltip];
+      if(cur.hideGen == tipGen) [cur hideForAnchor:anchor animated:YES];
+     });
+    });
+   }
   };
   events.confirm_leave=[weakSelf,identifier](std::function<void(bool)> completion) {
    NSAlert* alert=[[NSAlert alloc] init]; alert.messageText=@"Leave this page?";
@@ -21324,6 +21535,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  BOOL caretAtEnd=![editor isKindOfClass:NSTextView.class] || (editor.selectedRange.length==0 && editor.selectedRange.location==next.length);
  self.addressPreventInline=self.addressDeleting || looksLikePaste || trailingSpace || !caretAtEnd || marked || (next.length<oldFull.length && [oldFull hasPrefix:next]);
  self.addressDirty=YES; self.addressTyped=next; self.addressPrevField=next; self.addressEnding=nil;
+ [self updatePopupBlockedButtonState];
  [self updateCopyUrlButtonState];
  [self fetchSuggestions];
  if(!self.addressPreventInline && !marked) {

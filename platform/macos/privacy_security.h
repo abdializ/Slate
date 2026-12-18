@@ -27,6 +27,17 @@ typedef NS_ENUM(NSInteger, SlateProxyMode) {
 + (BOOL)blockWebRTCInIncognito;
 + (void)setBlockWebRTCInIncognito:(BOOL)enabled;
 
+/// Global pop-up blocker toggle (blocks unsolicited/automatic pop-ups while permitting user-triggered pop-ups and allowed sites).
++ (BOOL)blockPopupsEnabled;
++ (void)setBlockPopupsEnabled:(BOOL)enabled;
+
+/// Per-site pop-up allowlist (normalized hostname, e.g. "canvas.edu").
++ (NSString*)normalizedPopupHost:(nullable NSString*)hostOrURL;
++ (BOOL)popupsAllowedForHost:(nullable NSString*)hostOrURL;
++ (void)setPopupsAllowed:(BOOL)allowed forHost:(nullable NSString*)hostOrURL;
++ (NSArray<NSString*>*)allowedPopupHosts;
++ (void)clearAllowedPopupHosts;
+
 + (SlateProxyMode)incognitoProxyMode;
 + (void)setIncognitoProxyMode:(SlateProxyMode)mode;
 
