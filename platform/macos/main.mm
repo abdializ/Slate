@@ -1403,6 +1403,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)newIncognitoTab:(id)sender;
 - (void)showStealthInfo:(id)sender;
 - (void)openNewWindowWithUrl:(NSString*)url;
+- (void)openNewWindowWithUrl:(NSString*)url incognito:(BOOL)incognito;
 - (WKWebView*)openPopupTabWithConfiguration:(WKWebViewConfiguration*)configuration url:(NSString*)url incognito:(BOOL)incognito sourceTab:(TabId)sourceTab background:(BOOL)background;
 - (void)openLinkFromTab:(TabId)sourceTab url:(NSString*)url background:(BOOL)background;
 - (BOOL)ensureRuntimeForTab:(TabId)identifier;
@@ -4925,7 +4926,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  const CGFloat w = NSWidth(self.bounds);
  const CGFloat doorSize = 26.0;
  const CGFloat spacing = 2.0;
- const BOOL rail = (self.owner && [self.owner sidebarIconRail]) || w < 100;
+ const BOOL rail = (w > 1.0) ? (w < kSidebarLabelWidth) : (self.owner && [self.owner sidebarIconRail]);
  const BOOL showDotsRow = [self showsSwitcherRowForRail:rail];
 
  [CATransaction begin];
@@ -4992,7 +4993,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  [self updateDoors];
 }
 - (void)downloadsClicked:(id)sender {
- if(self.owner) [[SlateDownloadsPanel sharedPanel] toggleForButton:self.downloadsDoor inWindow:self.owner.window];
+ if(self.owner) [[SlateDownloadsPanel sharedPanel] toggleForButton:self.downloadsDoor inWindow:(self.window ?: self.owner.window)];
  [self updateDoors];
 }
 - (void)passwordsClicked:(id)sender {
@@ -8553,14 +8554,68 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @end
 
 @class SlateDetachedTabWindow;
+
+@interface SlateFlippedSidebarCanvas : NSView
+@end
+@implementation SlateFlippedSidebarCanvas
+- (BOOL)isFlipped { return YES; }
+@end
+
 @interface SlateDetachedTabPill : SlateTabPill
 @property(weak) SlateDetachedTabWindow* controller;
 @end
+
+@interface SlateDetachedSidebarRow : NSView
+@property(weak) SlateDetachedTabWindow* controller;
+@property TabId tabId;
+@property(strong) SlateTabBubble* bubble;
+@property(strong) NSTextField* titleLabel;
+@property(strong) SlateTabActionButton* closeButton;
+@property(strong) SlateTabActionButton* speakerButton;
+@property(strong) NSImageView* pipBadge;
+@property(strong) NSTrackingArea* hoverArea;
+@property BOOL hovering;
+@property BOOL selectedRow;
+@property BOOL railMode;
+@property BOOL incognitoTab;
+@property(strong) NSColor* inkColor;
+@property(strong) NSColor* mutedColor;
+- (void)configureWithTab:(const slate::Tab&)tab selected:(BOOL)selected rail:(BOOL)rail ink:(NSColor*)ink muted:(NSColor*)muted;
+@end
+
+@interface SlateDetachedSidebarAddRow : NSView
+@property(weak) SlateDetachedTabWindow* controller;
+@property(strong) NSImageView* plusIcon;
+@property(strong) NSTextField* titleLabel;
+@property(strong) NSTrackingArea* hoverArea;
+@property BOOL hovering;
+@property BOOL railMode;
+@property(strong) NSColor* inkColor;
+- (void)updateStyleForRail:(BOOL)rail ink:(NSColor*)ink;
+@end
+
+@interface SlateDetachedResizeHandle : NSView
+@property(weak) SlateDetachedTabWindow* controller;
+@end
+
 @interface SlateDetachedTabWindow : NSObject <NSWindowDelegate, SlateOmniboxDelegate>
 @property(weak) SlateDelegate* owner;
 @property TabId tabId;
 @property(strong) NSWindow* window;
+@property(strong) CAGradientLayer* chromeGradientLayer;
 @property(strong) NSView* titlebar;
+@property(strong) NSView* sidebar;
+@property(strong) SlateDragRegion* sidebarDrag;
+@property(strong) SlateSpacePillButton* sidebarSpacePill;
+@property(strong) NSScrollView* sidebarScroll;
+@property(strong) SlateFlippedSidebarCanvas* sidebarCanvas;
+@property(strong) NSMutableDictionary<NSNumber*,SlateDetachedSidebarRow*>* sidebarRows;
+@property(strong) SlateDetachedSidebarAddRow* sidebarAddRow;
+@property(strong) CALayer* dropIndicatorLayer;
+@property(strong) SlateSidebarFoot* sidebarFoot;
+@property(strong) SlateDetachedResizeHandle* resizeHandle;
+@property(strong) SlatePlateShadowView* plateShadowView;
+@property(strong) NSView* chromePlate;
 @property(strong) NSView* toolbar;
 @property(strong) NSView* bookmarksBar;
 @property(strong) NSView* pageContainer;
@@ -8572,9 +8627,20 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @property(strong) NSView* tabCanvas;
 @property(strong) NSButton* addButton;
 @property BOOL closingWindow;
+@property BOOL verticalMode;
+@property BOOL sidebarCollapsed;
+@property CGFloat sidebarUserWidth;
+@property(strong) NSColor* windowBarColor;
+@property(strong) NSColor* windowBarInk;
+@property(strong) NSColor* windowBarMuted;
+@property(strong) NSColor* windowAccentInk;
+@property(strong) NSColor* windowAccentMuted;
 @property(strong) SlateOmnibox* omnibox;
 @property(strong) SlateAddressField* address;
+@property(strong) NSButton* stealthBadge;
+@property(strong) NSButton* popupBlockedButton;
 @property(strong) SlateCopyUrlButton* urlCopyButton;
+@property(strong) SlateNavButton* sidebarToggleButton;
 @property(strong) SlateNavButton* backButton;
 @property(strong) SlateNavButton* forwardButton;
 @property(strong) SlateNavButton* reloadButton;
@@ -8585,18 +8651,450 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @property(strong) NSMutableDictionary<NSString*,NSButton*>* extensionButtons;
 @property(strong) NSButton* downloadButton;
 - (instancetype)initWithOwner:(SlateDelegate*)owner tab:(TabId)tabId atScreenPoint:(NSPoint)point;
+- (instancetype)initWithOwner:(SlateDelegate*)owner tab:(TabId)tabId frame:(NSRect)frame;
 - (void)refresh;
+- (void)syncLayoutFromOwner;
+- (void)toggleSidebar:(id)sender;
+- (void)setSidebarWidthLive:(CGFloat)width;
+- (BOOL)isSidebarIconRail;
+- (CGFloat)effectiveSidebarWidth;
+- (BOOL)isVerticalSidebarShown;
 - (void)showNewTabPage;
 - (void)dismissWithoutClosingTab;
 - (void)selectTab:(TabId)identifier;
 - (void)removeTab:(TabId)identifier;
 - (void)layoutTabs;
+- (void)layoutSidebarTabs;
+- (void)updateTrafficLightsAnimated:(BOOL)animated;
+- (void)updatePopupBlockedButtonState;
 - (TabId)insertionBeforeAtScreenPoint:(NSPoint)point excluding:(TabId)identifier;
+- (TabId)verticalInsertionBeforeAtScreenPoint:(NSPoint)point excluding:(TabId)identifier;
+- (void)showVerticalDropIndicatorBefore:(TabId)before;
+- (void)hideVerticalDropIndicator;
+- (void)showTabContextMenuForTab:(TabId)identifier withEvent:(NSEvent*)event inView:(NSView*)view;
 - (void)newTab:(id)sender;
 - (void)focusAddress;
+- (void)goBack:(id)sender;
+- (void)goForward:(id)sender;
+- (void)reload:(id)sender;
+- (void)copyCurrentUrl:(id)sender;
+- (void)showSiteInformation:(id)sender;
 @end
+
+@implementation SlateDetachedResizeHandle
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)resetCursorRects {
+ [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
+}
+- (void)mouseDown:(NSEvent*)event {
+ SlateDetachedTabWindow* ctrl = self.controller;
+ if(!ctrl || !ctrl.window || ctrl.closingWindow) return;
+ if(event.clickCount >= 2) {
+  [ctrl setSidebarWidthLive:kSidebarOpenWidth];
+  return;
+ }
+ const CGFloat startX = [ctrl.window convertPointToScreen:event.locationInWindow].x;
+ const CGFloat startW = ctrl.sidebarUserWidth > 0 ? ctrl.sidebarUserWidth : kSidebarOpenWidth;
+ while(YES) {
+  NSEvent* next = [ctrl.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp
+   untilDate:NSDate.distantFuture inMode:NSEventTrackingRunLoopMode dequeue:YES];
+  if(!next) break;
+  const CGFloat curX = [ctrl.window convertPointToScreen:next.locationInWindow].x;
+  const CGFloat rawW = startW + (curX - startX);
+  const CGFloat snapped = rawW < 112.0 ? kSidebarBubbleWidth : MIN(440.0, MAX(kSidebarLabelWidth, rawW));
+  [ctrl setSidebarWidthLive:snapped];
+  if(next.type == NSEventTypeLeftMouseUp) break;
+ }
+}
+@end
+
+@implementation SlateDetachedSidebarAddRow
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 8.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+  self.plusIcon = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  if(@available(macOS 11.0, *)) {
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightMedium];
+   self.plusIcon.image = [[NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"New Tab"] imageWithSymbolConfiguration:cfg];
+  }
+  self.plusIcon.imageScaling = NSImageScaleProportionallyDown;
+  [self addSubview:self.plusIcon];
+  self.titleLabel = [NSTextField labelWithString:@"New Tab"];
+  self.titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+  self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  [self addSubview:self.titleLabel];
+  self.toolTip = @"New Tab (⌘T)";
+ }
+ return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.hoverArea) [self removeTrackingArea:self.hoverArea];
+ self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.hoverArea];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ self.hovering = NO;
+ [self updateVisuals];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ self.hovering = YES;
+ [self updateVisuals];
+}
+- (void)mouseExited:(NSEvent*)event {
+ self.hovering = NO;
+ [self updateVisuals];
+}
+- (void)mouseDown:(NSEvent*)event {
+ (void)event;
+ [self.controller newTab:self];
+}
+- (void)updateVisuals {
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ NSColor* ink = self.inkColor ?: NSColor.labelColor;
+ const BOOL darkBg = ColorIsDark(self.window.backgroundColor ?: NSColor.windowBackgroundColor);
+ const CGFloat hoverAlpha = darkBg ? 0.08 : 0.06;
+ self.layer.backgroundColor = self.hovering ? [ink colorWithAlphaComponent:hoverAlpha].CGColor : NSColor.clearColor.CGColor;
+ NSColor* fg = [ink colorWithAlphaComponent:self.hovering ? 0.88 : 0.62];
+ self.plusIcon.contentTintColor = fg;
+ self.titleLabel.textColor = fg;
+ [CATransaction commit];
+}
+- (void)updateStyleForRail:(BOOL)rail ink:(NSColor*)ink {
+ self.railMode = rail;
+ self.inkColor = ink;
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ if(rail) {
+  self.titleLabel.hidden = YES;
+  self.plusIcon.frame = NSMakeRect(round((w - 15.0) * 0.5), round((h - 15.0) * 0.5), 15.0, 15.0);
+ } else {
+  self.titleLabel.hidden = NO;
+  self.plusIcon.frame = NSMakeRect(10.0, round((h - 14.0) * 0.5), 14.0, 14.0);
+  self.titleLabel.frame = NSMakeRect(33.0, round((h - 16.0) * 0.5), MAX(0.0, w - 42.0), 16.0);
+ }
+ [self updateVisuals];
+}
+- (void)layout {
+ [super layout];
+ [self updateStyleForRail:self.railMode ink:self.inkColor];
+}
+@end
+
+@implementation SlateDetachedSidebarRow
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 8.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+
+  self.bubble = [[SlateTabBubble alloc] initWithFrame:NSMakeRect(9, 9, 16, 16)];
+  [self addSubview:self.bubble];
+
+  self.titleLabel = [NSTextField labelWithString:@""];
+  self.titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+  self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.titleLabel.maximumNumberOfLines = 1;
+  self.titleLabel.usesSingleLineMode = YES;
+  self.titleLabel.cell.wraps = NO;
+  self.titleLabel.cell.scrollable = NO;
+  self.titleLabel.cell.truncatesLastVisibleLine = YES;
+  [self addSubview:self.titleLabel];
+
+  self.speakerButton = [[SlateTabActionButton alloc] initWithFrame:NSMakeRect(0, 0, 16, 16)];
+  self.speakerButton.target = self;
+  self.speakerButton.action = @selector(toggleMuteClicked:);
+  self.speakerButton.hidden = YES;
+  [self addSubview:self.speakerButton];
+
+  self.pipBadge = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 14, 14)];
+  if(@available(macOS 11.0, *)) {
+   NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:9.5 weight:NSFontWeightMedium];
+   self.pipBadge.image = [[NSImage imageWithSystemSymbolName:@"pip.fill" accessibilityDescription:@"Picture in Picture"] imageWithSymbolConfiguration:cfg];
+  }
+  self.pipBadge.hidden = YES;
+  [self addSubview:self.pipBadge];
+
+  self.closeButton = [[SlateTabActionButton alloc] initWithFrame:NSMakeRect(0, 0, 16, 16)];
+  self.closeButton.image = SlateCachedSymbol(@"xmark", @"Close Tab", 9.0, NSFontWeightSemibold);
+  self.closeButton.toolTip = @"Close Tab (⌘W)";
+  self.closeButton.target = self;
+  self.closeButton.action = @selector(closeClicked:);
+  self.closeButton.hidden = YES;
+  [self addSubview:self.closeButton];
+ }
+ return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.hoverArea) [self removeTrackingArea:self.hoverArea];
+ self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.hoverArea];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ self.hovering = NO;
+ [self updateVisuals];
+}
+- (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+ [super viewWillMoveToWindow:newWindow];
+ if(!newWindow) {
+  self.hovering = NO;
+  [self updateVisuals];
+ }
+}
+- (void)mouseEntered:(NSEvent*)event {
+ (void)event;
+ self.hovering = YES;
+ [self updateVisuals];
+}
+- (void)mouseExited:(NSEvent*)event {
+ (void)event;
+ self.hovering = NO;
+ [self updateVisuals];
+}
+- (void)closeClicked:(id)sender {
+ (void)sender;
+ SlateDetachedTabWindow* ctrl = self.controller;
+ if(ctrl && ctrl.owner && !ctrl.closingWindow) [ctrl.owner closeTabWithId:self.tabId];
+}
+- (void)toggleMuteClicked:(id)sender {
+ (void)sender;
+ SlateDetachedTabWindow* ctrl = self.controller;
+ if(ctrl && ctrl.owner && !ctrl.closingWindow) {
+  [ctrl.owner toggleTabMute:self.tabId];
+  [ctrl layoutSidebarTabs];
+ }
+}
+- (void)otherMouseDown:(NSEvent*)event {
+ if(event.buttonNumber == 2) {
+  SlateDetachedTabWindow* ctrl = self.controller;
+  if(ctrl && ctrl.owner && !ctrl.closingWindow) [ctrl.owner closeTabWithId:self.tabId];
+  return;
+ }
+ [super otherMouseDown:event];
+}
+- (void)rightMouseDown:(NSEvent*)event {
+ SlateDetachedTabWindow* ctrl = self.controller;
+ if(ctrl && !ctrl.closingWindow) {
+  [ctrl showTabContextMenuForTab:self.tabId withEvent:event inView:self];
+  return;
+ }
+ [super rightMouseDown:event];
+}
+- (void)mouseDown:(NSEvent*)event {
+ SlateDetachedTabWindow* ctrl = self.controller;
+ if(!ctrl || ctrl.closingWindow || !ctrl.window) return;
+ // Ignore clicks that belong to the close or speaker buttons.
+ NSPoint localPt = [self convertPoint:event.locationInWindow fromView:nil];
+ if(!self.closeButton.hidden && NSPointInRect(localPt, NSInsetRect(self.closeButton.frame, -3, -3))) {
+  [self closeClicked:self.closeButton];
+  return;
+ }
+ if(!self.speakerButton.hidden && NSPointInRect(localPt, NSInsetRect(self.speakerButton.frame, -3, -3))) {
+  [self toggleMuteClicked:self.speakerButton];
+  return;
+ }
+ const TabId identifier = self.tabId;
+ NSWindow* sourceWindow = ctrl.window;
+ const NSPoint start = [sourceWindow convertPointToScreen:event.locationInWindow];
+ [ctrl selectTab:identifier];
+ BOOL dragging = NO;
+ while(YES) {
+  NSEvent* next = [sourceWindow nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp|NSEventMaskKeyDown
+   untilDate:NSDate.distantFuture inMode:NSEventTrackingRunLoopMode dequeue:YES];
+  if(!next) break;
+#if defined(SLATE_ENABLE_VERIFY)
+  if([NSProcessInfo.processInfo.environment[@"SLATE_AUTOMATED_INPUT_ONLY"] boolValue] && next.timestamp > 0) continue;
+#endif
+  if(next.type == NSEventTypeKeyDown) { if(next.keyCode == 53) { break; } continue; }
+  const NSPoint point = [sourceWindow convertPointToScreen:next.locationInWindow];
+  if(next.type == NSEventTypeLeftMouseDragged) {
+   if(!dragging && hypot(point.x - start.x, point.y - start.y) > 6.0) dragging = YES;
+   if(dragging) {
+    self.alphaValue = 0.55;
+    [NSCursor.closedHandCursor set];
+    const NSRect sbScreen = [sourceWindow convertRectToScreen:[ctrl.sidebar convertRect:ctrl.sidebar.bounds toView:nil]];
+    if(NSPointInRect(point, NSInsetRect(sbScreen, -10.0, -10.0))) {
+     TabId before = [ctrl verticalInsertionBeforeAtScreenPoint:point excluding:identifier];
+     [ctrl showVerticalDropIndicatorBefore:before];
+    } else {
+     [ctrl hideVerticalDropIndicator];
+    }
+   }
+  } else {
+   [ctrl hideVerticalDropIndicator];
+   if(dragging) {
+    if(![ctrl.owner dropTab:identifier atScreenPoint:point]) {
+     const NSRect sbScreen = [sourceWindow convertRectToScreen:[ctrl.sidebar convertRect:ctrl.sidebar.bounds toView:nil]];
+     if(!NSPointInRect(point, NSInsetRect(sbScreen, -10.0, -10.0))) {
+      [ctrl.owner tearOffTab:identifier atScreenPoint:point];
+     }
+    }
+   }
+   break;
+  }
+ }
+ [ctrl hideVerticalDropIndicator];
+ self.alphaValue = 1.0;
+ [NSCursor.arrowCursor set];
+}
+- (void)configureWithTab:(const slate::Tab&)tab selected:(BOOL)selected rail:(BOOL)rail ink:(NSColor*)ink muted:(NSColor*)muted {
+ self.tabId = tab.id;
+ self.selectedRow = selected;
+ self.railMode = rail;
+ self.incognitoTab = tab.incognito;
+ self.inkColor = ink;
+ self.mutedColor = muted;
+
+ SlateDelegate* owner = self.controller.owner;
+ self.bubble.owner = owner;
+ self.bubble.tabId = tab.id;
+ self.bubble.selectedTab = selected;
+ auto loadIt = runtimes.find(tab.id);
+ const BOOL loading = (loadIt != runtimes.end() && loadIt->second.loading);
+ self.bubble.loading = loading;
+ const BOOL isAsleep = !model.live(tab.id) && !selected && tab.url != "about:blank";
+ self.bubble.asleep = isAsleep;
+ self.bubble.mark = [owner iconForTab:tab];
+
+ NSString* title = TabSidebarTitle(tab);
+ self.titleLabel.stringValue = title;
+ self.titleLabel.alphaValue = isAsleep ? 0.60 : 1.0;
+ self.toolTip = title;
+
+ const BOOL isMuted = [owner tabIsMuted:tab.id];
+ const BOOL isAudible = [owner tabIsAudible:tab.id];
+ if(isMuted) {
+  self.speakerButton.image = SlateCachedSymbol(@"speaker.slash.fill", @"Unmute Tab", 9.0, NSFontWeightRegular);
+  self.speakerButton.toolTip = @"Unmute Tab";
+ } else if(isAudible) {
+  self.speakerButton.image = SlateCachedSymbol(@"speaker.wave.2.fill", @"Mute Tab", 9.0, NSFontWeightRegular);
+  self.speakerButton.toolTip = @"Mute Tab";
+ }
+ self.speakerButton.contentTintColor = muted ?: NSColor.secondaryLabelColor;
+ self.closeButton.contentTintColor = muted ?: NSColor.secondaryLabelColor;
+ self.pipBadge.contentTintColor = muted ?: NSColor.secondaryLabelColor;
+ self.pipBadge.hidden = !tab.pip_active;
+ [self.bubble setNeedsDisplay:YES];
+ [self updateVisuals];
+}
+- (void)updateVisuals {
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ NSColor* ink = self.inkColor ?: NSColor.labelColor;
+ const BOOL darkBg = ColorIsDark(self.window.backgroundColor ?: NSColor.windowBackgroundColor);
+
+ if(self.selectedRow) {
+  NSColor* selBg = self.incognitoTab
+   ? [ColorSRGB(0.55, 0.45, 0.95) colorWithAlphaComponent:0.24]
+   : [ink colorWithAlphaComponent:(darkBg ? 0.14 : 0.10)];
+  self.layer.backgroundColor = selBg.CGColor;
+ } else if(self.hovering) {
+  self.layer.backgroundColor = [ink colorWithAlphaComponent:(darkBg ? 0.08 : 0.06)].CGColor;
+ } else {
+  self.layer.backgroundColor = NSColor.clearColor.CGColor;
+ }
+
+ if(self.railMode) {
+  const CGFloat markSize = RailMarkForWidth(w);
+  self.bubble.frame = NSMakeRect(round((w - markSize) * 0.5), round((h - markSize) * 0.5), markSize, markSize);
+  self.titleLabel.hidden = YES;
+  self.closeButton.hidden = YES;
+  self.speakerButton.hidden = YES;
+  self.pipBadge.hidden = YES;
+  [CATransaction commit];
+  return;
+ }
+
+ self.titleLabel.hidden = NO;
+ const CGFloat iconSide = 16.0;
+ const CGFloat indent = 9.0;
+ self.bubble.frame = NSMakeRect(indent, round((h - iconSide) * 0.5), iconSide, iconSide);
+
+ SlateDelegate* owner = self.controller.owner;
+ const BOOL isAudible = owner && [owner tabIsAudible:self.tabId];
+ const BOOL isMuted = owner && [owner tabIsMuted:self.tabId];
+ const BOOL hasAudio = isAudible || isMuted;
+ const auto* tab = model.find(self.tabId);
+ const BOOL isPip = tab && tab->pip_active;
+
+ CGFloat rightOffset = w - 22.0;
+ if(self.hovering) {
+  self.closeButton.hidden = NO;
+  self.closeButton.frame = NSMakeRect(rightOffset, round((h - 16.0) * 0.5), 16.0, 16.0);
+  rightOffset -= 21.0;
+ } else {
+  if(self.closeButton.hovered) {
+   self.closeButton.hovered = NO;
+   [self.closeButton updateLayer];
+  }
+  self.closeButton.hidden = YES;
+ }
+
+ if(hasAudio) {
+  self.speakerButton.hidden = NO;
+  self.speakerButton.frame = NSMakeRect(rightOffset, round((h - 16.0) * 0.5), 16.0, 16.0);
+  rightOffset -= 20.0;
+ } else {
+  self.speakerButton.hidden = YES;
+ }
+
+ if(isPip) {
+  self.pipBadge.hidden = NO;
+  self.pipBadge.frame = NSMakeRect(rightOffset, round((h - 16.0) * 0.5), 16.0, 16.0);
+  rightOffset -= 19.0;
+ } else {
+  self.pipBadge.hidden = YES;
+ }
+
+ const CGFloat trailingLimit = rightOffset + ((self.hovering || hasAudio || isPip) ? 0.0 : 14.0);
+ const CGFloat labelX = indent + iconSide + 8.0;
+ self.titleLabel.frame = NSMakeRect(labelX, round((h - 16.0) * 0.5), MAX(0.0, trailingLimit - labelX), 16.0);
+ if(self.selectedRow) {
+  self.titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+  self.titleLabel.textColor = ink;
+ } else if(self.hovering) {
+  self.titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+  self.titleLabel.textColor = [ink colorWithAlphaComponent:0.90];
+ } else {
+  self.titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+  self.titleLabel.textColor = [ink colorWithAlphaComponent:0.78];
+ }
+ [CATransaction commit];
+}
+- (void)layout {
+ [super layout];
+ [self updateVisuals];
+}
+@end
+
 @implementation SlateDetachedTabPill
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)rightMouseDown:(NSEvent*)event {
+ SlateDetachedTabWindow* ctrl = self.controller;
+ if(ctrl && !ctrl.closingWindow) {
+  [ctrl showTabContextMenuForTab:self.tabId withEvent:event inView:self];
+  return;
+ }
+ [super rightMouseDown:event];
+}
 - (void)mouseDown:(NSEvent*)event {
  SlateDetachedTabWindow* controller=self.controller;
  if(!controller || controller.closingWindow) return;
@@ -8629,15 +9127,23 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [NSCursor.arrowCursor set];
 }
 @end
+
 @implementation SlateDetachedTabWindow
 - (SlateNavButton*)navigationButton:(NSString*)symbol description:(NSString*)description
-                                  frame:(NSRect)frame action:(SEL)action {
+                                  frame:(NSRect)frame action:(SEL)action motion:(SlateNavMotion)motion {
  SlateNavButton* button=[[SlateNavButton alloc] initWithFrame:frame];
- button.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:description];
+ if(@available(macOS 11.0, *)) {
+  NSImageSymbolConfiguration* cfg=[NSImageSymbolConfiguration configurationWithPointSize:13.0 weight:NSFontWeightRegular];
+  button.image=[[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:description] imageWithSymbolConfiguration:cfg];
+ } else {
+  button.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:description];
+ }
  button.bordered=NO;
  button.imagePosition=NSImageOnly;
+ button.navMotion=motion;
  button.target=self;
  button.action=action;
+ button.toolTip=description;
  button.wantsLayer=YES;
  button.layer.cornerRadius=8;
  [self.toolbar addSubview:button];
@@ -8651,343 +9157,1042 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  button.bordered=NO;
  button.imagePosition=NSImageOnly;
  button.toolTip=description;
+ button.refusesFirstResponder=YES;
  [self.toolbar addSubview:button];
  return button;
 }
+- (BOOL)isVerticalSidebarShown {
+ return self.verticalMode && !self.sidebarCollapsed;
+}
+- (BOOL)isHorizontalStripShown {
+ return !self.verticalMode && !self.sidebarCollapsed;
+}
+- (CGFloat)effectiveSidebarWidth {
+ if(![self isVerticalSidebarShown]) return 0.0;
+ const CGFloat winW = self.window ? NSWidth(self.window.frame) : 1120.0;
+ return ClampSidebarWidth(self.sidebarUserWidth > 0 ? self.sidebarUserWidth : kSidebarOpenWidth, winW);
+}
+- (BOOL)isSidebarIconRail {
+ return [self isVerticalSidebarShown] && [self effectiveSidebarWidth] < kSidebarLabelWidth;
+}
+- (NSPoint)desiredTrafficLightsCenter {
+ if([self isHorizontalStripShown]) {
+  return NSMakePoint(25.0, kTitlebarHeight * 0.5);
+ }
+ if(self.verticalMode) {
+  if(!self.sidebarCollapsed) {
+   const BOOL rail = [self isSidebarIconRail];
+   return NSMakePoint(rail ? 19.0 : kArdiaLightsSidebarCenter.x, kArdiaLightsSidebarCenter.y);
+  }
+  // Vertical sidebar collapsed: sit cleanly aligned with the toolbar leading edge.
+  return NSMakePoint(25.0, kPlateInset + kToolbarHeight * 0.5 + 1.0);
+ }
+ return NSMakePoint(25.0, kPlateInset + kToolbarHeight * 0.5 + 1.0);
+}
+- (void)updateTrafficLightsAnimated:(BOOL)animated {
+ if(!self.window || self.closingWindow) return;
+ if((self.window.styleMask & NSWindowStyleMaskFullScreen) != 0) return;
+ const NSTimeInterval dur = animated ? 0.16 : 0.0;
+ CAMediaTimingFunction* timing = animated ? ArdiaCurveDockSlide() : nil;
+ SlateSetArdiaTrafficLightsCenter(self.window, [self desiredTrafficLightsCenter], dur, timing);
+}
+- (void)toggleSidebar:(id)sender {
+ (void)sender;
+ if(self.closingWindow) return;
+ self.sidebarCollapsed = !self.sidebarCollapsed;
+ [self updateTrafficLightsAnimated:YES];
+ [self layoutChrome];
+ [self refresh];
+ auto it = runtimes.find(self.tabId);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->host_geometry_changed();
+}
+- (void)setSidebarWidthLive:(CGFloat)width {
+ if(self.closingWindow) return;
+ self.sidebarUserWidth = ClampSidebarWidth(width, self.window ? NSWidth(self.window.frame) : 1120.0);
+ if(self.sidebarCollapsed && self.verticalMode) self.sidebarCollapsed = NO;
+ [self updateTrafficLightsAnimated:NO];
+ [self layoutChrome];
+ [self layoutSidebarTabs];
+ auto it = runtimes.find(self.tabId);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->host_geometry_changed();
+}
+- (void)syncLayoutFromOwner {
+ if(self.closingWindow || !self.owner) return;
+ const BOOL modeChanged = (self.verticalMode != self.owner.verticalTabs);
+ self.verticalMode = self.owner.verticalTabs;
+ if(modeChanged) self.sidebarCollapsed = NO;
+ [self updateTrafficLightsAnimated:NO];
+ [self layoutChrome];
+ [self refresh];
+ auto it = runtimes.find(self.tabId);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->host_geometry_changed();
+}
 - (void)layoutChrome {
- [self layoutTabs];
- const CGFloat width=NSWidth(self.toolbar.bounds);
- const CGFloat omniboxWidth=MIN(1100,MAX(180,MIN(width*0.64,width-330)));
- self.omnibox.frame=NSMakeRect((width-omniboxWidth)/2,7,omniboxWidth,kOmniboxHeight);
- self.securityButton.frame=NSMakeRect(13,9,16,18);
- const CGFloat copyW = self.urlCopyButton.hidden ? 0 : 22;
- self.urlCopyButton.frame=NSMakeRect(omniboxWidth-30,round((kOmniboxHeight-22)*0.5),22,22);
- self.address.frame=NSMakeRect(38,4,MAX(40,omniboxWidth-50-(copyW ? 24 : 0)),30);
- self.bookmarkButton.frame=NSMakeRect(width-112,14,22,22);
- self.shieldsButton.frame=NSMakeRect(width-80,14,22,22);
- self.downloadButton.frame=NSMakeRect(width-48,14,22,22);
- self.bookmarksBar.hidden=!self.owner.showBookmarksBar;
- const CGFloat bookmarksHeight=self.owner.showBookmarksBar ? kBookmarksBarHeight : 0;
- self.bookmarksBar.frame=NSMakeRect(0,NSMinY(self.toolbar.frame)-bookmarksHeight,width,bookmarksHeight);
- self.pageContainer.frame=NSMakeRect(0,0,width,NSMinY(self.bookmarksBar.frame));
+ if(!self.window || !self.window.contentView) return;
+ NSView* root = self.window.contentView;
+ const CGFloat rootW = NSWidth(root.bounds);
+ const CGFloat rootH = NSHeight(root.bounds);
+ const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+ const CGFloat inset = isFs ? 5.0 : kPlateInset;
+ const BOOL showSidebar = [self isVerticalSidebarShown];
+ const BOOL showStrip = [self isHorizontalStripShown];
+ const CGFloat sideW = showSidebar ? [self effectiveSidebarWidth] : 0.0;
+ const CGFloat stripH = showStrip ? kTitlebarHeight : 0.0;
+
+ // 1. Top horizontal strip (only in horizontal-tabs mode)
+ self.titlebar.hidden = !showStrip;
+ self.titlebar.frame = NSMakeRect(0.0, rootH - stripH, rootW, stripH);
+
+ // 2. Left vertical sidebar (in vertical-tabs mode)
+ self.sidebar.hidden = !showSidebar;
+ self.sidebar.frame = NSMakeRect(0.0, 0.0, sideW, rootH);
+ if(showSidebar) {
+  const BOOL rail = [self isSidebarIconRail];
+  const CGFloat headerH = MAX(kSidebarHeaderHeight, 44.0);
+  const CGFloat footH = [self.sidebarFoot preferredHeightForRail:rail];
+  self.sidebarDrag.frame = NSMakeRect(0.0, rootH - headerH, sideW, headerH);
+  self.sidebarSpacePill.hidden = rail;
+  if(!rail) {
+   self.sidebarSpacePill.frame = NSMakeRect(76.0, round((headerH - 24.0) * 0.5) - 2.0, MAX(36.0, sideW - 84.0), 24.0);
+  }
+  self.sidebarFoot.frame = NSMakeRect(0.0, 0.0, sideW, footH);
+  const CGFloat listBottom = footH + 4.0;
+  const CGFloat listTop = rootH - headerH - 4.0;
+  const CGFloat padX = rail ? 6.0 : 10.0;
+  self.sidebarScroll.frame = NSMakeRect(padX, listBottom, MAX(20.0, sideW - padX * 2.0), MAX(20.0, listTop - listBottom));
+  [self.sidebarFoot setNeedsLayout:YES];
+  [self.sidebarFoot layoutSubtreeIfNeeded];
+ }
+ self.resizeHandle.hidden = !showSidebar;
+ if(showSidebar) {
+  self.resizeHandle.frame = NSMakeRect(sideW - 3.0, 0.0, 8.0, rootH);
+ }
+
+ // 3. Floating rounded chromePlate (matching main Slate window!)
+ const CGFloat plateX = showSidebar ? (sideW + inset) : inset;
+ const CGFloat plateY = inset;
+ const CGFloat plateW = MAX(220.0, rootW - plateX - inset);
+ const CGFloat plateTopInset = showStrip ? 0.0 : inset;
+ const CGFloat plateH = MAX(180.0, rootH - stripH - plateTopInset - plateY);
+ const NSRect plateRect = NSMakeRect(plateX, plateY, plateW, plateH);
+ self.plateShadowView.hidden = showStrip;
+ self.plateShadowView.shadowCornerRadius = isFs ? 8.0 : kPlateRadius;
+ self.plateShadowView.frame = plateRect;
+ self.chromePlate.frame = plateRect;
+
+ // 4. Inside chromePlate: toolbar -> bookmarksBar -> pageContainer
+ self.toolbar.frame = NSMakeRect(0.0, plateH - kToolbarHeight, plateW, kToolbarHeight);
+ const BOOL showBM = self.owner.showBookmarksBar;
+ self.bookmarksBar.hidden = !showBM;
+ const CGFloat bmH = showBM ? kBookmarksBarHeight : 0.0;
+ self.bookmarksBar.frame = NSMakeRect(0.0, plateH - kToolbarHeight - bmH, plateW, bmH);
+ self.pageContainer.frame = NSMakeRect(0.0, 0.0, plateW, MAX(40.0, plateH - kToolbarHeight - bmH));
+
+ // Keep toolbar top corners rounded like the main Slate window (never clip pageContainer / WKWebView!)
+ const CGFloat topRadius = showStrip ? 0.0 : (isFs ? 8.0 : kPlateRadius);
+ if(@available(macOS 11.0, *)) {
+  self.toolbar.layer.cornerCurve = kCACornerCurveContinuous;
+ }
+ self.toolbar.layer.cornerRadius = topRadius;
+ self.toolbar.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+ self.toolbar.layer.masksToBounds = (topRadius > 0.0);
+
+ // 5. Toolbar buttons & centered adaptive omnibox
+ const BOOL sharesTrafficLights = !isFs && !showSidebar && !showStrip;
+ const CGFloat navStartX = sharesTrafficLights ? 76.0 : 12.0;
+ const CGFloat navY = round((kToolbarHeight - 30.0) * 0.5);
+ self.sidebarToggleButton.frame = NSMakeRect(navStartX, navY, 30.0, 30.0);
+ self.backButton.frame          = NSMakeRect(navStartX + 34.0, navY, 30.0, 30.0);
+ self.forwardButton.frame       = NSMakeRect(navStartX + 68.0, navY, 30.0, 30.0);
+ self.reloadButton.frame        = NSMakeRect(navStartX + 102.0, navY, 30.0, 30.0);
+
+ const BOOL hideToolbarDownload = showSidebar;
+ self.downloadButton.hidden = hideToolbarDownload;
+ const CGFloat rightY = round((kToolbarHeight - 22.0) * 0.5);
+ CGFloat rx = plateW - 14.0;
+ if(!hideToolbarDownload) {
+  rx -= 22.0;
+  self.downloadButton.frame = NSMakeRect(rx, rightY, 22.0, 22.0);
+  rx -= 10.0;
+ }
+ rx -= 22.0;
+ self.shieldsButton.frame = NSMakeRect(rx, rightY, 22.0, 22.0);
+ rx -= 10.0;
+ rx -= 22.0;
+ self.bookmarkButton.frame = NSMakeRect(rx, rightY, 22.0, 22.0);
+ rx -= 12.0;
+
+ const CGFloat leftBound = navStartX + 140.0;
+ const CGFloat maxOmniW = MAX(140.0, rx - leftBound);
+ const CGFloat idealOmniW = MIN(680.0, MAX(220.0, plateW * 0.52));
+ const CGFloat omniW = MIN(maxOmniW, idealOmniW);
+ CGFloat omniX = round((plateW - omniW) * 0.5);
+ if(omniX < leftBound) omniX = leftBound;
+ if(omniX + omniW > rx) omniX = MAX(leftBound, rx - omniW);
+ self.omnibox.frame = NSMakeRect(omniX, round((kToolbarHeight - kOmniboxHeight) * 0.5), omniW, kOmniboxHeight);
+
+ // Inside omnibox: [security] [stealth?] [address] [popupBlocked?] [copyUrl?]
+ CGFloat oxL = 12.0;
+ if(!self.securityButton.hidden) {
+  self.securityButton.frame = NSMakeRect(oxL, round((kOmniboxHeight - 18.0) * 0.5), 18.0, 18.0);
+  oxL += 22.0;
+ }
+ if(!self.stealthBadge.hidden) {
+  const CGFloat sw = NSWidth(self.stealthBadge.frame) > 10.0 ? NSWidth(self.stealthBadge.frame) : 58.0;
+  self.stealthBadge.frame = NSMakeRect(oxL, round((kOmniboxHeight - 20.0) * 0.5), sw, 20.0);
+  oxL += sw + 6.0;
+ }
+ CGFloat oxR = omniW - 8.0;
+ if(!self.urlCopyButton.hidden) {
+  oxR -= 22.0;
+  self.urlCopyButton.frame = NSMakeRect(oxR, round((kOmniboxHeight - 22.0) * 0.5), 22.0, 22.0);
+  oxR -= 2.0;
+ }
+ if(!self.popupBlockedButton.hidden) {
+  oxR -= 22.0;
+  self.popupBlockedButton.frame = NSMakeRect(oxR, round((kOmniboxHeight - 18.0) * 0.5), 22.0, 18.0);
+  oxR -= 4.0;
+ }
+ self.address.frame = NSMakeRect(oxL, round((kOmniboxHeight - 22.0) * 0.5) - 1.0, MAX(40.0, oxR - oxL), 22.0);
+
+ if(self.chromeGradientLayer && !self.chromeGradientLayer.hidden) {
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.chromeGradientLayer.frame = root.bounds;
+  [CATransaction commit];
+ }
+
+ if(showStrip) [self layoutTabs];
+ if(showSidebar) [self layoutSidebarTabs];
+ [self updateTrafficLightsAnimated:NO];
 }
 - (instancetype)initWithOwner:(SlateDelegate*)owner tab:(TabId)tabId atScreenPoint:(NSPoint)point {
- if(!(self=[super init])) return nil;
- self.owner=owner;
- self.tabId=tabId;
- self.tabIds=[NSMutableArray arrayWithObject:@(tabId)];
- self.tabPills=[NSMutableDictionary dictionary];
- const NSSize size=NSMakeSize(MIN(1200,MAX(800,NSWidth(owner.window.frame)*0.85)),MIN(800,MAX(600,NSHeight(owner.window.frame)*0.85)));
- NSScreen* screen=owner.window.screen ?: NSScreen.mainScreen;
- const NSRect visible=screen.visibleFrame;
- const CGFloat x=MIN(MAX(NSMinX(visible),point.x-220),MAX(NSMinX(visible),NSMaxX(visible)-size.width));
- const CGFloat y=MIN(MAX(NSMinY(visible),point.y-size.height+48),MAX(NSMinY(visible),NSMaxY(visible)-size.height));
- self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(x,y,size.width,size.height)
+ const NSSize size = NSMakeSize(
+  MIN(1320.0, MAX(960.0, NSWidth(owner.window.frame) * 0.92)),
+  MIN(860.0, MAX(640.0, NSHeight(owner.window.frame) * 0.92)));
+ NSScreen* screen = owner.window.screen ?: NSScreen.mainScreen;
+ const NSRect visible = screen.visibleFrame;
+ const CGFloat x = MIN(MAX(NSMinX(visible), point.x - 160.0), MAX(NSMinX(visible), NSMaxX(visible) - size.width));
+ const CGFloat y = MIN(MAX(NSMinY(visible), point.y - size.height + 42.0), MAX(NSMinY(visible), NSMaxY(visible) - size.height));
+ return [self initWithOwner:owner tab:tabId frame:NSMakeRect(x, y, size.width, size.height)];
+}
+- (instancetype)initWithOwner:(SlateDelegate*)owner tab:(TabId)tabId frame:(NSRect)frame {
+ if(!(self = [super init])) return nil;
+ self.owner = owner;
+ self.tabId = tabId;
+ self.tabIds = [NSMutableArray arrayWithObject:@(tabId)];
+ self.tabPills = [NSMutableDictionary dictionary];
+ self.sidebarRows = [NSMutableDictionary dictionary];
+ self.verticalMode = owner.verticalTabs;
+ self.sidebarCollapsed = owner.tabsCollapsed;
+ self.sidebarUserWidth = owner.sidebarUserWidth > 0 ? owner.sidebarUserWidth : kSidebarOpenWidth;
+
+ self.window = [[NSWindow alloc] initWithContentRect:frame
   styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|
             NSWindowStyleMaskResizable|NSWindowStyleMaskFullSizeContentView
   backing:NSBackingStoreBuffered defer:NO];
- self.window.title=@"Slate";
- self.window.titleVisibility=NSWindowTitleHidden;
- self.window.titlebarAppearsTransparent=YES;
- self.window.titlebarSeparatorStyle=NSTitlebarSeparatorStyleNone;
- self.window.tabbingMode=NSWindowTabbingModeDisallowed;
- self.window.releasedWhenClosed=NO;
- self.window.minSize=owner.window.minSize;
- self.window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary|NSWindowCollectionBehaviorFullScreenAllowsTiling;
- self.window.delegate=self;
- NSView* root=self.window.contentView;
- root.wantsLayer=YES;
- self.titlebar=[[SlateDragRegion alloc] initWithFrame:NSMakeRect(0,size.height-kTitlebarHeight,size.width,kTitlebarHeight)];
- self.titlebar.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin;
- self.titlebar.wantsLayer=YES;
+ self.window.title = @"Slate";
+ self.window.titleVisibility = NSWindowTitleHidden;
+ self.window.titlebarAppearsTransparent = YES;
+ self.window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+ self.window.tabbingMode = NSWindowTabbingModeDisallowed;
+ self.window.releasedWhenClosed = NO;
+ self.window.minSize = owner.window.minSize;
+ self.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary|NSWindowCollectionBehaviorFullScreenAllowsTiling;
+ self.window.delegate = self;
+ SlateConfigureArdiaTrafficLights(self.window);
+
+ NSView* root = self.window.contentView;
+ root.wantsLayer = YES;
+
+ // Horizontal top tab strip (visible when !verticalMode)
+ self.titlebar = [[SlateDragRegion alloc] initWithFrame:NSZeroRect];
+ self.titlebar.wantsLayer = YES;
  [root addSubview:self.titlebar];
- self.toolbar=[[SlateDragRegion alloc] initWithFrame:NSMakeRect(0,size.height-kTitlebarHeight-kToolbarHeight,size.width,kToolbarHeight)];
- self.toolbar.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin;
- self.toolbar.wantsLayer=YES;
- [root addSubview:self.toolbar];
- const CGFloat bookmarksHeight=owner.showBookmarksBar ? kBookmarksBarHeight : 0;
- self.bookmarksBar=[[NSView alloc] initWithFrame:NSMakeRect(0,size.height-kTitlebarHeight-kToolbarHeight-bookmarksHeight,size.width,bookmarksHeight)];
- self.bookmarksBar.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin;
- self.bookmarksBar.wantsLayer=YES;
- self.bookmarksBar.hidden=!owner.showBookmarksBar;
- [root addSubview:self.bookmarksBar];
- self.pageContainer=[[NSView alloc] initWithFrame:NSMakeRect(0,0,size.width,size.height-kTitlebarHeight-kToolbarHeight-bookmarksHeight)];
- self.pageContainer.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
- self.pageContainer.wantsLayer=YES;
- [root addSubview:self.pageContainer];
- self.tabScroll=[[NSScrollView alloc] initWithFrame:NSZeroRect];
- self.tabScroll.drawsBackground=NO;
- self.tabScroll.borderType=NSNoBorder;
- self.tabScroll.horizontalScrollElasticity=NSScrollElasticityNone;
- self.tabCanvas=[[NSView alloc] initWithFrame:NSZeroRect];
- self.tabScroll.documentView=self.tabCanvas;
+ self.tabScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+ self.tabScroll.drawsBackground = NO;
+ self.tabScroll.borderType = NSNoBorder;
+ self.tabScroll.horizontalScrollElasticity = NSScrollElasticityNone;
+ self.tabCanvas = [[NSView alloc] initWithFrame:NSZeroRect];
+ self.tabScroll.documentView = self.tabCanvas;
  [self.titlebar addSubview:self.tabScroll];
- self.addButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"New tab"] target:self action:@selector(newTab:)];
- self.addButton.bordered=NO; self.addButton.toolTip=@"New tab (⌘T)";
- self.addButton.accessibilityLabel=@"New tab";
+ self.addButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"New tab"] target:self action:@selector(newTab:)];
+ self.addButton.bordered = NO;
+ self.addButton.toolTip = @"New tab (⌘T)";
+ self.addButton.accessibilityLabel = @"New tab";
  [self.tabCanvas addSubview:self.addButton];
- self.backButton=[self navigationButton:@"chevron.left" description:@"Back"
-                                     frame:NSMakeRect(46,10,30,30) action:@selector(goBack:)];
- self.forwardButton=[self navigationButton:@"chevron.right" description:@"Forward"
-                                        frame:NSMakeRect(80,10,30,30) action:@selector(goForward:)];
- self.reloadButton=[self navigationButton:@"arrow.clockwise" description:@"Reload"
-                                       frame:NSMakeRect(114,10,30,30) action:@selector(reload:)];
- [self navigationButton:@"sidebar.left" description:@"Show tabs"
-                  frame:NSMakeRect(12,10,30,30) action:@selector(showMainTabs:)];
- self.omnibox=[[SlateOmnibox alloc] initWithFrame:NSZeroRect];
+
+ // Full Vertical Sidebar (visible when verticalMode && !sidebarCollapsed)
+ self.sidebar = [[NSView alloc] initWithFrame:NSZeroRect];
+ self.sidebar.wantsLayer = YES;
+ self.sidebar.clipsToBounds = YES;
+ [root addSubview:self.sidebar];
+
+ self.sidebarDrag = [[SlateDragRegion alloc] initWithFrame:NSZeroRect];
+ [self.sidebar addSubview:self.sidebarDrag];
+
+ SlateSpacePillButton* spacePill = [[SlateSpacePillButton alloc] initWithFrame:NSZeroRect];
+ spacePill.owner = owner;
+ spacePill.target = self;
+ spacePill.action = @selector(spacePillClicked:);
+ spacePill.toolTip = @"Switch between Spaces (⌃1–⌃9)";
+ self.sidebarSpacePill = spacePill;
+ [self.sidebarDrag addSubview:spacePill];
+
+ self.sidebarScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+ self.sidebarScroll.drawsBackground = NO;
+ self.sidebarScroll.borderType = NSNoBorder;
+ self.sidebarScroll.hasVerticalScroller = NO;
+ self.sidebarScroll.hasHorizontalScroller = NO;
+ self.sidebarScroll.autohidesScrollers = YES;
+ self.sidebarScroll.scrollerStyle = NSScrollerStyleOverlay;
+ self.sidebarCanvas = [[SlateFlippedSidebarCanvas alloc] initWithFrame:NSZeroRect];
+ self.sidebarCanvas.wantsLayer = YES;
+ self.sidebarScroll.documentView = self.sidebarCanvas;
+ [self.sidebar addSubview:self.sidebarScroll];
+
+ self.sidebarAddRow = [[SlateDetachedSidebarAddRow alloc] initWithFrame:NSZeroRect];
+ self.sidebarAddRow.controller = self;
+ [self.sidebarCanvas addSubview:self.sidebarAddRow];
+
+ self.dropIndicatorLayer = [CALayer layer];
+ self.dropIndicatorLayer.cornerRadius = 1.0;
+ self.dropIndicatorLayer.hidden = YES;
+ [self.sidebarCanvas.layer addSublayer:self.dropIndicatorLayer];
+
+ self.sidebarFoot = [[SlateSidebarFoot alloc] initWithFrame:NSZeroRect];
+ self.sidebarFoot.owner = owner;
+ [self.sidebar addSubview:self.sidebarFoot];
+
+ self.resizeHandle = [[SlateDetachedResizeHandle alloc] initWithFrame:NSZeroRect];
+ self.resizeHandle.controller = self;
+ [root addSubview:self.resizeHandle];
+
+ // Rounded plate shadow (childless sibling — NEVER put shadow/masksToBounds on WKWebView ancestor!)
+ self.plateShadowView = [[SlatePlateShadowView alloc] initWithFrame:NSZeroRect];
+ self.plateShadowView.shadowCornerRadius = kPlateRadius;
+ self.plateShadowView.wantsLayer = YES;
+ self.plateShadowView.layer.masksToBounds = NO;
+ [root addSubview:self.plateShadowView];
+
+ // Floating chrome plate housing toolbar, bookmarks bar, and web page container
+ self.chromePlate = [[NSView alloc] initWithFrame:NSZeroRect];
+ self.chromePlate.wantsLayer = YES;
+ self.chromePlate.layer.masksToBounds = NO;
+ self.chromePlate.layer.shadowOpacity = 0.0;
+ [root addSubview:self.chromePlate];
+
+ self.toolbar = [[SlateDragRegion alloc] initWithFrame:NSZeroRect];
+ self.toolbar.wantsLayer = YES;
+ [self.chromePlate addSubview:self.toolbar];
+
+ self.bookmarksBar = [[NSView alloc] initWithFrame:NSZeroRect];
+ self.bookmarksBar.wantsLayer = YES;
+ [self.chromePlate addSubview:self.bookmarksBar];
+
+ self.pageContainer = [[NSView alloc] initWithFrame:NSZeroRect];
+ self.pageContainer.wantsLayer = YES;
+ self.pageContainer.layer.masksToBounds = NO;
+ self.pageContainer.clipsToBounds = NO;
+ [self.chromePlate addSubview:self.pageContainer];
+
+ // Toolbar navigation buttons
+ self.sidebarToggleButton = [self navigationButton:@"sidebar.left" description:@"Toggle Sidebar (⌘S)"
+  frame:NSZeroRect action:@selector(toggleSidebar:) motion:SlateNavMotionNone];
+ self.backButton = [self navigationButton:@"chevron.left" description:@"Back"
+  frame:NSZeroRect action:@selector(goBack:) motion:SlateNavMotionBack];
+ self.forwardButton = [self navigationButton:@"chevron.right" description:@"Forward"
+  frame:NSZeroRect action:@selector(goForward:) motion:SlateNavMotionForward];
+ self.reloadButton = [self navigationButton:@"arrow.clockwise" description:@"Reload"
+  frame:NSZeroRect action:@selector(reload:) motion:SlateNavMotionReload];
+
+ // Adaptive glass Omnibox
+ self.omnibox = [[SlateOmnibox alloc] initWithFrame:NSZeroRect];
  {
-  __weak SlateDetachedTabWindow* weakDetached=self;
-  self.omnibox.onHoverChanged=^(BOOL hovered) {
+  __weak SlateDetachedTabWindow* weakDetached = self;
+  self.omnibox.onHoverChanged = ^(BOOL hovered) {
    (void)hovered;
    [weakDetached refresh];
   };
  }
  [self.toolbar addSubview:self.omnibox];
- self.securityButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"lock.fill" accessibilityDescription:@"Secure Connection"]
-                                             target:self action:@selector(showSiteInformation:)];
- self.securityButton.bordered=NO;
+
+ self.securityButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"lock.fill" accessibilityDescription:@"Site Information"]
+                                          target:self action:@selector(showSiteInformation:)];
+ self.securityButton.bordered = NO;
+ self.securityButton.refusesFirstResponder = YES;
  [self.omnibox addSubview:self.securityButton];
- self.address=[[SlateAddressField alloc] initWithFrame:NSZeroRect];
- self.address.font=[NSFont systemFontOfSize:14];
- self.address.usesSingleLineMode=YES;
- self.address.cell.scrollable=YES;
- self.address.cell.wraps=NO;
- self.address.bezeled=NO;
- self.address.bordered=NO;
- self.address.drawsBackground=NO;
- self.address.focusRingType=NSFocusRingTypeNone;
- self.address.placeholderString=@"Search Google or enter address";
- self.address.accessibilityLabel=@"Website address";
- self.address.target=self;
- self.address.action=@selector(navigate:);
+
+ self.stealthBadge = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 58, 20)];
+ self.stealthBadge.bordered = NO;
+ self.stealthBadge.wantsLayer = YES;
+ self.stealthBadge.layer.cornerRadius = 10.0;
+ self.stealthBadge.layer.borderWidth = 0.75;
+ self.stealthBadge.refusesFirstResponder = YES;
+ self.stealthBadge.target = owner;
+ self.stealthBadge.action = @selector(showStealthInfo:);
+ self.stealthBadge.hidden = YES;
+ [self.omnibox addSubview:self.stealthBadge];
+
+ self.address = [[SlateAddressField alloc] initWithFrame:NSZeroRect];
+ self.address.font = [NSFont systemFontOfSize:13.5];
+ self.address.usesSingleLineMode = YES;
+ self.address.cell.scrollable = YES;
+ self.address.cell.wraps = NO;
+ self.address.bezeled = NO;
+ self.address.bordered = NO;
+ self.address.drawsBackground = NO;
+ self.address.focusRingType = NSFocusRingTypeNone;
+ self.address.placeholderString = @"Search or enter address";
+ self.address.accessibilityLabel = @"Website address";
+ self.address.target = self;
+ self.address.action = @selector(navigate:);
  {
   __weak SlateDetachedTabWindow* weakDet = self;
   self.address.onPrepareForFocus = ^NSString* {
    SlateDetachedTabWindow* det = weakDet;
    if(!det) return nil;
    const auto* t = model.find(det.tabId);
-   if(!t || t->url=="about:blank" || t->url=="about:blank#popup") return @"";
+   if(!t || t->url == "about:blank" || t->url == "about:blank#popup") return @"";
    return Text(t->url);
   };
  }
  [self.omnibox addSubview:self.address];
- self.urlCopyButton=[[SlateCopyUrlButton alloc] initWithFrame:NSZeroRect];
- self.urlCopyButton.target=self;
- self.urlCopyButton.action=@selector(copyCurrentUrl:);
+
+ self.popupBlockedButton = [[NSButton alloc] initWithFrame:NSZeroRect];
+ self.popupBlockedButton.bordered = NO;
+ self.popupBlockedButton.bezelStyle = NSBezelStyleRegularSquare;
+ self.popupBlockedButton.buttonType = NSButtonTypeMomentaryChange;
+ self.popupBlockedButton.imagePosition = NSImageOnly;
+ self.popupBlockedButton.imageScaling = NSImageScaleProportionallyDown;
+ self.popupBlockedButton.refusesFirstResponder = YES;
+ if(@available(macOS 11.0, *)) {
+  NSImageSymbolConfiguration* popCfg = [NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightMedium];
+  NSImage* popImg = [NSImage imageWithSystemSymbolName:@"rectangle.badge.xmark" accessibilityDescription:@"Pop-up Blocked"]
+   ?: [NSImage imageWithSystemSymbolName:@"macwindow.badge.plus" accessibilityDescription:@"Pop-up Blocked"];
+  self.popupBlockedButton.image = [popImg imageWithSymbolConfiguration:popCfg];
+ }
+ self.popupBlockedButton.contentTintColor = ColorSRGB(0.94, 0.42, 0.28);
+ self.popupBlockedButton.toolTip = @"Pop-up blocked — click to allow";
+ self.popupBlockedButton.target = self;
+ self.popupBlockedButton.action = @selector(showPopupBlockedMenu:);
+ self.popupBlockedButton.hidden = YES;
+ [self.omnibox addSubview:self.popupBlockedButton];
+
+ self.urlCopyButton = [[SlateCopyUrlButton alloc] initWithFrame:NSZeroRect];
+ self.urlCopyButton.target = self;
+ self.urlCopyButton.action = @selector(copyCurrentUrl:);
  [self.omnibox addSubview:self.urlCopyButton];
- self.bookmarkButton=[self toolbarButton:@"star" description:@"Bookmark"
-                                  frame:NSZeroRect action:@selector(toggleBookmark:)];
- self.shieldsButton=[self toolbarButton:@"checkmark.shield" description:@"Slate Shields"
-                                 frame:NSZeroRect action:@selector(showShields:)];
- self.downloadButton=[self toolbarButton:@"arrow.down" description:@"Downloads"
-                                  frame:NSZeroRect action:@selector(showDownloads:)];
+
+ self.bookmarkButton = [self toolbarButton:@"star" description:@"Bookmark"
+  frame:NSZeroRect action:@selector(toggleBookmark:)];
+ self.shieldsButton = [self toolbarButton:@"checkmark.shield" description:@"Slate Shields"
+  frame:NSZeroRect action:@selector(showShields:)];
+ self.downloadButton = [self toolbarButton:@"arrow.down" description:@"Downloads"
+  frame:NSZeroRect action:@selector(showDownloads:)];
+
  [self rebuildBookmarksBar];
  [self layoutChrome];
  [self refresh];
+ [self updateTrafficLightsAnimated:NO];
  [self.window makeKeyAndOrderFront:nil];
  return self;
 }
+- (void)spacePillClicked:(id)sender {
+ (void)sender;
+ if(self.owner) [self.owner showSpaceMenuForButton:self.sidebarSpacePill];
+}
+- (void)updatePopupBlockedButtonState {
+ if(!self.popupBlockedButton) return;
+ auto rIt = runtimes.find(self.tabId);
+ if(self.closingWindow || rIt == runtimes.end() || rIt->second.blocked_popup_host.empty()) {
+  self.popupBlockedButton.hidden = YES;
+  return;
+ }
+ NSString* host = Text(rIt->second.blocked_popup_host);
+ if(![SlatePrivacySecurity blockPopupsEnabled] || [SlatePrivacySecurity popupsAllowedForHost:host]) {
+  rIt->second.blocked_popup_host.clear();
+  rIt->second.blocked_popup_urls.clear();
+  self.popupBlockedButton.hidden = YES;
+  return;
+ }
+ self.popupBlockedButton.hidden = NO;
+ self.popupBlockedButton.contentTintColor = ColorSRGB(0.94, 0.42, 0.28);
+ self.popupBlockedButton.toolTip = [NSString stringWithFormat:@"Pop-up blocked on %@ — click to allow", host];
+}
+- (IBAction)showPopupBlockedMenu:(id)sender {
+ (void)sender;
+ if(!self.popupBlockedButton) return;
+ [[SlateShortcutTooltip sharedTooltip] hideForAnchor:self.popupBlockedButton animated:NO];
+ auto rIt = runtimes.find(self.tabId);
+ if(rIt == runtimes.end() || rIt->second.blocked_popup_host.empty()) {
+  [self updatePopupBlockedButtonState];
+  [self layoutChrome];
+  return;
+ }
+ NSString* host = Text(rIt->second.blocked_popup_host);
+ NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Pop-up Blocked"];
+ NSMenuItem* hdr = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Pop-up blocked on %@", host]
+                                              action:nil keyEquivalent:@""];
+ hdr.enabled = NO;
+ [menu addItem:hdr];
+ [menu addItem:[NSMenuItem separatorItem]];
+
+ NSMenuItem* allowReload = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Always allow pop-ups on %@ & Reload", host]
+                                                      action:@selector(allowPopupsAndReloadFromMenu:)
+                                               keyEquivalent:@""];
+ allowReload.target = self;
+ allowReload.representedObject = host;
+ if(@available(macOS 11.0, *)) {
+  allowReload.image = [NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"Allow and Reload"];
+ }
+ [menu addItem:allowReload];
+
+ NSMenuItem* allowOnly = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Always allow pop-ups on %@", host]
+                                                    action:@selector(allowPopupsOnlyFromMenu:)
+                                             keyEquivalent:@""];
+ allowOnly.target = self;
+ allowOnly.representedObject = host;
+ if(@available(macOS 11.0, *)) {
+  allowOnly.image = [NSImage imageWithSystemSymbolName:@"macwindow.on.rectangle" accessibilityDescription:@"Allow Pop-ups"];
+ }
+ [menu addItem:allowOnly];
+
+ NSMutableArray<NSString*>* openable = [NSMutableArray array];
+ for(const auto& u : rIt->second.blocked_popup_urls) {
+  NSString* urlStr = Text(u);
+  NSString* sc = [NSURL URLWithString:urlStr].scheme.lowercaseString;
+  if([sc isEqualToString:@"http"] || [sc isEqualToString:@"https"]) [openable addObject:urlStr];
+ }
+ if(openable.count > 0) {
+  [menu addItem:[NSMenuItem separatorItem]];
+  NSUInteger shown = 0;
+  for(NSString* urlStr in openable) {
+   if(shown >= 5) break;
+   NSString* label = urlStr.length > 52 ? [[urlStr substringToIndex:51] stringByAppendingString:@"…"] : urlStr;
+   NSMenuItem* openItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Open %@", label]
+                                                     action:@selector(openBlockedPopupURLFromMenu:)
+                                              keyEquivalent:@""];
+   openItem.target = self;
+   openItem.representedObject = urlStr;
+   [menu addItem:openItem];
+   ++shown;
+  }
+ }
+ [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(self.popupBlockedButton.bounds) + 4) inView:self.popupBlockedButton];
+}
+- (void)allowPopupsAndReloadFromMenu:(NSMenuItem*)item {
+ NSString* host = [item.representedObject isKindOfClass:NSString.class] ? (NSString*)item.representedObject : nil;
+ if(!host.length) return;
+ [SlatePrivacySecurity setPopupsAllowed:YES forHost:host];
+ [self.owner popupPermissionDidChangeForHost:host];
+ [self reload:nil];
+}
+- (void)allowPopupsOnlyFromMenu:(NSMenuItem*)item {
+ NSString* host = [item.representedObject isKindOfClass:NSString.class] ? (NSString*)item.representedObject : nil;
+ if(!host.length) return;
+ [SlatePrivacySecurity setPopupsAllowed:YES forHost:host];
+ [self.owner popupPermissionDidChangeForHost:host];
+}
+- (void)openBlockedPopupURLFromMenu:(NSMenuItem*)item {
+ NSString* urlStr = [item.representedObject isKindOfClass:NSString.class] ? (NSString*)item.representedObject : nil;
+ if(!urlStr.length) return;
+ [self.owner addTabInWindow:self url:urlStr.UTF8String incognito:NO];
+}
 - (void)refresh {
- const auto* tab=model.find(self.tabId);
+ if(self.closingWindow || !self.window) return;
+ const auto* tab = model.find(self.tabId);
  if(!tab) return;
- self.window.title=[@"Slate — " stringByAppendingString:TabLabel(*tab)];
- [self layoutChrome];
- self.omnibox.hidden=tab->url=="about:blank";
- if(self.address.currentEditor==nil) self.address.stringValue=DisplayURLForOmnibox(Text(tab->url), self.omnibox.hovered);
- self.backButton.enabled=runtimes.contains(self.tabId) && runtimes.at(self.tabId).back;
- self.forwardButton.enabled=runtimes.contains(self.tabId) && runtimes.at(self.tabId).forward;
- NSColor* chrome=self.owner.barColor ?: NSColor.windowBackgroundColor;
- self.toolbar.layer.backgroundColor=chrome.CGColor;
- self.bookmarksBar.layer.backgroundColor=chrome.CGColor;
- self.titlebar.layer.backgroundColor=(self.owner.window.backgroundColor ?: chrome).CGColor;
- self.window.backgroundColor=self.owner.window.backgroundColor ?: chrome;
- self.omnibox.barColor=chrome;
+ self.window.title = [@"Slate — " stringByAppendingString:TabLabel(*tab)];
+
+ // Compute this window's own theme & adaptive tab bar color (matching main window applyPlateChrome!)
+ const BOOL isIncog = tab->incognito;
+ const BOOL home = (tab->url == "about:blank");
+ const BOOL systemDark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+  isEqualToString:NSAppearanceNameDarkAqua];
+ const BOOL isDark = isIncog ? YES : ((self.owner.themeMode == 1) ? NO : ((self.owner.themeMode == 2) ? YES : systemDark));
+ NSAppearance* targetApp = isIncog
+  ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
+  : ((self.owner.themeMode == 1) ? [NSAppearance appearanceNamed:NSAppearanceNameAqua]
+   : ((self.owner.themeMode == 2) ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil));
+ if(self.window.appearance != targetApp) self.window.appearance = targetApp;
+
+ NSString* effAccentId = [self.owner effectiveAccentId];
+ NSString* effAccentHex = [self.owner effectiveAccentHex];
+ NSString* effAccentHex2 = [self.owner effectiveAccentHex2];
+ NSColor* fill = isIncog ? ColorSRGB(0.115, 0.100, 0.175) : ChromeAccent(effAccentId, effAccentHex, isDark);
+ NSColor* plate = isIncog ? ColorSRGB(0.088, 0.078, 0.138) : (isDark ? ColorSRGB(0.11, 0.11, 0.12) : ColorSRGB(0.97, 0.96, 0.95));
+ NSColor* fillSrgb = [fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: fill;
+ CGFloat fh = 0, fs = 0, fb = 0, fa = 1;
+ [fillSrgb getHue:&fh saturation:&fs brightness:&fb alpha:&fa];
+ const BOOL pureExtreme = !isIncog && ((fb <= 0.04 && fs <= 0.12) || (fb >= 0.96 && fs <= 0.08));
+
+ NSColor* bar = plate;
+ NSColor* ink = InkOn(bar);
+ NSColor* muted = MutedInkOn(bar);
+ auto rIt = runtimes.find(self.tabId);
+ if(isIncog) {
+  bar = home ? ColorSRGB(0.072, 0.064, 0.112) : ColorSRGB(0.095, 0.084, 0.148);
+  ink = [NSColor colorWithCalibratedRed:0.95 green:0.93 blue:1.0 alpha:0.96];
+  muted = [NSColor colorWithCalibratedRed:0.84 green:0.80 blue:0.96 alpha:0.68];
+ } else if(home) {
+  bar = pureExtreme ? fill : (isDark ? ColorSRGB(0.075, 0.077, 0.088) : ColorSRGB(0.980, 0.980, 0.976));
+  ink = InkOn(bar);
+  muted = MutedInkOn(bar);
+ } else if(rIt != runtimes.end() && !rIt->second.theme_hex.empty()) {
+  NSColor* site = ColorFromHex(Text(rIt->second.theme_hex));
+  if(site) bar = site;
+  ink = InkOn(bar);
+  muted = MutedInkOn(bar);
+ } else {
+  bar = pureExtreme ? fill : ([fill blendedColorWithFraction:(isDark ? 0.35 : 0.20) ofColor:plate] ?: fill);
+  ink = InkOn(bar);
+  muted = MutedInkOn(bar);
+ }
+
+ NSColor* accentInk = ColorIsDark(fill) ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.95] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.92];
+ NSColor* accentMuted = ColorIsDark(fill) ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.60] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.58];
+ self.windowBarColor = bar;
+ self.windowBarInk = ink;
+ self.windowBarMuted = muted;
+ self.windowAccentInk = accentInk;
+ self.windowAccentMuted = accentMuted;
+
+ // Apply outer Space / accent backdrop (solid or dual gradient)
+ NSView* root = self.window.contentView;
+ NSColor* rawFill2 = (!isIncog && effAccentHex2.length > 0) ? ColorFromHex(effAccentHex2) : nil;
+ NSColor* fill2 = rawFill2 ? AdaptedCustomAccent(rawFill2, isDark) : fill;
+ if(!isIncog && effAccentHex2.length > 0 && ![effAccentHex2 isEqualToString:effAccentHex]) {
+  if(!self.chromeGradientLayer) {
+   self.chromeGradientLayer = [CAGradientLayer layer];
+   self.chromeGradientLayer.startPoint = CGPointMake(0.0, 0.0);
+   self.chromeGradientLayer.endPoint = CGPointMake(1.0, 1.0);
+   [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.chromeGradientLayer.hidden = NO;
+  self.chromeGradientLayer.frame = root.bounds;
+  self.chromeGradientLayer.colors = @[ (id)fill2.CGColor, (id)fill.CGColor ];
+  [CATransaction commit];
+  root.layer.backgroundColor = NSColor.clearColor.CGColor;
+ } else {
+  if(self.chromeGradientLayer) self.chromeGradientLayer.hidden = YES;
+  root.layer.backgroundColor = fill.CGColor;
+ }
+ self.window.backgroundColor = fill;
+ self.titlebar.layer.backgroundColor = [self isHorizontalStripShown] ? fill.CGColor : bar.CGColor;
+ self.sidebar.layer.backgroundColor = NSColor.clearColor.CGColor;
+ self.toolbar.layer.backgroundColor = bar.CGColor;
+ self.bookmarksBar.layer.backgroundColor = bar.CGColor;
+ self.pageContainer.layer.backgroundColor = bar.CGColor;
+
+ // Space header pill & footer
+ SlateSpace* curSpace = [self.owner.spacesManager currentSpace];
+ if(curSpace && self.sidebarSpacePill) {
+  NSColor* dotColor = [SlateSpacesManager swatchColorForAccentId:effAccentId hex:effAccentHex];
+  [self.sidebarSpacePill configureWithSpace:curSpace dotColor:dotColor ink:accentInk];
+ }
+ [self.sidebarFoot updateDoors];
+
+ // Omnibox state
+ self.omnibox.hidden = home;
+ self.omnibox.barColor = bar;
  [self.omnibox applyContrast];
+ if(self.address.currentEditor == nil) {
+  self.address.stringValue = DisplayURLForOmnibox(Text(tab->url), self.omnibox.hovered);
+ }
+ self.address.textColor = ink;
+
+ // Stealth badge for incognito tabs
+ self.stealthBadge.hidden = !isIncog;
+ if(isIncog) {
+  const BOOL vpnOn = [SlatePrivacySecurity isIncognitoTunnelActive];
+  NSString* lbl = vpnOn ? @"🕶 Stealth · VPN" : @"🕶 Stealth";
+  self.stealthBadge.layer.backgroundColor = (vpnOn ? [ColorSRGB(0.14, 0.34, 0.24) colorWithAlphaComponent:0.95] : [ColorSRGB(0.36, 0.26, 0.68) colorWithAlphaComponent:0.95]).CGColor;
+  self.stealthBadge.layer.borderColor = (vpnOn ? [ColorSRGB(0.35, 0.80, 0.55) colorWithAlphaComponent:0.75] : [ColorSRGB(0.66, 0.56, 1.0) colorWithAlphaComponent:0.75]).CGColor;
+  self.stealthBadge.attributedTitle = [[NSAttributedString alloc] initWithString:lbl attributes:@{
+   NSFontAttributeName: [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold],
+   NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.98 alpha:1.0]
+  }];
+  NSRect sbF = self.stealthBadge.frame;
+  sbF.size.width = vpnOn ? 92.0 : 58.0;
+  self.stealthBadge.frame = sbF;
+ }
+
+ // Security lock / globe icon
+ const BOOL isHttps = tab->url.rfind("https:", 0) == 0;
+ const BOOL isHttp = tab->url.rfind("http:", 0) == 0;
+ self.securityButton.hidden = home || (!isHttps && !isHttp);
+ if(!self.securityButton.hidden) {
+  self.securityButton.image = [NSImage imageWithSystemSymbolName:(isHttps ? @"lock.fill" : @"globe") accessibilityDescription:@"Site Information"];
+  self.securityButton.contentTintColor = muted;
+ }
+
+ // Pop-up Blocked & Copy URL icons
+ [self updatePopupBlockedButtonState];
+ self.urlCopyButton.hoverInk = ink;
+ self.urlCopyButton.mutedInk = muted;
+ self.urlCopyButton.darkChrome = ColorIsDark(bar);
+ self.urlCopyButton.hidden = (tab->url.empty() || tab->url == "about:blank" || tab->url == "about:blank#popup");
+ [self.urlCopyButton updateVisuals];
+
+ // Nav buttons
+ const BOOL live = rIt != runtimes.end() && rIt->second.engine != nullptr;
+ const BOOL loading = rIt != runtimes.end() && rIt->second.loading;
+ self.backButton.enabled = live && rIt->second.back;
+ self.forwardButton.enabled = live && rIt->second.forward;
+ self.reloadButton.enabled = live;
+ self.backButton.alphaValue = self.backButton.enabled ? 1.0 : 0.28;
+ self.forwardButton.alphaValue = self.forwardButton.enabled ? 1.0 : 0.28;
+ self.reloadButton.alphaValue = self.reloadButton.enabled ? 1.0 : 0.28;
+ [self.reloadButton setBusy:loading];
+
+ for(SlateNavButton* btn in @[self.sidebarToggleButton, self.backButton, self.forwardButton, self.reloadButton]) {
+  btn.hoverInk = ink;
+  btn.contentTintColor = btn.enabled ? ink : muted;
+ }
+
+ // Right toolbar icons
+ self.bookmarkButton.contentTintColor = ink;
+ self.shieldsButton.contentTintColor = ink;
+ self.downloadButton.contentTintColor = ink;
+ const BOOL saved = [[SlateBookmarks sharedStore] containsURL:Text(tab->url)];
+ self.bookmarkButton.image = [NSImage imageWithSystemSymbolName:(saved ? @"star.fill" : @"star") accessibilityDescription:@"Bookmark"];
+ self.bookmarkButton.enabled = tab->url.rfind("http", 0) == 0;
+ const auto host = slate::host_from_url(tab->url);
+ const BOOL blocking = slate::WebKitShields::Shared().IsEnabledForIncognito(tab->incognito) &&
+  (host.empty() || slate::WebKitShields::Shared().IsSiteEnabled(host));
+ self.shieldsButton.image = [NSImage imageWithSystemSymbolName:(blocking ? @"checkmark.shield" : @"shield.slash")
+                                    accessibilityDescription:@"Slate Shields"];
+
+ for(NSView* view in self.bookmarksBar.subviews)
+  if([view isKindOfClass:NSButton.class]) ((NSButton*)view).contentTintColor = ink;
+
  if(self.homeBoard) {
-  self.homeBoard.wash=chrome;
-  self.homeBoard.omniboxCard.accentColor=chrome;
-  self.homeBoard.omniboxCard.inkColor=self.owner.barInk;
+  self.homeBoard.wash = bar;
+  self.homeBoard.omniboxCard.accentColor = bar;
+  self.homeBoard.omniboxCard.inkColor = ink;
   [self.homeBoard.omniboxCard applyTheme];
   [self.homeBoard setNeedsDisplay:YES];
  }
- NSColor* ink=self.owner.barInk ?: NSColor.labelColor;
- NSColor* muted=self.owner.barMuted ?: NSColor.secondaryLabelColor;
- self.address.textColor=ink;
- self.securityButton.contentTintColor=ink;
- self.urlCopyButton.hoverInk=ink;
- self.urlCopyButton.mutedInk=muted;
- self.urlCopyButton.darkChrome=ColorIsDark(chrome);
- self.urlCopyButton.hidden=(tab->url.empty() || tab->url=="about:blank" || tab->url=="about:blank#popup");
- [self.urlCopyButton updateVisuals];
+
  [self layoutChrome];
- self.bookmarkButton.contentTintColor=ink;
- self.shieldsButton.contentTintColor=ink;
- self.downloadButton.contentTintColor=ink;
- self.backButton.hoverInk=ink;
- self.forwardButton.hoverInk=ink;
- self.reloadButton.hoverInk=ink;
- self.backButton.contentTintColor=ink;
- self.forwardButton.contentTintColor=ink;
- self.reloadButton.contentTintColor=ink;
- self.securityButton.hidden=tab->url.rfind("https:",0)!=0;
- const BOOL saved=[[SlateBookmarks sharedStore] containsURL:Text(tab->url)];
- self.bookmarkButton.image=[NSImage imageWithSystemSymbolName:saved ? @"star.fill" : @"star" accessibilityDescription:@"Bookmark"];
- self.bookmarkButton.enabled=tab->url.rfind("http",0)==0;
- const auto host=slate::host_from_url(tab->url);
- const BOOL blocking=slate::WebKitShields::Shared().IsEnabledForIncognito(tab->incognito) &&
-  (host.empty() || slate::WebKitShields::Shared().IsSiteEnabled(host));
- self.shieldsButton.image=[NSImage imageWithSystemSymbolName:blocking ? @"checkmark.shield" : @"shield.slash"
-                                    accessibilityDescription:@"Slate Shields"];
- for(NSView* view in self.bookmarksBar.subviews)
-  if([view isKindOfClass:NSButton.class]) ((NSButton*)view).contentTintColor=ink;
+}
+- (void)layoutSidebarTabs {
+ if(!self.sidebarCanvas || !self.sidebarScroll || !self.window) return;
+ const BOOL rail = [self isSidebarIconRail];
+ const CGFloat w = MAX(24.0, NSWidth(self.sidebarScroll.bounds));
+ NSColor* ink = self.windowAccentInk ?: (self.owner.accentInk ?: NSColor.labelColor);
+ NSColor* muted = self.windowAccentMuted ?: (self.owner.accentMuted ?: NSColor.secondaryLabelColor);
+
+ for(NSNumber* key in [self.sidebarRows.allKeys copy]) {
+  if(![self.tabIds containsObject:key]) {
+   [self.sidebarRows[key] removeFromSuperview];
+   [self.sidebarRows removeObjectForKey:key];
+  }
+ }
+
+ CGFloat y = 2.0;
+ const CGFloat rowH = kArdiaRowHeight;
+ const CGFloat pitch = kArdiaRowPitch;
+ for(NSNumber* key in self.tabIds) {
+  const auto* tab = model.find(key.unsignedLongLongValue);
+  if(!tab) continue;
+  SlateDetachedSidebarRow* row = self.sidebarRows[key];
+  if(!row) {
+   row = [[SlateDetachedSidebarRow alloc] initWithFrame:NSZeroRect];
+   row.controller = self;
+   self.sidebarRows[key] = row;
+   [self.sidebarCanvas addSubview:row];
+  }
+  row.frame = NSMakeRect(0.0, y, w, rowH);
+  [row configureWithTab:*tab selected:(tab->id == self.tabId) rail:rail ink:ink muted:muted];
+  y += pitch;
+ }
+
+ // "+ New Tab" row right below tabs (matching main Slate sidebar!)
+ self.sidebarAddRow.frame = NSMakeRect(0.0, y + 2.0, w, rowH);
+ [self.sidebarAddRow updateStyleForRail:rail ink:ink];
+ y += rowH + 10.0;
+
+ const CGFloat minH = NSHeight(self.sidebarScroll.bounds);
+ self.sidebarCanvas.frame = NSMakeRect(0.0, 0.0, w, MAX(minH, y));
 }
 - (void)layoutTabs {
  if(!self.tabScroll || !self.window) return;
- const CGFloat available=MAX(120,NSWidth(self.titlebar.bounds)-104);
- self.tabScroll.frame=NSMakeRect(92,0,available,kTitlebarHeight);
- const CGFloat gap=self.owner.tabStyle==1 ? 3 : 8;
- const CGFloat width=MIN(220,MAX(96,(available-36)/MAX((NSUInteger)1,self.tabIds.count)-gap));
- CGFloat x=4;
+ const CGFloat available = MAX(120.0, NSWidth(self.titlebar.bounds) - 104.0);
+ self.tabScroll.frame = NSMakeRect(92.0, 0.0, available, kTitlebarHeight);
+ const CGFloat gap = self.owner.tabStyle == 1 ? 3.0 : 8.0;
+ const CGFloat width = MIN(220.0, MAX(96.0, (available - 36.0) / MAX((NSUInteger)1, self.tabIds.count) - gap));
+ CGFloat x = 4.0;
  for(NSNumber* key in [self.tabPills.allKeys copy]) if(![self.tabIds containsObject:key]) {
   [self.tabPills[key] removeFromSuperview]; [self.tabPills removeObjectForKey:key];
  }
  for(NSNumber* key in self.tabIds) {
-  const auto* tab=model.find(key.unsignedLongLongValue); if(!tab) continue;
-  SlateDetachedTabPill* pill=self.tabPills[key];
+  const auto* tab = model.find(key.unsignedLongLongValue); if(!tab) continue;
+  SlateDetachedTabPill* pill = self.tabPills[key];
   if(!pill) {
-   pill=[[SlateDetachedTabPill alloc] initWithFrame:NSZeroRect];
-   pill.controller=self; pill.tabId=tab->id; pill.target=self.owner; pill.action=@selector(selectPill:); pill.bordered=NO; pill.wantsLayer=YES;
-   pill.accessibilityLabel=TabLabel(*tab);
-   self.tabPills[key]=pill; [self.tabCanvas addSubview:pill];
+   pill = [[SlateDetachedTabPill alloc] initWithFrame:NSZeroRect];
+   pill.controller = self; pill.tabId = tab->id; pill.target = self.owner; pill.action = @selector(selectPill:);
+   pill.bordered = NO; pill.wantsLayer = YES;
+   pill.accessibilityLabel = TabLabel(*tab);
+   self.tabPills[key] = pill; [self.tabCanvas addSubview:pill];
   }
-  pill.image=[self.owner iconForTab:*tab];
-  pill.frame=NSMakeRect(x,0,width,kTabHeight);
-  [pill applySelected:tab->id==self.tabId filled:YES hovered:pill.hovered title:TabLabel(*tab) incognito:tab->incognito];
-  pill.toolTip=Text(tab->url); pill.accessibilityLabel=TabLabel(*tab);
-  x+=width+gap;
+  pill.image = [self.owner iconForTab:*tab];
+  pill.frame = NSMakeRect(x, 0.0, width, kTabHeight);
+  [pill applySelected:tab->id == self.tabId filled:YES hovered:pill.hovered title:TabLabel(*tab) incognito:tab->incognito];
+  pill.toolTip = Text(tab->url); pill.accessibilityLabel = TabLabel(*tab);
+  x += width + gap;
  }
- self.addButton.frame=NSMakeRect(x+3,6,26,26);
- self.addButton.contentTintColor=self.owner.barInk ?: NSColor.labelColor;
- self.tabCanvas.frame=NSMakeRect(0,0,MAX(available,x+35),kTitlebarHeight);
+ self.addButton.frame = NSMakeRect(x + 3.0, 6.0, 26.0, 26.0);
+ self.addButton.contentTintColor = self.windowAccentInk ?: (self.owner.accentInk ?: NSColor.labelColor);
+ self.tabCanvas.frame = NSMakeRect(0.0, 0.0, MAX(available, x + 35.0), kTitlebarHeight);
 }
 - (TabId)insertionBeforeAtScreenPoint:(NSPoint)point excluding:(TabId)identifier {
- const NSPoint local=[self.tabCanvas convertPoint:[self.window convertPointFromScreen:point] fromView:nil];
+ if([self isVerticalSidebarShown]) {
+  return [self verticalInsertionBeforeAtScreenPoint:point excluding:identifier];
+ }
+ const NSPoint local = [self.tabCanvas convertPoint:[self.window convertPointFromScreen:point] fromView:nil];
  for(NSNumber* key in self.tabIds) {
-  if(key.unsignedLongLongValue==identifier) continue;
-  if(local.x<NSMidX(self.tabPills[key].frame)) return key.unsignedLongLongValue;
+  if(key.unsignedLongLongValue == identifier) continue;
+  if(local.x < NSMidX(self.tabPills[key].frame)) return key.unsignedLongLongValue;
  }
  return 0;
 }
+- (TabId)verticalInsertionBeforeAtScreenPoint:(NSPoint)point excluding:(TabId)identifier {
+ const NSPoint local = [self.sidebarCanvas convertPoint:[self.window convertPointFromScreen:point] fromView:nil];
+ for(NSNumber* key in self.tabIds) {
+  if(key.unsignedLongLongValue == identifier) continue;
+  SlateDetachedSidebarRow* row = self.sidebarRows[key];
+  if(row && local.y < NSMidY(row.frame)) return key.unsignedLongLongValue;
+ }
+ return 0;
+}
+- (void)showVerticalDropIndicatorBefore:(TabId)before {
+ if(!self.dropIndicatorLayer) return;
+ CGFloat y = 1.0;
+ if(before && self.sidebarRows[@(before)]) {
+  y = NSMinY(self.sidebarRows[@(before)].frame) - 2.0;
+ } else if(self.tabIds.count > 0) {
+  SlateDetachedSidebarRow* last = self.sidebarRows[self.tabIds.lastObject];
+  y = last ? (NSMaxY(last.frame) + 1.0) : 1.0;
+ }
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ NSColor* accent = [SlateSpacesManager swatchColorForAccentId:[self.owner effectiveAccentId] hex:[self.owner effectiveAccentHex]] ?: NSColor.controlAccentColor;
+ self.dropIndicatorLayer.backgroundColor = accent.CGColor;
+ self.dropIndicatorLayer.frame = NSMakeRect(6.0, MAX(0.0, y), MAX(20.0, NSWidth(self.sidebarCanvas.bounds) - 12.0), 2.5);
+ self.dropIndicatorLayer.hidden = NO;
+ [CATransaction commit];
+}
+- (void)hideVerticalDropIndicator {
+ if(!self.dropIndicatorLayer) return;
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ self.dropIndicatorLayer.hidden = YES;
+ [CATransaction commit];
+}
+- (void)showTabContextMenuForTab:(TabId)identifier withEvent:(NSEvent*)event inView:(NSView*)view {
+ const auto* tab = model.find(identifier);
+ if(!tab) return;
+ NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Tab"];
+
+ auto addItem = [&](NSString* title, SEL action, NSString* symbol) {
+  NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+  it.target = self;
+  it.representedObject = @(identifier);
+  if(@available(macOS 11.0, *)) {
+   if(symbol.length) it.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title];
+  }
+  [menu addItem:it];
+  return it;
+ };
+
+ addItem(@"New Tab", @selector(contextNewTab:), @"plus");
+ addItem(@"Duplicate Tab", @selector(contextDuplicateTab:), @"plus.square.on.square");
+ addItem(@"Reload Tab", @selector(contextReloadTab:), @"arrow.clockwise");
+ const BOOL isMuted = [self.owner tabIsMuted:identifier];
+ addItem(isMuted ? @"Unmute Tab" : @"Mute Tab", @selector(contextToggleMuteTab:), isMuted ? @"speaker.wave.2" : @"speaker.slash");
+ if(!tab->url.empty() && tab->url != "about:blank" && tab->url != "about:blank#popup") {
+  addItem(@"Copy URL", @selector(contextCopyUrlTab:), @"link");
+ }
+ [menu addItem:[NSMenuItem separatorItem]];
+ addItem(@"Move Tab to Main Window", @selector(contextMoveToMainWindow:), @"macwindow.on.rectangle");
+ if(self.tabIds.count > 1) {
+  addItem(@"Move Tab to New Window", @selector(contextMoveToNewWindow:), @"macwindow.badge.plus");
+ }
+ [menu addItem:[NSMenuItem separatorItem]];
+ addItem(@"Close Tab", @selector(contextCloseTab:), @"xmark");
+ if(self.tabIds.count > 1) {
+  addItem(@"Close Other Tabs", @selector(contextCloseOtherTabs:), @"xmark.square");
+ }
+ [NSMenu popUpContextMenu:menu withEvent:event forView:view];
+}
+- (void)contextNewTab:(NSMenuItem*)item { (void)item; [self newTab:nil]; }
+- (void)contextDuplicateTab:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ const auto* tab = model.find(tid);
+ if(!tab) return;
+ [self.owner addTabInWindow:self url:tab->url incognito:tab->incognito];
+}
+- (void)contextReloadTab:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ auto it = runtimes.find(tid);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->reload();
+}
+- (void)contextToggleMuteTab:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ [self.owner toggleTabMute:tid];
+ [self layoutSidebarTabs];
+}
+- (void)contextCopyUrlTab:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ const auto* tab = model.find(tid);
+ if(!tab || tab->url.empty() || tab->url == "about:blank") return;
+ NSPasteboard* pb = [NSPasteboard generalPasteboard];
+ [pb clearContents];
+ [pb setString:Text(tab->url) forType:NSPasteboardTypeString];
+ if(tid == self.tabId) [self.urlCopyButton showCopiedFeedback];
+}
+- (void)contextMoveToMainWindow:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ [self.owner moveTab:tid toWindow:nil before:0];
+}
+- (void)contextMoveToNewWindow:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ const NSRect wf = self.window.frame;
+ [self.owner tearOffTab:tid atScreenPoint:NSMakePoint(NSMinX(wf) + 210.0, NSMaxY(wf) - 68.0)];
+}
+- (void)contextCloseTab:(NSMenuItem*)item {
+ const TabId tid = [item.representedObject unsignedLongLongValue];
+ [self.owner closeTabWithId:tid];
+}
+- (void)contextCloseOtherTabs:(NSMenuItem*)item {
+ const TabId keep = [item.representedObject unsignedLongLongValue];
+ for(NSNumber* key in [self.tabIds copy]) {
+  if(key.unsignedLongLongValue != keep) [self.owner closeTabWithId:key.unsignedLongLongValue];
+ }
+}
 - (void)selectTab:(TabId)identifier {
  if(self.closingWindow || ![self.tabIds containsObject:@(identifier)] || model.closing(identifier)) return;
- if(self.tabId!=identifier) [self.owner rememberSwitcherTab:self.tabId];
+ if(self.tabId != identifier) [self.owner rememberSwitcherTab:self.tabId];
  [self.owner.zoomIndicator dismiss];
  [SlateSiteCardPanel hide];
- self.tabId=identifier;
- const auto* tab=model.find(identifier); if(!tab) return;
- if(tab->url!="about:blank") [self.owner ensureDetachedRuntime:identifier];
- for(NSNumber* key in self.tabIds) if(auto it=runtimes.find(key.unsignedLongLongValue);it!=runtimes.end()) {
-  const BOOL selected=key.unsignedLongLongValue==identifier;
-  if(it->second.host.superview!=self.pageContainer) {
+ self.tabId = identifier;
+ const auto* tab = model.find(identifier); if(!tab) return;
+ if(tab->url != "about:blank") [self.owner ensureDetachedRuntime:identifier];
+ for(NSNumber* key in self.tabIds) if(auto it = runtimes.find(key.unsignedLongLongValue); it != runtimes.end()) {
+  const BOOL selected = key.unsignedLongLongValue == identifier;
+  if(it->second.host.superview != self.pageContainer) {
    [it->second.host removeFromSuperview]; [self.pageContainer addSubview:it->second.host];
   }
-  it->second.host.frame=WebFillRect(self.pageContainer);
-  it->second.host.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
-  it->second.host.hidden=!selected; it->second.hide_scheduled=false;
+  it->second.host.frame = WebFillRect(self.pageContainer);
+  it->second.host.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
+  it->second.host.hidden = !selected; it->second.hide_scheduled = false;
   if(it->second.engine) {
    it->second.engine->set_occluded(!selected);
    it->second.engine->host_geometry_changed();
    if(selected) it->second.engine->focus(); else it->second.engine->blur();
   }
  }
- if(tab->url=="about:blank") [self showNewTabPage];
- self.homeView.hidden=tab->url!="about:blank";
+ if(tab->url == "about:blank") [self showNewTabPage];
+ self.homeView.hidden = tab->url != "about:blank";
  [self refresh];
- [self.tabCanvas scrollRectToVisible:self.tabPills[@(identifier)].frame];
+ if([self isVerticalSidebarShown]) {
+  SlateDetachedSidebarRow* row = self.sidebarRows[@(identifier)];
+  if(row) [self.sidebarCanvas scrollRectToVisible:row.frame];
+ } else {
+  [self.tabCanvas scrollRectToVisible:self.tabPills[@(identifier)].frame];
+ }
  [self.owner updateZoomMenu];
  [self.owner scheduleSave];
 }
 - (void)removeTab:(TabId)identifier {
- const NSUInteger index=[self.tabIds indexOfObject:@(identifier)];
- if(index==NSNotFound) return;
- if(auto it=runtimes.find(identifier);it!=runtimes.end()) [it->second.host removeFromSuperview];
+ const NSUInteger index = [self.tabIds indexOfObject:@(identifier)];
+ if(index == NSNotFound) return;
+ if(auto it = runtimes.find(identifier); it != runtimes.end()) [it->second.host removeFromSuperview];
  [self.tabIds removeObjectAtIndex:index];
  [self.tabPills[@(identifier)] removeFromSuperview]; [self.tabPills removeObjectForKey:@(identifier)];
+ [self.sidebarRows[@(identifier)] removeFromSuperview]; [self.sidebarRows removeObjectForKey:@(identifier)];
  if(!self.tabIds.count) { [self dismissWithoutClosingTab]; return; }
- if(self.tabId==identifier && !self.closingWindow) {
-  for(NSUInteger offset=0;offset<self.tabIds.count;++offset) {
-   const TabId next=self.tabIds[(MIN(index,self.tabIds.count-1)+offset)%self.tabIds.count].unsignedLongLongValue;
+ if(self.tabId == identifier && !self.closingWindow) {
+  for(NSUInteger offset = 0; offset < self.tabIds.count; ++offset) {
+   const TabId next = self.tabIds[(MIN(index, self.tabIds.count - 1) + offset) % self.tabIds.count].unsignedLongLongValue;
    if(!model.closing(next)) { [self selectTab:next]; break; }
   }
  } else [self refresh];
 }
 - (void)newTab:(id)sender {
+ (void)sender;
  if(self.closingWindow) return;
- [self.owner addTabInWindow:self url:"about:blank" incognito:NO];
+ const auto* cur = model.find(self.tabId);
+ [self.owner addTabInWindow:self url:"about:blank" incognito:(cur && cur->incognito)];
  [self focusAddress];
 }
 - (void)focusAddress {
- const auto* tab=model.find(self.tabId);
- NSTextField* field=tab && tab->url=="about:blank" ? self.homeBoard.omniboxCard.field : self.address;
+ const auto* tab = model.find(self.tabId);
+ NSTextField* field = tab && tab->url == "about:blank" ? self.homeBoard.omniboxCard.field : self.address;
  [self.window makeFirstResponder:field]; [field selectText:nil];
 }
-- (void)goBack:(id)sender { auto it=runtimes.find(self.tabId); if(it!=runtimes.end() && it->second.engine) it->second.engine->back(); }
-- (void)goForward:(id)sender { auto it=runtimes.find(self.tabId); if(it!=runtimes.end() && it->second.engine) it->second.engine->forward(); }
-- (void)reload:(id)sender { auto it=runtimes.find(self.tabId); if(it!=runtimes.end() && it->second.engine) it->second.engine->reload(); }
+- (void)goBack:(id)sender { (void)sender; auto it = runtimes.find(self.tabId); if(it != runtimes.end() && it->second.engine) it->second.engine->back(); }
+- (void)goForward:(id)sender { (void)sender; auto it = runtimes.find(self.tabId); if(it != runtimes.end() && it->second.engine) it->second.engine->forward(); }
+- (void)reload:(id)sender { (void)sender; auto it = runtimes.find(self.tabId); if(it != runtimes.end() && it->second.engine) it->second.engine->reload(); }
 - (void)navigate:(id)sender {
- NSString* text=[self.address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ (void)sender;
+ NSString* text = [self.address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
  if(!text.length) return;
- const auto target=ResolveSearchAddress(text.UTF8String ?: "");
+ const auto target = ResolveSearchAddress(text.UTF8String ?: "");
  [self.owner navigateDetachedTab:self.tabId toURL:target.url];
  [self.window makeFirstResponder:self.pageContainer];
 }
-- (void)showMainTabs:(id)sender { [self.tabCanvas scrollRectToVisible:self.tabPills[@(self.tabId)].frame]; [self.window makeFirstResponder:self.tabPills[@(self.tabId)]]; }
 - (void)rebuildBookmarksBar {
  for(NSView* view in [self.bookmarksBar.subviews copy]) [view removeFromSuperview];
- CGFloat x=16;
- const CGFloat maxWidth=NSWidth(self.bookmarksBar.bounds)-16;
+ CGFloat x = 16.0;
+ const CGFloat maxWidth = MAX(120.0, NSWidth(self.bookmarksBar.bounds) - 16.0);
+ NSColor* ink = self.windowBarInk ?: (self.owner.barInk ?: NSColor.labelColor);
  for(SlateBookmark* node in [SlateBookmarks sharedStore].roots) {
-  if(x>=maxWidth) break;
-  NSString* title=node.title.length ? node.title : (node.url ?: @"Untitled");
-  if(title.length>24) title=[[title substringToIndex:22] stringByAppendingString:@"…"];
-  SlateBookmarkButton* button=[SlateBookmarkButton buttonWithTitle:title target:self action:@selector(openBookmark:)];
-  button.node=node;
-  button.bookmarkId=node.identifier;
-  button.urlString=node.url ?: @"";
-  button.owner=self.owner;
-  button.bordered=NO;
-  button.bezelStyle=NSBezelStyleInline;
-  button.imagePosition=NSImageLeading;
-  button.image=[NSImage imageWithSystemSymbolName:node.isFolder ? @"folder" : @"globe"
+  if(x >= maxWidth) break;
+  NSString* title = node.title.length ? node.title : (node.url ?: @"Untitled");
+  if(title.length > 24) title = [[title substringToIndex:22] stringByAppendingString:@"…"];
+  SlateBookmarkButton* button = [SlateBookmarkButton buttonWithTitle:title target:self action:@selector(openBookmark:)];
+  button.node = node;
+  button.bookmarkId = node.identifier;
+  button.urlString = node.url ?: @"";
+  button.owner = self.owner;
+  button.bordered = NO;
+  button.bezelStyle = NSBezelStyleInline;
+  button.imagePosition = NSImageLeading;
+  button.image = [NSImage imageWithSystemSymbolName:node.isFolder ? @"folder" : @"globe"
                              accessibilityDescription:node.isFolder ? @"Folder" : @"Bookmark"];
-  button.font=[NSFont systemFontOfSize:12];
-  button.contentTintColor=self.owner.barInk ?: NSColor.labelColor;
+  button.font = [NSFont systemFontOfSize:12];
+  button.contentTintColor = ink;
   [button sizeToFit];
-  const CGFloat width=MIN(NSWidth(button.frame)+18,maxWidth-x);
-  button.frame=NSMakeRect(x,3,width,24);
+  const CGFloat width = MIN(NSWidth(button.frame) + 18.0, maxWidth - x);
+  button.frame = NSMakeRect(x, 3.0, width, 24.0);
   [self.bookmarksBar addSubview:button];
-  x+=width+10;
+  x += width + 10.0;
  }
 }
 - (void)openBookmark:(SlateBookmarkButton*)button {
  if(button.node.isFolder) { [SlateBookmarkMenu popUpFolder:button.node forView:button owner:self.owner]; return; }
- NSString* url=button.urlString;
+ NSString* url = button.urlString;
  if(url.length) [self.owner navigateDetachedTab:self.tabId toURL:ResolveSearchAddress(url.UTF8String).url];
 }
 - (void)showNewTabPage {
  if(self.homeView) return;
- self.homeView=[[SlateHomeScroll alloc] initWithFrame:self.pageContainer.bounds];
- self.homeView.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
- self.homeView.drawsBackground=NO;
- self.homeView.hasVerticalScroller=YES;
- self.homeBoard=[[SlateHomeBoard alloc] initWithFrame:self.homeView.bounds];
- self.homeBoard.owner=self.owner;
- self.homeBoard.wash=self.owner.barColor;
- self.homeBoard.omniboxCard.accentColor=self.owner.barColor;
- self.homeBoard.omniboxCard.inkColor=self.owner.barInk;
- self.homeBoard.omniboxCard.delegate=self;
+ self.homeView = [[SlateHomeScroll alloc] initWithFrame:self.pageContainer.bounds];
+ self.homeView.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
+ self.homeView.drawsBackground = NO;
+ self.homeView.hasVerticalScroller = YES;
+ self.homeBoard = [[SlateHomeBoard alloc] initWithFrame:self.homeView.bounds];
+ self.homeBoard.owner = self.owner;
+ self.homeBoard.wash = self.windowBarColor ?: self.owner.barColor;
+ self.homeBoard.omniboxCard.accentColor = self.windowBarColor ?: self.owner.barColor;
+ self.homeBoard.omniboxCard.inkColor = self.windowBarInk ?: self.owner.barInk;
+ self.homeBoard.omniboxCard.delegate = self;
  [self.homeBoard.omniboxCard applyTheme];
- self.homeView.documentView=self.homeBoard;
+ self.homeView.documentView = self.homeBoard;
  [self.pageContainer addSubview:self.homeView];
 }
 - (void)showSuggestionsForCard:(SlateOmniboxCard*)card query:(NSString*)query { [self.owner showSuggestionsForCard:card query:query]; }
@@ -9005,26 +10210,26 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)cancelVoiceForOmniboxCard:(SlateOmniboxCard*)card { [self.owner cancelVoiceForOmniboxCard:card]; }
 - (void)showSiteInformation:(id)sender {
  (void)sender;
- const auto* tab=model.find(self.tabId);
- if(!tab || tab->url.empty() || tab->url=="about:blank") return;
- WKWebView* webView=nil;
- auto runtime=runtimes.find(self.tabId);
- if(runtime!=runtimes.end()) for(NSView* view in runtime->second.host.subviews)
-  if([view isKindOfClass:WKWebView.class]) { webView=(WKWebView*)view; break; }
+ const auto* tab = model.find(self.tabId);
+ if(!tab || tab->url.empty() || tab->url == "about:blank") return;
+ WKWebView* webView = nil;
+ auto runtime = runtimes.find(self.tabId);
+ if(runtime != runtimes.end()) for(NSView* view in runtime->second.host.subviews)
+  if([view isKindOfClass:WKWebView.class]) { webView = (WKWebView*)view; break; }
  [[SlateSiteCardPanel sharedPanel] updateWithURL:[NSURL URLWithString:Text(tab->url)]
                                           trust:webView ? webView.serverTrust : NULL
                                   secureContent:webView ? webView.hasOnlySecureContent : YES
                                            zoom:self.owner.zoomPercent];
- [SlateSiteCardPanel sharedPanel].owner=self.owner;
+ [SlateSiteCardPanel sharedPanel].owner = self.owner;
  [[SlateSiteCardPanel sharedPanel] toggleForAnchor:self.securityButton inWindow:self.window];
 }
 - (void)toggleBookmark:(id)sender {
  (void)sender;
- const auto* tab=model.find(self.tabId);
- if(!tab || tab->url.rfind("http",0)!=0) return;
- SlateBookmarks* store=[SlateBookmarks sharedStore];
- NSString* url=Text(tab->url);
- SlateBookmark* existing=[store findURL:url];
+ const auto* tab = model.find(self.tabId);
+ if(!tab || tab->url.rfind("http", 0) != 0) return;
+ SlateBookmarks* store = [SlateBookmarks sharedStore];
+ NSString* url = Text(tab->url);
+ SlateBookmark* existing = [store findURL:url];
  if(existing) [store removeWithIdentifier:existing.identifier];
  else [store addURL:url title:TabLabel(*tab)];
  [self refresh];
@@ -9039,9 +10244,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)copyCurrentUrl:(id)sender {
  (void)sender;
- const auto* tab=model.find(self.tabId);
- if(!tab || tab->url.empty() || tab->url=="about:blank") return;
- NSPasteboard* pb=[NSPasteboard generalPasteboard];
+ const auto* tab = model.find(self.tabId);
+ if(!tab || tab->url.empty() || tab->url == "about:blank") return;
+ NSPasteboard* pb = [NSPasteboard generalPasteboard];
  [pb clearContents];
  [pb setString:Text(tab->url) forType:NSPasteboardTypeString];
  [self.urlCopyButton showCopiedFeedback];
@@ -9051,29 +10256,43 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self.urlCopyButton clearHoverAndTooltip];
 }
 - (BOOL)windowShouldClose:(NSWindow*)sender {
- self.closingWindow=YES;
+ (void)sender;
+ self.closingWindow = YES;
  for(NSNumber* key in [self.tabIds copy]) [self.owner closeTabWithId:key.unsignedLongLongValue];
  return NO;
 }
 - (void)windowDidResize:(NSNotification*)notification {
+ (void)notification;
  [self layoutChrome];
- auto it=runtimes.find(self.tabId);
- if(it!=runtimes.end() && it->second.engine) it->second.engine->host_geometry_changed();
+ [self rebuildBookmarksBar];
+ auto it = runtimes.find(self.tabId);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->host_geometry_changed();
+}
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
+ (void)notification;
+ [self layoutChrome];
+}
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
+ (void)notification;
+ [self updateTrafficLightsAnimated:NO];
+ [self layoutChrome];
 }
 - (void)windowDidBecomeKey:(NSNotification*)notification {
+ (void)notification;
  [self.owner.zoomIndicator dismiss];
  [self.owner updateZoomMenu];
- auto it=runtimes.find(self.tabId);
- if(it!=runtimes.end() && it->second.engine) { it->second.engine->set_occluded(NO); it->second.engine->focus(); }
+ [self updateTrafficLightsAnimated:NO];
+ auto it = runtimes.find(self.tabId);
+ if(it != runtimes.end() && it->second.engine) { it->second.engine->set_occluded(NO); it->second.engine->focus(); }
 }
-- (void)windowDidChangeOcclusionState:(NSNotification*)notification { [self.owner syncBrowserOcclusion]; }
-- (void)windowDidMiniaturize:(NSNotification*)notification { [self.owner syncBrowserOcclusion]; }
-- (void)windowDidDeminiaturize:(NSNotification*)notification { [self.owner syncBrowserOcclusion]; }
+- (void)windowDidChangeOcclusionState:(NSNotification*)notification { (void)notification; [self.owner syncBrowserOcclusion]; }
+- (void)windowDidMiniaturize:(NSNotification*)notification { (void)notification; [self.owner syncBrowserOcclusion]; }
+- (void)windowDidDeminiaturize:(NSNotification*)notification { (void)notification; [self.owner syncBrowserOcclusion]; }
 - (void)dismissWithoutClosingTab {
  [self.urlCopyButton clearHoverAndTooltip];
- self.window.delegate=nil;
+ self.window.delegate = nil;
  [self.window close];
- self.window=nil;
+ self.window = nil;
 }
 @end
 
@@ -10592,9 +11811,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  fprintf(stderr,"SLATE_TAB_LAYOUT vertical=%d collapsed=%d\n",self.verticalTabs?1:0,self.tabsCollapsed?1:0);
  [self applyTabLayout:NO];
  [self syncSidebarPeekMonitors];
+ for(SlateDetachedTabWindow* detached in [NSSet setWithArray:self.detachedTabs.allValues]) {
+  [detached syncLayoutFromOwner];
+ }
 }
 - (void)toggleTabsReveal:(id)sender {
  if(self.quitting) return;
+ if(SlateDetachedTabWindow* detached=[self activeDetachedWindow]) {
+  [detached toggleSidebar:sender];
+  return;
+ }
  // By default, the vertical icon rail stays pinned visible instead of hiding;
  // users can opt in to hiding icon mode in Settings -> Tabs.
  if(self.verticalTabs && !self.tabsCollapsed && [self sidebarIconRail] && !self.allowHideIconSidebar) {
@@ -11132,6 +12358,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(home && !self.homeView.hidden) {
   if(barChanged || fillChanged) self.homeSignature=nil;
   [self rebuildHome];
+ }
+ if(fillChanged || darkChanged || hex2Changed) {
+  for(SlateDetachedTabWindow* detached in [NSSet setWithArray:self.detachedTabs.allValues]) {
+   [detached refresh];
+  }
  }
 }
 - (void)applyChromeInk {
@@ -13038,6 +14269,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   }
  }
  [self updatePopupBlockedButtonState];
+ for(SlateDetachedTabWindow* detached in [NSSet setWithArray:self.detachedTabs.allValues]) {
+  [detached updatePopupBlockedButtonState];
+  [detached layoutChrome];
+ }
 }
 - (IBAction)showPopupBlockedMenu:(id)sender {
  (void)sender;
@@ -17682,6 +18917,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    if(it->second.theme_hex==hex) return;
    it->second.theme_hex=std::move(hex);
    if(identifier==model.selected()) [weakSelf applyPlateChrome];
+   SlateDetachedTabWindow* det=weakSelf.detachedTabs[@(identifier)];
+   if(det && det.tabId==identifier) [det refresh];
   };
   events.resource_blocked=[weakSelf](std::string rule,std::string url) {
    fprintf(stderr,"SLATE_SHIELDS_BLOCK rule=%s url=%s\n",rule.c_str(),url.c_str());
@@ -17690,6 +18927,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   events.navigation_changed=[weakSelf,identifier](bool back,bool forward) {
    if(auto it=runtimes.find(identifier);it!=runtimes.end()) { it->second.back=back; it->second.forward=forward; }
    if(identifier==model.selected()) [weakSelf updateNavChrome];
+   SlateDetachedTabWindow* det=weakSelf.detachedTabs[@(identifier)];
+   if(det && det.tabId==identifier) [det refresh];
   };
   events.media_ui_changed=[weakSelf,identifier](bool audible, bool video, bool has_video, bool user_started, std::string primary_frame) {
    auto it=runtimes.find(identifier);
@@ -17845,7 +19084,24 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
      urls.push_back(target_url);
     }
    }
-   if(identifier == model.selected()) {
+   SlateDetachedTabWindow* det = s.detachedTabs[@(identifier)];
+   if(det && det.tabId == identifier) {
+    [det updatePopupBlockedButtonState];
+    [det layoutChrome];
+    __weak SlateDetachedTabWindow* weakDet = det;
+    dispatch_async(dispatch_get_main_queue(), ^{
+     SlateDetachedTabWindow* strongDet = weakDet;
+     if(!strongDet || strongDet.closingWindow || identifier != strongDet.tabId || !strongDet.popupBlockedButton || strongDet.popupBlockedButton.hidden) return;
+     SlateShortcutTooltip* tip = [SlateShortcutTooltip sharedTooltip];
+     [tip showForAnchor:strongDet.popupBlockedButton title:@"Pop-up blocked — click to allow" keys:nil copied:NO];
+     const NSUInteger tipGen = tip.hideGen;
+     NSView* anchor = strongDet.popupBlockedButton;
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      SlateShortcutTooltip* cur = [SlateShortcutTooltip sharedTooltip];
+      if(cur.hideGen == tipGen) [cur hideForAnchor:anchor animated:YES];
+     });
+    });
+   } else if(identifier == model.selected()) {
     [s updatePopupBlockedButtonState];
     // Defer the pill hint to the next runloop turn so if the page immediately shows window.alert(),
     // the hint pops right after the user clicks OK.
@@ -20250,12 +21506,36 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  return [self detachedTabForWindow:window] ?: [self detachedTabForWindow:NSApp.mainWindow];
 }
 - (void)openNewWindowWithUrl:(NSString*)url {
+ [self openNewWindowWithUrl:url incognito:NO];
+}
+- (void)openNewWindowWithUrl:(NSString*)url incognito:(BOOL)incognito {
  if(self.quitting) return;
  try {
-  const TabId mainSelection=model.selected();
-  const TabId identifier=model.add((url.length ? url : @"about:blank").UTF8String);
+  NSWindow* refWin = [self activeDetachedWindow].window ?: self.window;
+  const NSRect refFrame = refWin ? refWin.frame : NSMakeRect(120, 120, 1200, 820);
+  NSScreen* screen = refWin.screen ?: NSScreen.mainScreen;
+  const NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+  const NSSize size = NSMakeSize(
+   MIN(NSWidth(visible), MAX(920.0, NSWidth(refFrame))),
+   MIN(NSHeight(visible), MAX(620.0, NSHeight(refFrame))));
+  CGFloat x = NSMinX(refFrame) + 26.0;
+  CGFloat y = NSMinY(refFrame) - 26.0;
+  if(x + size.width > NSMaxX(visible)) x = NSMinX(visible) + 24.0;
+  if(y < NSMinY(visible)) y = MAX(NSMinY(visible), NSMaxY(visible) - size.height - 24.0);
+  const NSRect targetFrame = NSMakeRect(x, y, size.width, size.height);
+
+  const TabId mainSelection = model.selected();
+  const std::string targetUrl = (url.length ? url : @"about:blank").UTF8String;
+  const TabId identifier = model.add(targetUrl, incognito);
   if(mainSelection) model.select(mainSelection);
-  [self tearOffTab:identifier atScreenPoint:NSMakePoint(NSMidX(self.window.frame),NSMidY(self.window.frame))];
+  SlateDetachedTabWindow* target = [[SlateDetachedTabWindow alloc] initWithOwner:self tab:identifier frame:targetFrame];
+  if(![self moveTab:identifier toWindow:target before:0]) {
+   [target dismissWithoutClosingTab];
+   return;
+  }
+  if(targetUrl == "about:blank") {
+   [target focusAddress];
+  }
  } catch(const std::exception&) { NSBeep(); }
 }
 - (TabId)addTabInWindow:(SlateDetachedTabWindow*)window url:(const std::string&)url incognito:(BOOL)incognito {
@@ -20348,9 +21628,11 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   if(window!=self.window && !target) continue;
   if(!window.visible || window.miniaturized || !NSPointInRect(point,window.frame)) continue;
   // Only the front browser window under the pointer may accept a drop.
-  NSView* bar=target ? target.tabScroll : (self.verticalTabs ? self.sidebar : self.tabCluster);
+  NSView* bar = target
+   ? ([target isVerticalSidebarShown] ? target.sidebar : target.tabScroll)
+   : (self.verticalTabs ? self.sidebar : self.tabCluster);
   const NSRect frame=[window convertRectToScreen:[bar convertRect:bar.bounds toView:nil]];
-  if(bar.hiddenOrHasHiddenAncestor || !NSPointInRect(point,NSInsetRect(frame,-8,-8))) return NO;
+  if(bar.hiddenOrHasHiddenAncestor || !NSPointInRect(point,NSInsetRect(frame,-10,-10))) return NO;
   if(target) return [self moveTab:identifier toWindow:target before:[target insertionBeforeAtScreenPoint:point excluding:identifier]];
   TabId before=0, stripMarker=0;
   if(!source && workspace.member(identifier)) {
@@ -20398,6 +21680,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 - (BOOL)routeDetachedTabEvent:(NSEvent*)event {
  SlateDetachedTabWindow* window=[self detachedTabForWindow:event.window];
  if(!window || window.closingWindow) return NO;
+ if([window isVerticalSidebarShown]) return NO;
  const NSPoint viewport=[window.tabScroll convertPoint:event.locationInWindow fromView:nil];
  if(!NSPointInRect(viewport,window.tabScroll.bounds)) return NO;
  const NSPoint point=[window.tabCanvas convertPoint:event.locationInWindow fromView:nil];
@@ -20435,18 +21718,26 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  const NSEventModifierFlags flags=event.modifierFlags&NSEventModifierFlagDeviceIndependentFlagsMask;
  if((flags&NSEventModifierFlagControl) && event.keyCode==48) { [self startTabSwitcher:event]; return YES; }
  if(!(flags&NSEventModifierFlagCommand) || (flags&(NSEventModifierFlagOption|NSEventModifierFlagControl))) return NO;
+ const BOOL shift = (flags & NSEventModifierFlagShift) != 0;
  if(event.keyCode==13) { // ⌘W closes a tab; ⌘⇧W closes the window's tabs.
-  if(flags&NSEventModifierFlagShift) [detached.window performClose:nil];
+  if(shift) [detached.window performClose:nil];
   else [self closeTabWithId:detached.tabId];
   return YES;
  }
- if(event.keyCode==17 && !(flags&NSEventModifierFlagShift)) { [detached newTab:nil]; return YES; }
- if(event.keyCode==37) { [detached focusAddress]; return YES; }
- if(event.keyCode==15 && !(flags&NSEventModifierFlagShift)) { [detached reload:nil]; return YES; }
+ if(event.keyCode==1 && !shift) { [detached toggleSidebar:nil]; return YES; } // ⌘S toggles sidebar
+ if(event.keyCode==17 && !shift) { [detached newTab:nil]; return YES; } // ⌘T
+ if(event.keyCode==37 && !shift) { [detached focusAddress]; return YES; } // ⌘L
+ if(event.keyCode==15 && !shift) { [detached reload:nil]; return YES; } // ⌘R
+ if(event.keyCode==8 && shift) { [detached copyCurrentUrl:nil]; return YES; } // ⌘⇧C
+ if(event.keyCode==45) { // ⌘N / ⌘⇧N
+  if(shift) [self newIncognitoWindow:nil];
+  else [self newWindow:nil];
+  return YES;
+ }
  id responder=event.window.firstResponder;
  const BOOL editing=[responder isKindOfClass:NSTextView.class] || [responder isKindOfClass:NSTextField.class];
- if(!editing && event.keyCode==123) { [detached goBack:nil]; return YES; }
- if(!editing && event.keyCode==124) { [detached goForward:nil]; return YES; }
+ if(!editing && !shift && (event.keyCode==123 || event.keyCode==33)) { [detached goBack:nil]; return YES; }
+ if(!editing && !shift && (event.keyCode==124 || event.keyCode==30)) { [detached goForward:nil]; return YES; }
  const BOOL basicEdit=event.keyCode==0 || event.keyCode==6 || event.keyCode==7 || event.keyCode==8 || event.keyCode==9;
  if(!editing || !basicEdit) return [NSApp.mainMenu performKeyEquivalent:event];
  return NO;
@@ -20666,7 +21957,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  [self openNewWindowWithUrl:@"about:blank"];
 }
 - (void)newIncognitoWindow:(id)sender {
- [self newIncognitoTab:sender];
+ (void)sender;
+ [self openNewWindowWithUrl:@"about:blank" incognito:YES];
 }
 // Cmd+1–9: switch to the N-th visible tab in the sidebar (Cmd+9: switch to last tab)
 - (void)selectTabAtIndex:(NSMenuItem*)sender {
