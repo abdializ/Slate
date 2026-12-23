@@ -36,6 +36,7 @@
 #import "platform/macos/specs_panel.h"
 #import "platform/macos/downloads_panel.h"
 #import "platform/macos/download_manager.h"
+#import "platform/macos/history_panel.h"
 #import "platform/macos/spaces_manager.h"
 #import "platform/macos/space_icon_picker.h"
 #import "platform/macos/tidy_tabs.h"
@@ -872,7 +873,7 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 - (void)selectEntireText;
 - (void)shake;
 @end
-@interface SlateDelegate : NSObject <NSApplicationDelegate,NSWindowDelegate,NSTableViewDataSource,NSTableViewDelegate,NSTextFieldDelegate,NSMenuDelegate,SlateBookmarksOwner,SlateOmniboxDelegate,SlateTabSwitcherOwner,SlateExtensionHostDelegate> {
+@interface SlateDelegate : NSObject <NSApplicationDelegate,NSWindowDelegate,NSTableViewDataSource,NSTableViewDelegate,NSTextFieldDelegate,NSMenuDelegate,SlateBookmarksOwner,SlateOmniboxDelegate,SlateTabSwitcherOwner,SlateExtensionHostDelegate,SlateHistoryPanelOwner> {
  slate::WorkspaceLayout workspace;
  slate::SplitDragIntent splitIntent;
 }
@@ -885,6 +886,7 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 @property(strong) SlateSpacesManager* spacesManager;
 @property(strong) NSMenu* spacesMenu;
 @property(strong) NSMenu* bookmarksMenu;
+@property(strong) NSMenu* historyMenu;
 @property(strong) id spaceSwipeMonitor;
 @property NSTimeInterval lastSpaceSwipeTime;
 @property(strong) NSMutableSet<NSNumber*>* mutedTabIds;
@@ -1267,6 +1269,11 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 - (void)summonTabs:(id)sender;
 - (void)runAddressCommand:(NSString*)command;
 - (void)showHistory:(id)sender;
+- (void)toggleHistoryPanel:(id)sender;
+- (void)populateHistoryMenu:(NSMenu*)menu;
+- (void)openHistoryMenuItem:(NSMenuItem*)sender;
+- (void)reopenClosedMenuItem:(NSMenuItem*)sender;
+- (void)clearHistoryMenuItem:(NSMenuItem*)sender;
 - (void)pushHistoryToTab:(TabId)identifier;
 - (void)handleHistoryPageMessage:(NSString*)op payload:(NSString*)payloadJson forTab:(TabId)identifier;
 - (NSImage*)cachedOmniboxIcon:(NSString*)url;
@@ -6552,6 +6559,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 @property(strong) SlateDoorButton* spaceDoor;
 @property(strong) SlateDoorButton* addSpaceDoor;
 @property(strong) SlateDoorButton* bookmarksDoor;
+@property(strong) SlateDoorButton* historyDoor;
 @property(strong) SlateDoorButton* downloadsDoor;
 @property(strong) SlateDoorButton* passwordsDoor;
 @property(strong) SlateDoorButton* settingsDoor;
@@ -6572,13 +6580,27 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.spaceDoor = [[SlateDoorButton alloc] initWithSymbol:@"house" help:@"Spaces (⌃1–⌃9)" target:self action:@selector(spaceClicked:)];
   self.addSpaceDoor = [[SlateDoorButton alloc] initWithSymbol:@"plus" help:@"New Space (⌃N)" target:self action:@selector(addSpaceClicked:)];
   self.bookmarksDoor = [[SlateDoorButton alloc] initWithSymbol:@"bookmark" help:@"Bookmarks" target:self action:@selector(bookmarksClicked:)];
+  self.historyDoor = [[SlateDoorButton alloc] initWithSymbol:@"clock" help:@"History (⇧⌘Y)" target:self action:@selector(historyClicked:)];
   self.downloadsDoor = [[SlateDoorButton alloc] initWithSymbol:@"arrow.down.circle" help:@"Downloads" target:self action:@selector(downloadsClicked:)];
   self.passwordsDoor = [[SlateDoorButton alloc] initWithSymbol:@"key" help:@"Passwords" target:self action:@selector(passwordsClicked:)];
   self.settingsDoor = [[SlateDoorButton alloc] initWithSymbol:@"gearshape" help:@"Settings" target:self action:@selector(settingsClicked:)];
 
+  NSMenu* histMenu = [[NSMenu alloc] initWithTitle:@"History"];
+  NSMenuItem* quickItem = [histMenu addItemWithTitle:@"Quick History…" action:@selector(historyQuickMenu:) keyEquivalent:@""];
+  quickItem.target = self;
+  NSMenuItem* fullItem = [histMenu addItemWithTitle:@"Show Full History (⌘Y)" action:@selector(historyFullMenu:) keyEquivalent:@""];
+  fullItem.target = self;
+  [histMenu addItem:NSMenuItem.separatorItem];
+  NSMenuItem* clearHour = [histMenu addItemWithTitle:@"Clear Last Hour" action:@selector(historyClearHourMenu:) keyEquivalent:@""];
+  clearHour.target = self;
+  NSMenuItem* clearAll = [histMenu addItemWithTitle:@"Clear All History" action:@selector(historyClearAllMenu:) keyEquivalent:@""];
+  clearAll.target = self;
+  self.historyDoor.menu = histMenu;
+
   [self addSubview:self.spaceDoor];
   [self addSubview:self.addSpaceDoor];
   [self addSubview:self.bookmarksDoor];
+  [self addSubview:self.historyDoor];
   [self addSubview:self.downloadsDoor];
   [self addSubview:self.passwordsDoor];
   [self addSubview:self.settingsDoor];
@@ -6591,6 +6613,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  self.spaceDoor.owner = owner;
  self.addSpaceDoor.owner = owner;
  self.bookmarksDoor.owner = owner;
+ self.historyDoor.owner = owner;
  self.downloadsDoor.owner = owner;
  self.passwordsDoor.owner = owner;
  self.settingsDoor.owner = owner;
@@ -6688,6 +6711,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   const CGFloat railDoor = 32.0;
   self.spaceDoor.frame = NSMakeRect(round((w - railDoor) / 2.0), 4.0, railDoor, railDoor);
   self.bookmarksDoor.hidden = YES;
+  self.historyDoor.hidden = YES;
   self.downloadsDoor.hidden = YES;
   self.passwordsDoor.hidden = YES;
   self.settingsDoor.hidden = YES;
@@ -6695,6 +6719,7 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  }
 
  self.bookmarksDoor.hidden = NO;
+ self.historyDoor.hidden = NO;
  self.downloadsDoor.hidden = NO;
  self.passwordsDoor.hidden = NO;
  self.settingsDoor.hidden = NO;
@@ -6703,10 +6728,11 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.spaceDoor.hidden = YES;
   self.addSpaceDoor.hidden = NO;
   [self placeSpaceDotsAnimated:NO];
-  const CGFloat utilW = doorSize * 4.0 + spacing * 3.0;
+  const CGFloat utilW = doorSize * 5.0 + spacing * 4.0;
   CGFloat ux = round((w - utilW) / 2.0);
   const CGFloat uy = 35.0;
   self.bookmarksDoor.frame = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
+  self.historyDoor.frame   = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
   self.downloadsDoor.frame = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
   self.passwordsDoor.frame = NSMakeRect(ux, uy, doorSize, doorSize); ux += doorSize + spacing;
   self.settingsDoor.frame  = NSMakeRect(ux, uy, doorSize, doorSize);
@@ -6715,14 +6741,17 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
   self.addSpaceDoor.hidden = NO;
   self.spaceDoor.hidden = NO;
   const CGFloat y = 7.0;
-  CGFloat x = 10.0;
-  self.spaceDoor.frame = NSMakeRect(x, y, doorSize, doorSize);
-  x += doorSize + 4.0;
-  self.bookmarksDoor.frame = NSMakeRect(x, y, doorSize, doorSize); x += doorSize + spacing;
-  self.downloadsDoor.frame = NSMakeRect(x, y, doorSize, doorSize); x += doorSize + spacing;
-  self.passwordsDoor.frame = NSMakeRect(x, y, doorSize, doorSize); x += doorSize + spacing;
-  self.settingsDoor.frame  = NSMakeRect(x, y, doorSize, doorSize);
-  self.addSpaceDoor.frame = NSMakeRect(MAX(x + doorSize + 4.0, w - 10.0 - 22.0), y + 2.0, 22.0, 22.0);
+  const CGFloat compact = (w < 218.0) ? 1.0 : spacing;
+  const CGFloat unit = (w < 192.0) ? 23.0 : doorSize;
+  CGFloat x = (w < 192.0) ? 6.0 : 10.0;
+  self.spaceDoor.frame = NSMakeRect(x, y, unit, doorSize);
+  x += unit + ((w < 206.0) ? 2.0 : 4.0);
+  self.bookmarksDoor.frame = NSMakeRect(x, y, unit, doorSize); x += unit + compact;
+  self.historyDoor.frame   = NSMakeRect(x, y, unit, doorSize); x += unit + compact;
+  self.downloadsDoor.frame = NSMakeRect(x, y, unit, doorSize); x += unit + compact;
+  self.passwordsDoor.frame = NSMakeRect(x, y, unit, doorSize); x += unit + compact;
+  self.settingsDoor.frame  = NSMakeRect(x, y, unit, doorSize);
+  self.addSpaceDoor.frame = NSMakeRect(MAX(x + unit + 2.0, w - 10.0 - 22.0), y + 2.0, 22.0, 22.0);
  }
 }
 - (void)spaceClicked:(id)sender {
@@ -6735,6 +6764,26 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
 - (void)bookmarksClicked:(id)sender {
  if(self.owner) [self.owner toggleBookmarksBar:sender];
  [self updateDoors];
+}
+- (void)historyClicked:(id)sender {
+ (void)sender;
+ if(self.owner) [self.owner toggleHistoryPanel:self.historyDoor];
+ [self updateDoors];
+}
+- (void)historyQuickMenu:(id)sender {
+ (void)sender;
+ if(self.owner) [self.owner toggleHistoryPanel:self.historyDoor];
+}
+- (void)historyFullMenu:(id)sender {
+ if(self.owner) [self.owner showHistory:sender];
+}
+- (void)historyClearHourMenu:(id)sender {
+ (void)sender;
+ if(self.owner) [self.owner historyPanelClearSinceSeconds:3600.0];
+}
+- (void)historyClearAllMenu:(id)sender {
+ (void)sender;
+ if(self.owner) [self.owner historyPanelClearSinceSeconds:0.0];
 }
 - (void)downloadsClicked:(id)sender {
  if(self.owner) [[SlateDownloadsPanel sharedPanel] toggleForButton:self.downloadsDoor inWindow:(self.window ?: self.owner.window)];
@@ -6805,8 +6854,10 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  [self.spaceDoor updateStyle];
  [self.addSpaceDoor updateStyle];
  self.bookmarksDoor.on = self.owner.showBookmarksBar;
+ self.historyDoor.on = [SlateHistoryPanel sharedPanel].isVisible;
  self.downloadsDoor.on = [SlateDownloadsPanel sharedPanel].isVisible;
  [self.bookmarksDoor updateStyle];
+ [self.historyDoor updateStyle];
  [self.downloadsDoor updateStyle];
  [self.passwordsDoor updateStyle];
  [self.settingsDoor updateStyle];
@@ -15966,6 +16017,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)switchSpaceToId:(NSString*)newSpaceId {
  [self dismissPeekIfActive];
+ [[SlateHistoryPanel sharedPanel] hidePanel];
  [self stopSplitDragTracking]; [self hideSplitDrag];
  [self.tabSwitcher cancel];
  [self.zoomIndicator dismiss];
@@ -18964,6 +19016,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 - (void)menuNeedsUpdate:(NSMenu*)menu {
  if(menu==self.extensionsMenu) {
   [self populateExtensionsMenu:menu];
+  return;
+ }
+ if(menu==self.historyMenu) {
+  [self populateHistoryMenu:menu];
   return;
  }
  if(menu!=self.tabList.menu) return;
@@ -23578,7 +23634,8 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
        break; 
      }
    }
-   [self.recentlyClosedTabs addObject:@{@"url": u, @"index": @(idx), @"group": groupId, @"pinned": @(pinned)}];
+   NSString* tit = tab->title.empty() ? @"" : Text(tab->title);
+   [self.recentlyClosedTabs addObject:@{@"url": u, @"title": tit, @"index": @(idx), @"group": groupId, @"pinned": @(pinned)}];
    if(self.recentlyClosedTabs.count > 30) [self.recentlyClosedTabs removeObjectAtIndex:0];
   }
  }
@@ -25866,9 +25923,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  else if([command isEqual:@"reopenTab"]) [self reopenClosedTab:nil];
  else if([command isEqual:@"findInPage"]) [self findInPage:nil];
 }
-- (void)pushHistoryToTab:(TabId)identifier {
- WKWebView* web = [self webViewForTab:identifier];
- if(!web || ![web.URL.scheme.lowercaseString isEqualToString:@"slate"]) return;
+- (NSArray<NSDictionary*>*)combinedHistoryRecords {
  NSString* profile = self.spacesManager.currentSpaceId ?: @"default";
  NSArray<NSDictionary*>* live = [SlateOmniboxServices historyRecordsWithProfile:profile] ?: @[];
  NSMutableArray<NSDictionary*>* combined = [live mutableCopy];
@@ -25895,6 +25950,19 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    if(combined.count >= 2500) break;
   }
  }
+ return combined;
+}
+- (void)refreshOpenHistoryTabs {
+ for(const auto& tab : model.tabs()) {
+  if(tab.url == "slate://history" || tab.url == "about:history") {
+   [self pushHistoryToTab:tab.id];
+  }
+ }
+}
+- (void)pushHistoryToTab:(TabId)identifier {
+ WKWebView* web = [self webViewForTab:identifier];
+ if(!web || ![web.URL.scheme.lowercaseString isEqualToString:@"slate"]) return;
+ NSArray<NSDictionary*>* combined = [self combinedHistoryRecords];
  NSData* data = [NSJSONSerialization dataWithJSONObject:combined options:0 error:nil];
  NSString* json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[]";
  NSString* js = [NSString stringWithFormat:@"if(window.__slateHistoryReceive)window.__slateHistoryReceive(%@);", json];
@@ -25967,6 +26035,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 }
 - (void)showHistory:(id)sender {
  (void)sender;
+ [[SlateHistoryPanel sharedPanel] hidePanel];
  // Reuse an already-open slate://history tab in the current Space if present.
  for(const auto& tab : model.tabs()) {
   if(tab.url == "slate://history" || tab.url == "about:history") {
@@ -25976,6 +26045,220 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   }
  }
  [self openUrl:@"slate://history"];
+}
+- (void)toggleHistoryPanel:(id)sender {
+ SlateHistoryPanel* panel = [SlateHistoryPanel sharedPanel];
+ panel.owner = self;
+ NSView* anchor = nil;
+ if([sender isKindOfClass:NSView.class]) {
+  anchor = (NSView*)sender;
+ } else if([self sidebarRevealed] && ![self sidebarIconRail] && self.sidebarFoot.historyDoor && !self.sidebarFoot.historyDoor.hidden) {
+  anchor = self.sidebarFoot.historyDoor;
+ }
+ NSWindow* hostWin = (anchor && anchor.window) ? anchor.window : (self.actionWindow ?: self.window);
+ [panel toggleForAnchor:anchor inWindow:hostWin];
+}
+- (NSArray<NSDictionary*>*)historyPanelRecords {
+ return [self combinedHistoryRecords];
+}
+- (NSArray<NSDictionary*>*)historyPanelRecentlyClosed {
+ return [self.recentlyClosedTabs copy] ?: @[];
+}
+- (NSImage*)historyPanelIconForURL:(NSString*)url {
+ return [self cachedOmniboxIcon:url];
+}
+- (void)historyPanelOpenURL:(NSString*)url inNewTab:(BOOL)inNewTab {
+ if(!url.length) return;
+ if(inNewTab) {
+  [self openUrl:url];
+  return;
+ }
+ TabId activeId = [self activeBrowserTab];
+ SlateDetachedTabWindow* detached = activeId ? self.detachedTabs[@(activeId)] : nil;
+ if(detached) {
+  [self navigateDetachedTab:activeId toURL:url.UTF8String];
+  return;
+ }
+ if(activeId) {
+  const auto* tab = model.find(activeId);
+  if(tab && (tab->url == "about:blank" || tab->url.rfind("slate://", 0) == 0)) {
+   model.update(activeId, url.UTF8String, {});
+   [self activateTab:activeId];
+   auto it = runtimes.find(activeId);
+   if(it != runtimes.end() && it->second.engine) it->second.engine->navigate(url.UTF8String);
+   [self refresh];
+   [self scheduleSave];
+   return;
+  }
+  auto it = runtimes.find(activeId);
+  if(it != runtimes.end() && it->second.engine) {
+   model.update(activeId, url.UTF8String, {});
+   it->second.engine->navigate(url.UTF8String);
+   [self refresh];
+   [self scheduleSave];
+   return;
+  }
+ }
+ [self openUrl:url];
+}
+- (void)historyPanelReopenClosedAtIndex:(NSUInteger)index {
+ if(self.quitting || index >= self.recentlyClosedTabs.count) return;
+ NSDictionary* entry = self.recentlyClosedTabs[index];
+ [self.recentlyClosedTabs removeObjectAtIndex:index];
+ NSString* url = [entry[@"url"] isKindOfClass:NSString.class] ? entry[@"url"] : @"";
+ NSUInteger targetIndex = [entry[@"index"] unsignedIntegerValue];
+ NSString* groupId = [entry[@"group"] isKindOfClass:NSString.class] ? entry[@"group"] : @"";
+ BOOL pinned = [entry[@"pinned"] boolValue];
+ if(!url.length || [url isEqualToString:@"about:blank"]) {
+  [self newTab:nil];
+ } else {
+  [self openUrl:url];
+ }
+ TabId newId = [self activeBrowserTab];
+ if(groupId.length) model.set_tab_group(newId, groupId.UTF8String);
+ if(pinned) model.pin(newId, true);
+ std::vector<TabId> ordered;
+ for(const auto& t : model.tabs()) {
+  if(t.id != newId) ordered.push_back(t.id);
+ }
+ if(targetIndex > ordered.size()) targetIndex = ordered.size();
+ ordered.insert(ordered.begin() + targetIndex, newId);
+ model.reorder_tabs(ordered);
+ [self refresh];
+ [self scheduleSave];
+}
+- (void)historyPanelDeleteURL:(NSString*)url {
+ if(!url.length) return;
+ NSString* profile = self.spacesManager.currentSpaceId ?: @"default";
+ [SlateOmniboxServices deleteHistory:url profile:profile];
+ if([self.importedHistorySpace isEqual:profile]) {
+  std::string target = url.UTF8String;
+  importedHistory.erase(std::remove_if(importedHistory.begin(), importedHistory.end(),
+    [&](const auto& e) { return e.url == target; }), importedHistory.end());
+ }
+ [self refreshOpenHistoryTabs];
+}
+- (void)historyPanelClearSinceSeconds:(double)seconds {
+ NSString* profile = self.spacesManager.currentSpaceId ?: @"default";
+ if(seconds <= 0.0) {
+  [SlateOmniboxServices clearHistoryWithProfile:profile];
+  if([self.importedHistorySpace isEqual:profile]) importedHistory.clear();
+ } else {
+  (void)[SlateOmniboxServices deleteHistorySince:seconds profile:profile];
+ }
+ [self refreshOpenHistoryTabs];
+ if([SlateHistoryPanel sharedPanel].isVisible) [[SlateHistoryPanel sharedPanel] refreshList];
+}
+- (void)historyPanelShowFullHistory {
+ [self showHistory:nil];
+}
+- (void)historyPanelDidChangeVisibility:(BOOL)visible {
+ (void)visible;
+ [self.sidebarFoot updateDoors];
+}
+- (void)openHistoryMenuItem:(NSMenuItem*)sender {
+ NSString* url = [sender.representedObject isKindOfClass:NSString.class] ? sender.representedObject : nil;
+ if(!url.length) return;
+ BOOL inNewTab = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
+ [self historyPanelOpenURL:url inNewTab:inNewTab];
+}
+- (void)reopenClosedMenuItem:(NSMenuItem*)sender {
+ if(![sender.representedObject isKindOfClass:NSNumber.class]) return;
+ [self historyPanelReopenClosedAtIndex:[sender.representedObject unsignedIntegerValue]];
+}
+- (void)clearHistoryMenuItem:(NSMenuItem*)sender {
+ double seconds = [sender.representedObject respondsToSelector:@selector(doubleValue)] ? [sender.representedObject doubleValue] : 0.0;
+ [self historyPanelClearSinceSeconds:seconds];
+}
+- (void)populateHistoryMenu:(NSMenu*)menu {
+ [menu removeAllItems];
+ menu.autoenablesItems = NO;
+
+ NSMenuItem* showAll = [menu addItemWithTitle:@"Show Full History" action:@selector(showHistory:) keyEquivalent:@"y"];
+ showAll.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+ showAll.target = self;
+
+ NSMenuItem* quickPop = [menu addItemWithTitle:@"Quick History…" action:@selector(toggleHistoryPanel:) keyEquivalent:@"Y"];
+ quickPop.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+ quickPop.target = self;
+
+ [menu addItem:NSMenuItem.separatorItem];
+
+ NSMenuItem* reopenLast = [menu addItemWithTitle:@"Reopen Last Closed Tab" action:@selector(reopenClosedTab:) keyEquivalent:@""];
+ reopenLast.target = self;
+ reopenLast.enabled = (self.recentlyClosedTabs.count > 0);
+
+ if(self.recentlyClosedTabs.count > 0) {
+  NSMenu* closedSub = [[NSMenu alloc] initWithTitle:@"Recently Closed"];
+  NSUInteger added = 0;
+  for(NSInteger i = (NSInteger)self.recentlyClosedTabs.count - 1; i >= 0 && added < 8; --i) {
+   NSDictionary* entry = self.recentlyClosedTabs[(NSUInteger)i];
+   NSString* url = [entry[@"url"] isKindOfClass:NSString.class] ? entry[@"url"] : @"";
+   if(!url.length || [url isEqualToString:@"about:blank"]) continue;
+   NSString* title = [entry[@"title"] isKindOfClass:NSString.class] ? entry[@"title"] : @"";
+   NSString* host = [NSURL URLWithString:url].host ?: url;
+   NSString* label = title.length ? title : host;
+   if(label.length > 48) label = [[label substringToIndex:47] stringByAppendingString:@"…"];
+   NSMenuItem* item = [closedSub addItemWithTitle:label action:@selector(reopenClosedMenuItem:) keyEquivalent:@""];
+   item.target = self;
+   item.representedObject = @((NSUInteger)i);
+   NSImage* ico = [self cachedOmniboxIcon:url];
+   if(ico) {
+    NSImage* small = [ico copy];
+    small.size = NSMakeSize(14, 14);
+    item.image = small;
+   }
+   added++;
+  }
+  if(added > 0) {
+   NSMenuItem* closedParent = [menu addItemWithTitle:@"Recently Closed" action:nil keyEquivalent:@""];
+   closedParent.submenu = closedSub;
+  }
+ }
+
+ [menu addItem:NSMenuItem.separatorItem];
+
+ NSArray<NSDictionary*>* records = [self combinedHistoryRecords];
+ NSUInteger shown = 0;
+ for(NSDictionary* rec in records) {
+  if(shown >= 12) break;
+  NSString* url = [rec[@"url"] isKindOfClass:NSString.class] ? rec[@"url"] : @"";
+  if(!url.length) continue;
+  NSString* title = [rec[@"title"] isKindOfClass:NSString.class] ? rec[@"title"] : @"";
+  NSString* host = [rec[@"host"] isKindOfClass:NSString.class] ? rec[@"host"] : @"";
+  NSString* label = title.length ? title : (host.length ? host : url);
+  if(label.length > 50) label = [[label substringToIndex:49] stringByAppendingString:@"…"];
+  NSMenuItem* item = [menu addItemWithTitle:label action:@selector(openHistoryMenuItem:) keyEquivalent:@""];
+  item.target = self;
+  item.representedObject = url;
+  item.toolTip = url;
+  NSImage* ico = [self cachedOmniboxIcon:url];
+  if(ico) {
+   NSImage* small = [ico copy];
+   small.size = NSMakeSize(14, 14);
+   item.image = small;
+  }
+  shown++;
+ }
+ if(shown == 0) {
+  NSMenuItem* none = [menu addItemWithTitle:@"No Recent History" action:nil keyEquivalent:@""];
+  none.enabled = NO;
+ }
+
+ [menu addItem:NSMenuItem.separatorItem];
+ NSMenu* clearSub = [[NSMenu alloc] initWithTitle:@"Clear History"];
+ NSMenuItem* clrHour = [clearSub addItemWithTitle:@"Last Hour" action:@selector(clearHistoryMenuItem:) keyEquivalent:@""];
+ clrHour.target = self; clrHour.representedObject = @(3600.0);
+ NSDate* now = NSDate.date;
+ double todaySec = MAX(60.0, [now timeIntervalSinceDate:[NSCalendar.currentCalendar startOfDayForDate:now]]);
+ NSMenuItem* clrToday = [clearSub addItemWithTitle:@"Today" action:@selector(clearHistoryMenuItem:) keyEquivalent:@""];
+ clrToday.target = self; clrToday.representedObject = @(todaySec);
+ [clearSub addItem:NSMenuItem.separatorItem];
+ NSMenuItem* clrAll = [clearSub addItemWithTitle:@"All History" action:@selector(clearHistoryMenuItem:) keyEquivalent:@""];
+ clrAll.target = self; clrAll.representedObject = @(0.0);
+ NSMenuItem* clearParent = [menu addItemWithTitle:@"Clear History" action:nil keyEquivalent:@""];
+ clearParent.submenu = clearSub;
+ clearParent.enabled = (records.count > 0);
 }
 - (void)omniboxOverlayDidDismiss:(SlateOmniboxOverlay*)overlay {
  self.summoning=NO; self.summonCycling=NO;
@@ -27953,8 +28236,6 @@ static void InstallMenus(SlateDelegate* delegate) {
  focus.target = delegate;
  NSMenuItem* summon=[nav addItemWithTitle:@"Switch to Open Tab…" action:@selector(summonTabs:) keyEquivalent:@"k"];
  summon.keyEquivalentModifierMask=NSEventModifierFlagCommand; summon.target=delegate;
- NSMenuItem* history=[nav addItemWithTitle:@"History…" action:@selector(showHistory:) keyEquivalent:@"y"];
- history.keyEquivalentModifierMask=NSEventModifierFlagCommand; history.target=delegate;
  [nav addItem:[NSMenuItem separatorItem]];
  NSMenuItem* nextTab = [nav addItemWithTitle:@"Next Tab" action:@selector(selectNextTab:) keyEquivalent:@"]"];
  nextTab.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
@@ -28065,6 +28346,14 @@ static void InstallMenus(SlateDelegate* delegate) {
  NSMenuItem* restore = [view addItemWithTitle:@"Restore Tab" action:@selector(restoreTab:) keyEquivalent:@""];
  restore.target = delegate;
  viewItem.submenu = view;
+
+ // 5b. History Menu
+ NSMenuItem* historyMenuItem = [[NSMenuItem alloc] init]; [menu addItem:historyMenuItem];
+ NSMenu* historyMenu = [[NSMenu alloc] initWithTitle:@"History"];
+ historyMenu.delegate = delegate;
+ historyMenuItem.submenu = historyMenu;
+ delegate.historyMenu = historyMenu;
+ [delegate populateHistoryMenu:historyMenu];
 
  // 6. Bookmarks Menu
  NSMenuItem* marksItem = [[NSMenuItem alloc] init]; [menu addItem:marksItem];

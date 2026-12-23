@@ -28,6 +28,7 @@ add_executable(Slate MACOSX_BUNDLE
   settings_panel.mm
   download_manager.mm
   downloads_panel.mm
+  history_panel.mm
   spaces_manager.mm
   space_icon_picker.mm
   tidy_tabs.mm
