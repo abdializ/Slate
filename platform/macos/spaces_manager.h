@@ -26,6 +26,10 @@ typedef NS_ENUM(NSInteger, SlateSpaceIconKind) {
 @property (nonatomic, copy) NSString* accentId;
 @property (nonatomic, copy) NSString* accentHex;
 @property (nonatomic, copy) NSString* accentHex2;
+@property (nonatomic, copy) NSString* accentHex3;
+@property (nonatomic, assign) CGFloat themeIntensity;
+@property (nonatomic, assign) NSInteger themeWheel;
+@property (nonatomic, assign) NSInteger themeTexture;
 @property (nonatomic, copy) NSString* icon;
 @property (nonatomic, copy) NSString* iconEmoji;
 @property (nonatomic, strong) NSData* iconImageData;
@@ -76,6 +80,14 @@ typedef NS_ENUM(NSInteger, SlateSpaceIconKind) {
 - (void)setSpaceImageData:(NSString*)identifier data:(NSData*)pngData;
 - (void)clearSpaceIcon:(NSString*)identifier;
 - (void)setSpaceAccent:(NSString*)identifier accentId:(NSString*)accentId hex:(NSString*)hex hex2:(NSString*)hex2;
+- (void)setSpaceAccent:(NSString*)identifier
+              accentId:(NSString*)accentId
+                   hex:(NSString*)hex
+                  hex2:(NSString*)hex2
+                  hex3:(NSString*)hex3
+             intensity:(CGFloat)intensity
+                 wheel:(NSInteger)wheel
+               texture:(NSInteger)texture;
 - (void)setSpaceSharesPinnedTabs:(NSString*)identifier shares:(BOOL)shares;
 - (void)setSpaceDownloads:(NSString*)identifier folder:(NSString*)folder;
 - (void)moveSpace:(NSString*)identifier toIndex:(NSInteger)toIndex;

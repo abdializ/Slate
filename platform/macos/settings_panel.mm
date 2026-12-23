@@ -30,7 +30,10 @@
 @property (copy) NSString* accentId;
 @property (copy) NSString* accentHex;
 @property (copy) NSString* accentHex2;
+@property (copy) NSString* accentHex3;
 @property (strong) NSWindow* window;
+
+- (void)showThemeEditor:(id)sender;
 
 - (void)toggleVerticalTabs:(id)sender;
 - (void)toggleTabsReveal:(id)sender;
@@ -920,7 +923,7 @@ static const CGFloat kSettingsPadX = 32.0;
   }
 
   SlateQuietButton* customBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(cw - 16 - customBtnW, 53, customBtnW, 28)
-                                                                  title:@"Custom…"
+                                                                  title:@"Gradient…"
                                                                  target:self
                                                                  action:@selector(chooseCustomColor:)
                                                                 primary:NO];
@@ -1040,6 +1043,7 @@ static const CGFloat kSettingsPadX = 32.0;
   self.slateDelegate.accentId = sender.accentKey;
   self.slateDelegate.accentHex = @"";
   self.slateDelegate.accentHex2 = @"";
+  self.slateDelegate.accentHex3 = @"";
   if (![SlateSpacesManager sharedManager].spacesFollowAppearance) {
     SlateSpace* cur = [[SlateSpacesManager sharedManager] currentSpace];
     if (cur) {
@@ -1054,22 +1058,9 @@ static const CGFloat kSettingsPadX = 32.0;
 
 - (void)chooseCustomColor:(id)sender {
   (void)sender;
-  NSColorPanel* panel = [NSColorPanel sharedColorPanel];
-  // Temporarily detach action while initializing panel color so opening it never clobbers the accent.
-  panel.target = nil;
-  panel.action = nil;
-  if (self.slateDelegate) {
-    NSColor* cur = [SlateSpacesManager swatchColorForAccentId:[self.slateDelegate effectiveAccentId]
-                                                          hex:[self.slateDelegate effectiveAccentHex]];
-    if (cur) panel.color = cur;
+  if (self.slateDelegate && [self.slateDelegate respondsToSelector:@selector(showThemeEditor:)]) {
+    [self.slateDelegate showThemeEditor:self];
   }
-  panel.continuous = YES;
-  [panel setTarget:self];
-  [panel setAction:@selector(customColorChanged:)];
-  _attachedToColorPanel = YES;
-  [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowWillCloseNotification object:panel];
-  [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(colorPanelOrSelfWillClose:) name:NSWindowWillCloseNotification object:panel];
-  [panel makeKeyAndOrderFront:nil];
 }
 
 - (void)customColorChanged:(NSColorPanel*)panel {
@@ -1598,8 +1589,10 @@ static const CGFloat kSettingsPadX = 32.0;
     [idCard addSubview:colNote];
 
     NSArray* presets = [SlateSpacesManager accentPresets];
+    const CGFloat gradBtnW = 86.0;
+    const CGFloat swZoneW = MAX(200.0, innerW - gradBtnW - 14.0);
     const CGFloat swSz = 26.0;
-    const CGFloat swStep = MIN(36.0, floor((innerW - swSz) / MAX(1.0, (CGFloat)(presets.count - 1))));
+    const CGFloat swStep = MIN(34.0, floor((swZoneW - swSz) / MAX(1.0, (CGFloat)(presets.count - 1))));
     CGFloat sx = 16.0;
     for (NSDictionary* preset in presets) {
       SlateThemeSwatchButton* sb = [[SlateThemeSwatchButton alloc] initWithFrame:NSMakeRect(sx, 180, swSz, swSz)
@@ -1612,6 +1605,13 @@ static const CGFloat kSettingsPadX = 32.0;
       [idCard addSubview:sb];
       sx += swStep;
     }
+    SlateQuietButton* spaceGradBtn = [[SlateQuietButton alloc] initWithFrame:NSMakeRect(icw - 16 - gradBtnW, 179, gradBtnW, 28)
+                                                                       title:@"Gradient…"
+                                                                      target:self
+                                                                      action:@selector(chooseCustomColor:)
+                                                                     primary:NO];
+    spaceGradBtn.autoresizingMask = NSViewMinXMargin;
+    [idCard addSubview:spaceGradBtn];
     [self addDividerToCard:idCard y:225];
 
     // Row 4 (226..284): Per-Space Downloads Folder

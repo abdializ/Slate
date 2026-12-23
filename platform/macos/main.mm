@@ -23,6 +23,7 @@
 #include "platform/macos/active_browser_tab_shape.h"
 #include "platform/macos/split_workspace.h"
 #include "platform/macos/split_drag_intent.h"
+#include "platform/macos/theme_gradient.h"
 #include "memory_monitor.h"
 #include "core/credential_store.h"
 #include "platform/macos/credential_persistence.h"
@@ -257,7 +258,7 @@ struct SideRow {
   return tab==id;
  }
 };
-struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"graphite"; NSString* accentHex=@""; NSString* accentHex2=@""; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=YES; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
+struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"graphite"; NSString* accentHex=@""; NSString* accentHex2=@""; NSString* accentHex3=@""; CGFloat themeIntensity=0.85; int themeWheel=0; int themeTexture=0; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=YES; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
 NSColor* ColorSRGB(CGFloat r, CGFloat g, CGFloat b) {
  return [NSColor colorWithSRGBRed:r green:g blue:b alpha:1];
 }
@@ -591,6 +592,10 @@ UiPrefs LoadUiPrefs() {
  if([dict[@"accent"] isKindOfClass:NSString.class] && [dict[@"accent"] length]) prefs.accent=dict[@"accent"];
  if([dict[@"accent_hex"] isKindOfClass:NSString.class]) prefs.accentHex=dict[@"accent_hex"];
  if([dict[@"accent_hex2"] isKindOfClass:NSString.class]) prefs.accentHex2=dict[@"accent_hex2"];
+ if([dict[@"accent_hex3"] isKindOfClass:NSString.class]) prefs.accentHex3=dict[@"accent_hex3"];
+ if([dict[@"theme_intensity"] isKindOfClass:NSNumber.class]) prefs.themeIntensity=std::clamp([dict[@"theme_intensity"] doubleValue], 0.0, 1.0);
+ if([dict[@"theme_wheel"] isKindOfClass:NSNumber.class]) prefs.themeWheel=[dict[@"theme_wheel"] intValue];
+ if([dict[@"theme_texture"] isKindOfClass:NSNumber.class]) prefs.themeTexture=[dict[@"theme_texture"] intValue];
  if([dict[@"show_bookmarks_bar"] isKindOfClass:NSNumber.class]) prefs.showBookmarksBar=[dict[@"show_bookmarks_bar"] boolValue];
  if([dict[@"granite_intensity"] isKindOfClass:NSNumber.class]) prefs.graniteIntensity=[dict[@"granite_intensity"] doubleValue];
  if([dict[@"theme_mode"] isKindOfClass:NSNumber.class]) prefs.themeMode=[dict[@"theme_mode"] intValue];
@@ -786,6 +791,7 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @class SlatePinnedGrid;
 @class SlateSidebarFoot;
 @interface SlateGraniteView : NSView
+@property(nonatomic) NSInteger textureKind;
 @end
 
 @class SlateThemePanel;
@@ -853,9 +859,19 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 @property(strong) NSMutableDictionary<NSNumber*,SlateDetachedTabWindow*>* detachedTabs;
 @property(strong) NSView* titlebar;
 @property(strong) NSView* toolbar;
+@property(strong) NSLayoutConstraint* toolbarHeight;
 @property(strong) NSView* plateShadowView;
 @property(strong) NSView* chromePlate;
 @property(strong) NSView* stage;
+@property(strong) NSView* plateBottomLeftCap;
+@property(strong) NSView* plateBottomRightCap;
+@property(strong) NSArray<NSArray<NSView*>*>* splitPaneCornerCaps;
+@property BOOL splitChromeActiveState;
+@property(strong) CAGradientLayer* chromeOverlayGradientLayer;
+@property(copy) NSString* accentHex3;
+@property CGFloat themeIntensity;
+@property NSInteger themeWheel;
+@property NSInteger themeTexture;
 @property(weak) SlateOmniboxCard* activeSearchCard;
 @property BOOL summoning;
 @property BOOL summonCycling;
@@ -1315,6 +1331,18 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 - (NSString*)effectiveAccentId;
 - (NSString*)effectiveAccentHex;
 - (NSString*)effectiveAccentHex2;
+- (NSString*)effectiveAccentHex3;
+- (CGFloat)effectiveThemeIntensity;
+- (NSInteger)effectiveThemeWheel;
+- (NSInteger)effectiveThemeTexture;
+- (void)showThemeEditor:(id)sender;
+- (void)goBackForTab:(TabId)identifier;
+- (void)goForwardForTab:(TabId)identifier;
+- (void)reloadForTab:(TabId)identifier;
+- (void)navigateTab:(TabId)identifier toInput:(NSString*)input;
+- (NSColor*)barColorForTab:(TabId)identifier;
+- (NSColor*)shellColorAtRootPoint:(NSPoint)rootPt;
+- (BOOL)splitChromeActive;
 - (void)syncCurrentSpaceAccentFromGlobal;
 - (void)updateSidebarGroupHover:(NSString*)groupId;
 - (void)updateSidebarSpacePill;
@@ -4521,41 +4549,211 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
 }
 @end
 
-@interface SlateSplitPaneBar : NSView
+@interface SlateCornerCapView : NSView
+@property(nonatomic) CGFloat radius;
+@property(nonatomic) BOOL isRightCorner;
+@property(strong) NSColor* fillColor;
+@property(strong) NSColor* borderColor;
+@end
+
+@implementation SlateCornerCapView
+- (BOOL)isOpaque { return NO; }
+- (NSView*)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)drawRect:(NSRect)dirtyRect {
+ (void)dirtyRect;
+ const CGFloat r = MIN(self.radius, MIN(NSWidth(self.bounds), NSHeight(self.bounds)));
+ if(r <= 0.5 || !self.fillColor) return;
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ NSBezierPath* cap = [NSBezierPath bezierPath];
+ NSBezierPath* arc = [NSBezierPath bezierPath];
+ if(!self.isRightCorner) {
+  // Bottom-left concave corner cutout (square minus quarter circle)
+  [cap moveToPoint:NSMakePoint(0, 0)];
+  [cap lineToPoint:NSMakePoint(r, 0)];
+  [cap appendBezierPathWithArcWithCenter:NSMakePoint(r, r) radius:r startAngle:270.0 endAngle:180.0 clockwise:YES];
+  [cap lineToPoint:NSMakePoint(0, 0)];
+  [cap closePath];
+
+  [arc appendBezierPathWithArcWithCenter:NSMakePoint(r, r) radius:r startAngle:270.0 endAngle:180.0 clockwise:YES];
+ } else {
+  // Bottom-right concave corner cutout
+  [cap moveToPoint:NSMakePoint(w, 0)];
+  [cap lineToPoint:NSMakePoint(w, r)];
+  [cap appendBezierPathWithArcWithCenter:NSMakePoint(w - r, r) radius:r startAngle:0.0 endAngle:270.0 clockwise:YES];
+  [cap lineToPoint:NSMakePoint(w, 0)];
+  [cap closePath];
+
+  [arc appendBezierPathWithArcWithCenter:NSMakePoint(w - r, r) radius:r startAngle:0.0 endAngle:270.0 clockwise:YES];
+ }
+ [self.fillColor setFill];
+ [cap fill];
+ if(self.borderColor) {
+  [self.borderColor setStroke];
+  arc.lineWidth = 0.75;
+  [arc stroke];
+ }
+}
+@end
+
+static NSString* SplitPaneDisplayHost(NSString* raw) {
+ if(!raw.length || [raw isEqualToString:@"about:blank"] || [raw isEqualToString:@"about:blank#popup"]) return @"";
+ NSURL* u = [NSURL URLWithString:raw];
+ if(!u) return raw;
+ NSString* scheme = u.scheme.lowercaseString;
+ if([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
+  NSString* host = u.host;
+  if(!host.length) return raw;
+  if([host.lowercaseString hasPrefix:@"www."]) host = [host substringFromIndex:4];
+  if(u.port && u.port.integerValue != 80 && u.port.integerValue != 443) {
+   return [NSString stringWithFormat:@"%@:%@", host, u.port];
+  }
+  return host;
+ }
+ if(u.isFileURL && u.lastPathComponent.length) return u.lastPathComponent;
+ return raw;
+}
+
+@interface SlateSplitPaneUrlField : NSTextField
+@property(copy) void (^onActivatePane)(void);
+@end
+@implementation SlateSplitPaneUrlField
+- (void)mouseDown:(NSEvent*)event {
+ if(self.onActivatePane) self.onActivatePane();
+ const BOOL wasEditing = (self.currentEditor != nil);
+ [super mouseDown:event];
+ if(!wasEditing && self.currentEditor) {
+  [self.currentEditor selectAll:nil];
+ }
+}
+@end
+
+static constexpr CGFloat kSplitPaneBarHeight = 38.0;
+
+@interface SlateSplitPaneBar : NSView <NSTextFieldDelegate>
 @property(weak) SlateDelegate* owner;
 @property TabId tabId;
+@property(copy) NSString* fullUrlString;
+@property BOOL showSidebarToggle;
+@property CGFloat leadingClearance;
+@property(strong) NSView* controlsWrap;
+@property(strong) NSButton* sidebarButton;
+@property(strong) NSButton* backButton;
+@property(strong) NSButton* forwardButton;
+@property(strong) NSButton* reloadButton;
+@property(strong) NSView* urlPill;
+@property(strong) SlateSplitPaneUrlField* urlField;
 @property(strong) SlateSplitPaneHandleButton* splitButton;
 @property(strong) NSButton* closeButton;
-- (void)configureForTab:(TabId)tabId verticalSplit:(BOOL)verticalSplit focused:(BOOL)focused dark:(BOOL)dark;
+@property(strong) CALayer* bottomHairline;
+- (void)configureForTab:(TabId)tabId
+                    url:(NSString*)url
+                canBack:(BOOL)canBack
+             canForward:(BOOL)canForward
+                loading:(BOOL)loading
+          verticalSplit:(BOOL)verticalSplit
+                focused:(BOOL)focused
+               barColor:(NSColor*)barColor
+      showSidebarToggle:(BOOL)showSidebarToggle
+       leadingClearance:(CGFloat)leadingClearance
+           cornerRadius:(CGFloat)cornerRadius;
+- (void)focusUrlField;
 @end
+
 @implementation SlateSplitPaneBar
 - (instancetype)initWithFrame:(NSRect)frame {
  if(self = [super initWithFrame:frame]) {
   self.wantsLayer = YES;
-  self.layer.cornerRadius = 11.0;
+  self.layer.masksToBounds = YES;
   if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
-  self.layer.borderWidth = 0.5;
-  self.layer.shadowColor = NSColor.blackColor.CGColor;
-  self.layer.shadowRadius = 6.0;
-  self.layer.shadowOffset = CGSizeMake(0.0, -2.0);
 
-  self.splitButton = [[SlateSplitPaneHandleButton alloc] initWithFrame:NSMakeRect(4, 2, 22, 20)];
+  self.controlsWrap = [[NSView alloc] initWithFrame:self.bounds];
+  self.controlsWrap.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [self addSubview:self.controlsWrap];
+
+  auto makeIconBtn = ^NSButton*(NSString* sym, NSString* tip, SEL act) {
+   NSButton* b = [NSButton buttonWithImage:SlateCachedSymbol(sym, tip, 12.0, NSFontWeightMedium)
+                                    target:self action:act];
+   b.bordered = NO;
+   b.imagePosition = NSImageOnly;
+   b.refusesFirstResponder = YES;
+   b.toolTip = tip;
+   return b;
+  };
+
+  self.sidebarButton = makeIconBtn(@"sidebar.left", @"Toggle Sidebar", @selector(toggleSidebarClicked:));
+  self.backButton    = makeIconBtn(@"chevron.left", @"Back", @selector(backClicked:));
+  self.forwardButton = makeIconBtn(@"chevron.right", @"Forward", @selector(forwardClicked:));
+  self.reloadButton  = makeIconBtn(@"arrow.clockwise", @"Reload", @selector(reloadClicked:));
+  [self.controlsWrap addSubview:self.sidebarButton];
+  [self.controlsWrap addSubview:self.backButton];
+  [self.controlsWrap addSubview:self.forwardButton];
+  [self.controlsWrap addSubview:self.reloadButton];
+
+  self.urlPill = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.urlPill.wantsLayer = YES;
+  self.urlPill.layer.cornerRadius = 7.0;
+  if(@available(macOS 11.0, *)) self.urlPill.layer.cornerCurve = kCACornerCurveContinuous;
+  self.urlPill.layer.borderWidth = 0.5;
+  [self.controlsWrap addSubview:self.urlPill];
+
+  self.urlField = [[SlateSplitPaneUrlField alloc] initWithFrame:NSZeroRect];
+  self.urlField.bordered = NO;
+  self.urlField.bezeled = NO;
+  self.urlField.drawsBackground = NO;
+  self.urlField.focusRingType = NSFocusRingTypeNone;
+  self.urlField.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+  self.urlField.placeholderString = @"Search or enter address";
+  self.urlField.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.urlField.usesSingleLineMode = YES;
+  self.urlField.delegate = self;
+  self.urlField.target = self;
+  self.urlField.action = @selector(submitUrl:);
+  __weak SlateSplitPaneBar* weakSelf = self;
+  self.urlField.onActivatePane = ^{
+   SlateSplitPaneBar* s = weakSelf;
+   if(s && s.owner && s.tabId) {
+    if(s.fullUrlString.length && ![s.fullUrlString isEqualToString:@"about:blank"]) {
+     s.urlField.stringValue = s.fullUrlString;
+    }
+    [s.owner activateTab:s.tabId];
+   }
+  };
+  [self.urlPill addSubview:self.urlField];
+
+  self.splitButton = [[SlateSplitPaneHandleButton alloc] initWithFrame:NSZeroRect];
   self.splitButton.bordered = NO;
   self.splitButton.imagePosition = NSImageOnly;
   self.splitButton.refusesFirstResponder = YES;
   self.splitButton.toolTip = @"Split View (click for menu, drag to move/swap)";
-  [self addSubview:self.splitButton];
+  [self.controlsWrap addSubview:self.splitButton];
 
-  self.closeButton = [NSButton buttonWithImage:SlateCachedSymbol(@"xmark", @"Close Pane", 9.5, NSFontWeightMedium)
-                                        target:self action:@selector(closeClicked:)];
-  self.closeButton.frame = NSMakeRect(28, 2, 22, 20);
-  self.closeButton.bordered = NO;
-  self.closeButton.imagePosition = NSImageOnly;
-  self.closeButton.refusesFirstResponder = YES;
-  self.closeButton.toolTip = @"Close Pane (⌥-click to detach)";
-  [self addSubview:self.closeButton];
+  self.closeButton = makeIconBtn(@"xmark", @"Close Pane (⌥-click to detach)", @selector(closeClicked:));
+  [self.controlsWrap addSubview:self.closeButton];
+
+  self.bottomHairline = [CALayer layer];
+  [self.layer addSublayer:self.bottomHairline];
  }
  return self;
+}
+- (void)mouseDown:(NSEvent*)event {
+ if(self.owner && self.tabId) [self.owner activateTab:self.tabId];
+ [super mouseDown:event];
+}
+- (void)toggleSidebarClicked:(id)sender {
+ if(self.owner) [self.owner toggleTabsReveal:sender];
+}
+- (void)backClicked:(id)sender {
+ (void)sender;
+ if(self.owner && self.tabId) { [self.owner activateTab:self.tabId]; [self.owner goBackForTab:self.tabId]; }
+}
+- (void)forwardClicked:(id)sender {
+ (void)sender;
+ if(self.owner && self.tabId) { [self.owner activateTab:self.tabId]; [self.owner goForwardForTab:self.tabId]; }
+}
+- (void)reloadClicked:(id)sender {
+ (void)sender;
+ if(self.owner && self.tabId) { [self.owner activateTab:self.tabId]; [self.owner reloadForTab:self.tabId]; }
 }
 - (void)closeClicked:(id)sender {
  (void)sender;
@@ -4564,21 +4762,131 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  if(optHeld) [self.owner detachTabFromSplit:self.tabId];
  else [self.owner closeTabWithId:self.tabId];
 }
-- (void)configureForTab:(TabId)tabId verticalSplit:(BOOL)verticalSplit focused:(BOOL)focused dark:(BOOL)dark {
+- (void)submitUrl:(id)sender {
+ (void)sender;
+ if(!self.owner || !self.tabId) return;
+ NSString* text = [self.urlField.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ if(!text.length) return;
+ [self.owner navigateTab:self.tabId toInput:text];
+ if(self.window) [self.window makeFirstResponder:nil];
+}
+- (void)controlTextDidBeginEditing:(NSNotification*)obj {
+ (void)obj;
+ if(self.owner && self.tabId) [self.owner activateTab:self.tabId];
+ if(self.fullUrlString.length && ![self.fullUrlString isEqualToString:@"about:blank"]) {
+  self.urlField.stringValue = self.fullUrlString;
+  [self.urlField.currentEditor selectAll:nil];
+ }
+}
+- (void)controlTextDidEndEditing:(NSNotification*)obj {
+ (void)obj;
+ self.urlField.stringValue = SplitPaneDisplayHost(self.fullUrlString ?: @"");
+}
+- (BOOL)control:(NSControl*)control textView:(NSTextView*)textView doCommandBySelector:(SEL)commandSelector {
+ (void)control; (void)textView;
+ if(commandSelector == @selector(cancelOperation:)) {
+  self.urlField.stringValue = SplitPaneDisplayHost(self.fullUrlString ?: @"");
+  if(self.window) [self.window makeFirstResponder:nil];
+  return YES;
+ }
+ return NO;
+}
+- (void)focusUrlField {
+ if(!self.window || self.hidden) return;
+ if(self.fullUrlString.length && ![self.fullUrlString isEqualToString:@"about:blank"]) {
+  self.urlField.stringValue = self.fullUrlString;
+ }
+ [self.window makeFirstResponder:self.urlField];
+ [self.urlField.currentEditor selectAll:nil];
+}
+- (void)layoutControls {
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ const CGFloat btnSz = 26.0;
+ const CGFloat btnY = round((h - btnSz) * 0.5);
+ CGFloat x = 8.0 + self.leadingClearance;
+ if(self.showSidebarToggle) {
+  self.sidebarButton.hidden = NO;
+  self.sidebarButton.frame = NSMakeRect(x, btnY, btnSz, btnSz);
+  x += btnSz + 4.0;
+ } else {
+  self.sidebarButton.hidden = YES;
+ }
+ self.backButton.frame    = NSMakeRect(x, btnY, btnSz, btnSz); x += btnSz + 2.0;
+ self.forwardButton.frame = NSMakeRect(x, btnY, btnSz, btnSz); x += btnSz + 2.0;
+ self.reloadButton.frame  = NSMakeRect(x, btnY, btnSz, btnSz); x += btnSz + 8.0;
+
+ const CGFloat rightW = btnSz * 2.0 + 4.0 + 8.0;
+ self.closeButton.frame = NSMakeRect(w - 8.0 - btnSz, btnY, btnSz, btnSz);
+ self.splitButton.frame = NSMakeRect(w - 8.0 - btnSz * 2.0 - 4.0, btnY, btnSz, btnSz);
+
+ const CGFloat pillH = 26.0;
+ const CGFloat pillY = round((h - pillH) * 0.5);
+ const CGFloat pillW = MAX(40.0, w - x - rightW - 6.0);
+ self.urlPill.frame = NSMakeRect(x, pillY, pillW, pillH);
+ self.urlField.frame = NSMakeRect(10.0, round((pillH - 17.0) * 0.5) - 0.5, MAX(20.0, pillW - 20.0), 18.0);
+ self.bottomHairline.frame = CGRectMake(0.0, 0.0, w, 0.5);
+}
+- (void)layout {
+ [super layout];
+ [self layoutControls];
+}
+- (void)configureForTab:(TabId)tabId
+                    url:(NSString*)url
+                canBack:(BOOL)canBack
+             canForward:(BOOL)canForward
+                loading:(BOOL)loading
+          verticalSplit:(BOOL)verticalSplit
+                focused:(BOOL)focused
+               barColor:(NSColor*)barColor
+      showSidebarToggle:(BOOL)showSidebarToggle
+       leadingClearance:(CGFloat)leadingClearance
+           cornerRadius:(CGFloat)cornerRadius {
  self.tabId = tabId;
+ self.fullUrlString = url ?: @"";
+ self.showSidebarToggle = showSidebarToggle;
+ self.leadingClearance = leadingClearance;
  self.splitButton.owner = self.owner;
  self.splitButton.tabId = tabId;
+
+ NSColor* bg = barColor ?: ColorSRGB(0.11, 0.11, 0.12);
+ const BOOL darkBar = ColorIsDark(bg);
+ NSColor* ink = darkBar ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.92]
+                        : [NSColor colorWithCalibratedWhite:0.08 alpha:0.88];
+ NSColor* mutedInk = darkBar ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.42]
+                             : [NSColor colorWithCalibratedWhite:0.08 alpha:0.36];
+
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ self.layer.backgroundColor = bg.CGColor;
+ self.layer.cornerRadius = cornerRadius;
+ self.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+ self.layer.masksToBounds = (cornerRadius > 0.0);
+ self.urlPill.layer.backgroundColor = [ink colorWithAlphaComponent:(darkBar ? (focused ? 0.095 : 0.06) : (focused ? 0.065 : 0.04))].CGColor;
+ self.urlPill.layer.borderColor = [ink colorWithAlphaComponent:(focused ? (darkBar ? 0.14 : 0.10) : 0.05)].CGColor;
+ self.bottomHairline.backgroundColor = [ink colorWithAlphaComponent:(darkBar ? 0.10 : 0.08)].CGColor;
+ [CATransaction commit];
+
+ self.sidebarButton.contentTintColor = ink;
+ self.backButton.enabled = canBack;
+ self.forwardButton.enabled = canForward;
+ self.backButton.contentTintColor = canBack ? ink : mutedInk;
+ self.forwardButton.contentTintColor = canForward ? ink : mutedInk;
+ self.reloadButton.image = SlateCachedSymbol(loading ? @"xmark" : @"arrow.clockwise",
+                                             loading ? @"Stop" : @"Reload", 11.5, NSFontWeightMedium);
+ self.reloadButton.contentTintColor = ink;
  NSString* sym = verticalSplit ? @"rectangle.split.1x2" : @"rectangle.split.2x1";
- self.splitButton.image = SlateCachedSymbol(sym, @"Split View", 11.0, NSFontWeightRegular);
- self.layer.backgroundColor = (dark
-  ? [NSColor colorWithSRGBRed:0.13 green:0.13 blue:0.15 alpha:0.90]
-  : [NSColor colorWithSRGBRed:0.99 green:0.99 blue:1.0 alpha:0.92]).CGColor;
- self.layer.borderColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.16 : 0.10)].CGColor;
- self.layer.shadowOpacity = dark ? 0.30 : 0.12;
- NSColor* tint = dark ? [NSColor colorWithCalibratedWhite:0.92 alpha:0.88] : [NSColor colorWithCalibratedWhite:0.18 alpha:0.85];
- self.splitButton.contentTintColor = tint;
- self.closeButton.contentTintColor = tint;
- self.alphaValue = focused ? 0.96 : 0.62;
+ self.splitButton.image = SlateCachedSymbol(sym, @"Split View", 12.0, NSFontWeightRegular);
+ self.splitButton.contentTintColor = ink;
+ self.closeButton.contentTintColor = ink;
+
+ self.urlField.textColor = focused ? ink : [ink colorWithAlphaComponent:0.75];
+ if(!self.urlField.currentEditor) {
+  NSString* shown = SplitPaneDisplayHost(self.fullUrlString);
+  if(![self.urlField.stringValue isEqualToString:shown]) self.urlField.stringValue = shown;
+ }
+ self.controlsWrap.alphaValue = focused ? 1.0 : 0.56;
+ [self layoutControls];
 }
 @end
 
@@ -7885,9 +8193,10 @@ typedef NS_ENUM(NSInteger, SlateSuggestionKind) {
 }
 @end
 
-static NSImage* g_graniteTile = nil;
-static NSImage* GranitePatternImage() {
- if(g_graniteTile) return g_graniteTile;
+static NSImage* GranitePatternImageForTexture(NSInteger textureKind) {
+ static NSImage* tiles[4] = {nil, nil, nil, nil};
+ const NSInteger kind = (textureKind >= 0 && textureKind < 4) ? textureKind : 0;
+ if(tiles[kind]) return tiles[kind];
  const int size = 128;
  NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
      initWithBitmapDataPlanes:NULL
@@ -7901,41 +8210,65 @@ static NSImage* GranitePatternImage() {
      bytesPerRow:size * 4
      bitsPerPixel:32];
  unsigned char* p = [rep bitmapData];
- uint32_t s = 0x85ebca6b;
+ uint32_t s = 0x9E3779B9u ^ (uint32_t)(kind * 2654435761u);
  auto rnd = [&s]() -> uint32_t {
   s ^= s << 13; s ^= s >> 17; s ^= s << 5;
   return s;
  };
  for(int y = 0; y < size; ++y) {
   for(int x = 0; x < size; ++x) {
-   int idx = (y * size + x) * 4;
-   uint32_t val = rnd();
-   int prob = (val & 0xFF);
-   if(prob < 38) {
-    int darkAlpha = 35 + ((val >> 8) & 0x3F);
-    p[idx + 0] = 18; p[idx + 1] = 18; p[idx + 2] = 22; p[idx + 3] = (unsigned char)darkAlpha;
-   } else if(prob > 218) {
-    int lightAlpha = 40 + ((val >> 8) & 0x4F);
-    p[idx + 0] = 250; p[idx + 1] = 252; p[idx + 2] = 255; p[idx + 3] = (unsigned char)lightAlpha;
-   } else if(prob >= 100 && prob < 125) {
-    int midAlpha = 15 + ((val >> 8) & 0x1F);
-    p[idx + 0] = 70; p[idx + 1] = 72; p[idx + 2] = 80; p[idx + 3] = (unsigned char)midAlpha;
+   const int idx = (y * size + x) * 4;
+   const uint32_t val = rnd();
+   const double u = static_cast<double>(val & 0xFFFF) / 65535.0;
+   double alpha = 0.0;
+   unsigned char lum = 20;
+   if(kind == 0) {
+    // Grain: organic fine film speckles
+    if(u < 0.22) { lum = 18; alpha = 0.14 + u * 0.7; }
+    else if(u > 0.82) { lum = 250; alpha = 0.12 + (u - 0.82) * 1.1; }
+   } else if(kind == 1) {
+    // Sand: softer warm stippled micro-texture
+    const double n2 = static_cast<double>((val >> 16) & 0xFF) / 255.0;
+    alpha = 0.12 + u * n2 * 0.28;
+    lum = (u > 0.5) ? 245 : 22;
+   } else if(kind == 2) {
+    // Fine: subtle diagonal denim weave
+    const int diag = ((x + y) & 3);
+    const double weave = (diag == 0) ? 0.34 : (diag == 2 ? 0.12 : 0.04);
+    alpha = weave * (0.55 + 0.45 * u);
+    lum = (diag == 0) ? 24 : 240;
    } else {
-    p[idx + 0] = 0; p[idx + 1] = 0; p[idx + 2] = 0; p[idx + 3] = 0;
+    // Linen: crisp cross-hatch tweed fabric
+    const bool hLine = (y % 4 == 0);
+    const bool vLine = (x % 4 == 0);
+    alpha = (hLine || vLine) ? (0.16 + 0.22 * u) : (0.04 * u);
+    lum = (hLine && vLine) ? 245 : 20;
    }
+   p[idx + 0] = lum;
+   p[idx + 1] = lum;
+   p[idx + 2] = lum;
+   p[idx + 3] = static_cast<unsigned char>(std::clamp(alpha, 0.0, 1.0) * 255.0);
   }
  }
  [rep setSize:NSMakeSize(64, 64)];
- g_graniteTile = [[NSImage alloc] initWithSize:NSMakeSize(64, 64)];
- [g_graniteTile addRepresentation:rep];
- return g_graniteTile;
+ tiles[kind] = [[NSImage alloc] initWithSize:NSMakeSize(64, 64)];
+ [tiles[kind] addRepresentation:rep];
+ return tiles[kind];
+}
+static NSImage* GranitePatternImage() {
+ return GranitePatternImageForTexture(0);
 }
 
 @implementation SlateGraniteView
 - (BOOL)isOpaque { return NO; }
-- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)setTextureKind:(NSInteger)textureKind {
+ if(_textureKind == textureKind) return;
+ _textureKind = textureKind;
+ [self setNeedsDisplay:YES];
+}
 - (void)drawRect:(NSRect)dirtyRect {
- NSImage* tile = GranitePatternImage();
+ NSImage* tile = GranitePatternImageForTexture(self.textureKind);
  if(!tile) return;
  [NSGraphicsContext saveGraphicsState];
  [NSGraphicsContext currentContext].imageInterpolation = NSImageInterpolationNone;
@@ -7947,39 +8280,71 @@ static NSImage* GranitePatternImage() {
 }
 @end
 
+// Dynamic Intensity Wave Slider: wave amplitude & white capsule thumb scale with value + 10% haptic ticks.
 @interface SlateWavySlider : NSControl
 @property(nonatomic) CGFloat value;
+@property(nonatomic) BOOL lightCard;
+@property(nonatomic) BOOL controlsEnabled;
 @property(nonatomic, copy) void (^onValueChanged)(CGFloat val);
 @end
-@implementation SlateWavySlider
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+@implementation SlateWavySlider {
+ BOOL _hovered;
+ BOOL _dragging;
+ NSTrackingArea* _track;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  _controlsEnabled = YES;
+  _value = 0.85;
+ }
+ return self;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(_track) [self removeTrackingArea:_track];
+ _track = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+  owner:self userInfo:nil];
+ [self addTrackingArea:_track];
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; _hovered = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; _hovered = NO; [self setNeedsDisplay:YES]; }
 - (void)setValue:(CGFloat)value {
- _value = std::max(0.0, std::min(1.0, (double)value));
+ _value = std::clamp((double)value, 0.0, 1.0);
+ [self setNeedsDisplay:YES];
+}
+- (void)setControlsEnabled:(BOOL)controlsEnabled {
+ _controlsEnabled = controlsEnabled;
+ [self setNeedsDisplay:YES];
+}
+- (void)setLightCard:(BOOL)lightCard {
+ _lightCard = lightCard;
  [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirtyRect {
+ (void)dirtyRect;
  const NSRect bounds = self.bounds;
- const CGFloat pad = 12.0;
- const CGFloat trackW = bounds.size.width - pad * 2.0;
+ const CGFloat inset = 14.0;
+ const CGFloat trackW = bounds.size.width - inset * 2.0;
  if(trackW <= 0) return;
- const CGFloat midY = bounds.size.height / 2.0;
+ const CGFloat midY = bounds.size.height * 0.5;
+ NSColor* ink = self.lightCard ? NSColor.blackColor : NSColor.whiteColor;
 
- NSRect barRect = NSMakeRect(pad, midY - 1.5, trackW, 3.0);
- NSBezierPath* bar = [NSBezierPath bezierPathWithRoundedRect:barRect xRadius:1.5 yRadius:1.5];
- [[NSColor.quaternaryLabelColor colorWithAlphaComponent:0.25] setFill];
+ NSRect barRect = NSMakeRect(0.0, midY - 7.5, bounds.size.width, 15.0);
+ NSBezierPath* bar = [NSBezierPath bezierPathWithRoundedRect:barRect xRadius:7.5 yRadius:7.5];
+ [[ink colorWithAlphaComponent:(self.controlsEnabled ? 0.10 : 0.05)] setFill];
  [bar fill];
 
- const CGFloat thumbX = pad + _value * trackW;
- const CGFloat cycles = 6.0;
- const CGFloat amp = 5.5;
+ const CGFloat thumbX = inset + _value * trackW;
+ const CGFloat amp = self.controlsEnabled ? (1.2 + 5.8 * _value) : 2.5;
  const int steps = (int)trackW;
-
  NSBezierPath* fullWave = [NSBezierPath bezierPath];
  for(int i = 0; i <= steps; ++i) {
-  CGFloat x = pad + i;
-  CGFloat t = (CGFloat)i / trackW;
-  CGFloat y = midY + amp * std::sin(t * cycles * 2.0 * M_PI);
+  const CGFloat x = inset + i;
+  const CGFloat t = (CGFloat)i / trackW;
+  const CGFloat y = midY + amp * std::sin(t * 7.0 * 2.0 * M_PI);
   if(i == 0) [fullWave moveToPoint:NSMakePoint(x, y)];
   else [fullWave lineToPoint:NSMakePoint(x, y)];
  }
@@ -7987,335 +8352,564 @@ static NSImage* GranitePatternImage() {
  fullWave.lineCapStyle = NSLineCapStyleRound;
  fullWave.lineJoinStyle = NSLineJoinStyleRound;
 
- [NSGraphicsContext saveGraphicsState];
- [NSBezierPath clipRect:NSMakeRect(0, 0, thumbX, bounds.size.height)];
- [[NSColor.labelColor colorWithAlphaComponent:0.65] setStroke];
- [fullWave stroke];
- [NSGraphicsContext restoreGraphicsState];
+ if(self.controlsEnabled) {
+  [NSGraphicsContext saveGraphicsState];
+  [NSBezierPath clipRect:NSMakeRect(0, 0, thumbX, bounds.size.height)];
+  [[ink colorWithAlphaComponent:(self.lightCard ? 0.42 : 0.78)] setStroke];
+  [fullWave stroke];
+  [NSGraphicsContext restoreGraphicsState];
 
- [NSGraphicsContext saveGraphicsState];
- [NSBezierPath clipRect:NSMakeRect(thumbX, 0, bounds.size.width - thumbX, bounds.size.height)];
- [[NSColor.tertiaryLabelColor colorWithAlphaComponent:0.35] setStroke];
- [fullWave stroke];
- [NSGraphicsContext restoreGraphicsState];
+  [NSGraphicsContext saveGraphicsState];
+  [NSBezierPath clipRect:NSMakeRect(thumbX, 0, bounds.size.width - thumbX, bounds.size.height)];
+  [[ink colorWithAlphaComponent:(self.lightCard ? 0.14 : 0.25)] setStroke];
+  [fullWave stroke];
+  [NSGraphicsContext restoreGraphicsState];
 
- const CGFloat thumbW = 15.0;
- const CGFloat thumbH = 30.0;
- const NSRect thumbRect = NSMakeRect(thumbX - thumbW / 2.0, midY - thumbH / 2.0, thumbW, thumbH);
+  const CGFloat holdScale = (_hovered || _dragging) ? 1.09 : 1.0;
+  const CGFloat thumbW = (11.5 + 11.0 * _value) * holdScale;
+  const CGFloat thumbH = (34.0 + 11.0 * _value) * holdScale;
+  const NSRect thumbRect = NSMakeRect(thumbX - thumbW * 0.5, midY - thumbH * 0.5, thumbW, thumbH);
 
- [NSGraphicsContext saveGraphicsState];
- NSShadow* shadow = [NSShadow new];
- shadow.shadowBlurRadius = 3.5;
- shadow.shadowOffset = NSMakeSize(0, -1);
- shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.22];
- [shadow set];
-
- NSBezierPath* pill = [NSBezierPath bezierPathWithRoundedRect:thumbRect xRadius:thumbW/2.0 yRadius:thumbW/2.0];
- [NSColor.whiteColor setFill];
- [pill fill];
- [NSGraphicsContext restoreGraphicsState];
-
- [[NSColor.blackColor colorWithAlphaComponent:0.08] setStroke];
- pill.lineWidth = 0.5;
- [pill stroke];
+  [NSGraphicsContext saveGraphicsState];
+  NSShadow* shadow = [NSShadow new];
+  shadow.shadowBlurRadius = 5.0;
+  shadow.shadowOffset = NSMakeSize(0, -1.5);
+  shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.24];
+  [shadow set];
+  NSBezierPath* pill = [NSBezierPath bezierPathWithRoundedRect:thumbRect xRadius:thumbW * 0.5 yRadius:thumbW * 0.5];
+  [NSColor.whiteColor setFill];
+  [pill fill];
+  [NSGraphicsContext restoreGraphicsState];
+ } else {
+  [[ink colorWithAlphaComponent:0.12] setStroke];
+  [fullWave stroke];
+ }
 }
 - (void)updateValueWithEvent:(NSEvent *)event {
+ if(!self.controlsEnabled) return;
  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
- const CGFloat pad = 12.0;
- const CGFloat trackW = self.bounds.size.width - pad * 2.0;
+ const CGFloat inset = 14.0;
+ const CGFloat trackW = self.bounds.size.width - inset * 2.0;
  if(trackW <= 0) return;
- CGFloat val = (p.x - pad) / trackW;
- self.value = std::max(0.0, std::min(1.0, (double)val));
+ const CGFloat oldVal = self.value;
+ const CGFloat nextVal = std::clamp((double)(p.x - inset) / trackW, 0.0, 1.0);
+ if((int)floor(oldVal * 10.0) != (int)floor(nextVal * 10.0)) {
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternGeneric
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+ }
+ self.value = nextVal;
  if(self.onValueChanged) self.onValueChanged(self.value);
 }
-- (void)mouseDown:(NSEvent *)event {
- [self updateValueWithEvent:event];
-}
-- (void)mouseDragged:(NSEvent *)event {
- [self updateValueWithEvent:event];
-}
+- (void)mouseDown:(NSEvent *)event { _dragging = YES; [self updateValueWithEvent:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self updateValueWithEvent:event]; }
+- (void)mouseUp:(NSEvent *)event { (void)event; _dragging = NO; [self setNeedsDisplay:YES]; }
 @end
 
+// Circular 24-dot Grain & Texture Dial: drag rim to set grain (20% haptic ticks), click center disc to cycle texture.
 @interface SlateGranitePreviewView : NSView
 @property(nonatomic) CGFloat intensity;
+@property(nonatomic) NSInteger textureKind;
+@property(nonatomic) BOOL lightCard;
+@property(nonatomic) BOOL controlsEnabled;
+@property(nonatomic, copy) void (^onIntensityChanged)(CGFloat val);
+@property(nonatomic, copy) void (^onTextureCycled)(NSInteger nextTexture);
 @property(nonatomic, copy) void (^onToggle)(void);
 @end
-@implementation SlateGranitePreviewView
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)setIntensity:(CGFloat)intensity {
- _intensity = intensity;
- [self setNeedsDisplay:YES];
-}
-- (void)mouseDown:(NSEvent *)event {
- if(self.onToggle) self.onToggle();
-}
-- (void)drawRect:(NSRect)dirtyRect {
- const NSRect bounds = self.bounds;
- const NSPoint center = NSMakePoint(NSMidX(bounds), NSMidY(bounds));
- const CGFloat diskR = 19.0;
- const CGFloat haloR = 25.5;
- const int dotCount = 18;
-
- const CGFloat dotAlpha = 0.20 + 0.55 * _intensity;
- NSColor* dotColor = [NSColor.labelColor colorWithAlphaComponent:dotAlpha];
- [dotColor setFill];
- for(int i = 0; i < dotCount; ++i) {
-  CGFloat angle = i * (2.0 * M_PI / dotCount);
-  CGFloat dx = center.x + haloR * std::cos(angle);
-  CGFloat dy = center.y + haloR * std::sin(angle);
-  NSRect dotRect = NSMakeRect(dx - 1.25, dy - 1.25, 2.5, 2.5);
-  NSBezierPath* dot = [NSBezierPath bezierPathWithOvalInRect:dotRect];
-  [dot fill];
- }
-
- NSRect diskRect = NSMakeRect(center.x - diskR, center.y - diskR, diskR * 2.0, diskR * 2.0);
- NSBezierPath* diskPath = [NSBezierPath bezierPathWithOvalInRect:diskRect];
-
- [NSGraphicsContext saveGraphicsState];
- NSShadow* shadow = [NSShadow new];
- shadow.shadowBlurRadius = 3.0;
- shadow.shadowOffset = NSMakeSize(0, -1);
- shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.18];
- [shadow set];
- [NSColor.whiteColor setFill];
- [diskPath fill];
- [NSGraphicsContext restoreGraphicsState];
-
- [NSGraphicsContext saveGraphicsState];
- [diskPath addClip];
-
- NSGradient* grad = [[NSGradient alloc] initWithStartingColor:ColorSRGB(0.92, 0.92, 0.94)
-                                                  endingColor:ColorSRGB(0.68, 0.69, 0.72)];
- [grad drawInBezierPath:diskPath angle:-45.0];
-
- NSImage* tile = GranitePatternImage();
- if(tile) {
-  [NSGraphicsContext saveGraphicsState];
-  [NSGraphicsContext currentContext].imageInterpolation = NSImageInterpolationNone;
-  CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-  CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
-  [[NSColor colorWithPatternImage:tile] setFill];
-  CGContextSetAlpha(ctx, MIN(1.0, 0.15 + _intensity * 0.85));
-  NSRectFillUsingOperation(diskRect, NSCompositingOperationSourceOver);
-  [NSGraphicsContext restoreGraphicsState];
- }
- [NSGraphicsContext restoreGraphicsState];
-
- [[NSColor.whiteColor colorWithAlphaComponent:0.40] setStroke];
- diskPath.lineWidth = 1.0;
- [diskPath stroke];
-}
-@end
-
-@interface SlateSwatchRowView : NSView
-@property(nonatomic, copy) NSString* selectedHex;
-@property(nonatomic, copy) void (^onSelectHex)(NSString* hex);
-@end
-@implementation SlateSwatchRowView {
- NSArray<NSString*>* _palette;
+@implementation SlateGranitePreviewView {
+ BOOL _startedOnCentre;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
- self = [super initWithFrame:frame];
- if(self) {
-  _palette = @[
-   @"#EBE8E1", @"#F2A2B0", @"#A37FB7", @"#E26D6D", @"#EE9E70",
-   @"#ECC86E", @"#8ED8B0", @"#7BB8DC", @"#586B8A", @"#4A4B52"
-  ];
+ if(self = [super initWithFrame:frame]) {
+  _controlsEnabled = YES;
  }
  return self;
 }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)setSelectedHex:(NSString *)selectedHex {
- _selectedHex = [selectedHex copy];
- [self setNeedsDisplay:YES];
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (void)setIntensity:(CGFloat)intensity { _intensity = std::clamp((double)intensity, 0.0, 1.0); [self setNeedsDisplay:YES]; }
+- (void)setTextureKind:(NSInteger)textureKind { _textureKind = textureKind; [self setNeedsDisplay:YES]; }
+- (void)setLightCard:(BOOL)lightCard { _lightCard = lightCard; [self setNeedsDisplay:YES]; }
+- (void)setControlsEnabled:(BOOL)controlsEnabled { _controlsEnabled = controlsEnabled; [self setNeedsDisplay:YES]; }
+- (BOOL)pointOnCenter:(NSPoint)p {
+ const NSPoint c = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+ return std::hypot(p.x - c.x, p.y - c.y) <= 20.5;
 }
-- (NSRect)chevronLeftRect {
- return NSMakeRect(2, (self.bounds.size.height - 20) / 2.0, 16, 20);
+- (void)updateAngleFromPoint:(NSPoint)p {
+ const NSPoint c = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+ // AppKit y is up: 12 o'clock is +Y, clockwise increases value 0..1.
+ double a = std::atan2(p.x - c.x, p.y - c.y);
+ if(a < 0.0) a += 2.0 * M_PI;
+ const CGFloat oldVal = self.intensity;
+ const CGFloat nextVal = std::clamp(a / (2.0 * M_PI), 0.0, 1.0);
+ if((int)floor(oldVal * 5.0) != (int)floor(nextVal * 5.0)) {
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternGeneric
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+ }
+ self.intensity = nextVal;
+ if(self.onIntensityChanged) self.onIntensityChanged(nextVal);
 }
-- (NSRect)chevronRightRect {
- return NSMakeRect(self.bounds.size.width - 18, (self.bounds.size.height - 20) / 2.0, 16, 20);
+- (void)mouseDown:(NSEvent *)event {
+ if(!self.controlsEnabled) return;
+ NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ _startedOnCentre = [self pointOnCenter:p];
+ if(!_startedOnCentre) [self updateAngleFromPoint:p];
 }
+- (void)mouseDragged:(NSEvent *)event {
+ if(!self.controlsEnabled || _startedOnCentre) return;
+ NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ [self updateAngleFromPoint:p];
+}
+- (void)mouseUp:(NSEvent *)event {
+ if(!self.controlsEnabled || !_startedOnCentre) return;
+ NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ if([self pointOnCenter:p]) {
+  _textureKind = (_textureKind + 1) % 4;
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternGeneric
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+  [self setNeedsDisplay:YES];
+  if(self.onTextureCycled) self.onTextureCycled(_textureKind);
+  else if(self.onToggle) self.onToggle();
+ }
+}
+- (void)drawRect:(NSRect)dirtyRect {
+ (void)dirtyRect;
+ const NSRect bounds = self.bounds;
+ const NSPoint c = NSMakePoint(NSMidX(bounds), NSMidY(bounds));
+ NSColor* ink = self.lightCard ? NSColor.blackColor : NSColor.whiteColor;
+ const int dotCount = 24;
+ const CGFloat dotR = 32.0;
+
+ // 24 perimeter dots lit clockwise from 12 o'clock up to current grain level.
+ for(int i = 0; i < dotCount; ++i) {
+  const double frac = static_cast<double>(i) / static_cast<double>(dotCount);
+  const double a = frac * 2.0 * M_PI;
+  const CGFloat dx = c.x + dotR * std::sin(a);
+  const CGFloat dy = c.y + dotR * std::cos(a);
+  const BOOL lit = self.controlsEnabled && (_intensity > 0.01) && (frac <= _intensity + 0.001);
+  const CGFloat alpha = !self.controlsEnabled ? 0.10 : (lit ? 0.85 : 0.22);
+  [[ink colorWithAlphaComponent:alpha] setFill];
+  [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dx - 1.6, dy - 1.6, 3.2, 3.2)] fill];
+ }
+
+ // Center 41pt live texture preview disc.
+ const CGFloat diskR = 20.5;
+ const NSRect diskRect = NSMakeRect(c.x - diskR, c.y - diskR, diskR * 2.0, diskR * 2.0);
+ NSBezierPath* diskPath = [NSBezierPath bezierPathWithOvalInRect:diskRect];
+ if(self.controlsEnabled && _intensity > 0.01) {
+  [NSGraphicsContext saveGraphicsState];
+  [diskPath addClip];
+  [[NSColor.blackColor colorWithAlphaComponent:(self.lightCard ? 0.08 : 0.22)] setFill];
+  [diskPath fill];
+  NSImage* tile = GranitePatternImageForTexture(self.textureKind);
+  if(tile) {
+   [NSGraphicsContext currentContext].imageInterpolation = NSImageInterpolationNone;
+   CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+   CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+   [[NSColor colorWithPatternImage:tile] setFill];
+   CGContextSetAlpha(ctx, MIN(1.0, 0.25 + _intensity * 0.75));
+   NSRectFillUsingOperation(diskRect, NSCompositingOperationSourceOver);
+  }
+  [NSGraphicsContext restoreGraphicsState];
+  [[ink colorWithAlphaComponent:0.18] setStroke];
+  diskPath.lineWidth = 1.0;
+  [diskPath stroke];
+ } else {
+  [[ink colorWithAlphaComponent:(self.controlsEnabled ? 0.22 : 0.10)] setStroke];
+  diskPath.lineWidth = 1.0;
+  [diskPath stroke];
+ }
+
+ // Rotating white capsule knob along the ring.
+ if(self.controlsEnabled) {
+  const double a = _intensity * 2.0 * M_PI;
+  const CGFloat kx = c.x + 29.5 * std::sin(a);
+  const CGFloat ky = c.y + 29.5 * std::cos(a);
+  [NSGraphicsContext saveGraphicsState];
+  NSAffineTransform* tf = [NSAffineTransform transform];
+  [tf translateXBy:kx yBy:ky];
+  [tf rotateByRadians:-a];
+  [tf concat];
+  NSBezierPath* knob = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(-2.25, -6.0, 4.5, 12.0) xRadius:2.25 yRadius:2.25];
+  NSShadow* sh = [NSShadow new];
+  sh.shadowBlurRadius = 3.0;
+  sh.shadowOffset = NSMakeSize(0, -1);
+  sh.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.25];
+  [sh set];
+  [NSColor.whiteColor setFill];
+  [knob fill];
+  [NSGraphicsContext restoreGraphicsState];
+ }
+}
+@end
+
+// 5-Page Preset Swatch Row (9 x 24pt circles between paging arrows; Page 2 shows live 3-color gradient discs).
+@interface SlateSwatchRowView : NSView
+@property(nonatomic, copy) NSString* selectedHex;
+@property(nonatomic) NSInteger currentPage;
+@property(nonatomic) BOOL lightCard;
+@property(nonatomic, copy) void (^onSelectHex)(NSString* hex);
+@property(nonatomic, copy) void (^onSelectColors)(NSArray<NSString*>* hexes, NSInteger wheel);
+@end
+@implementation SlateSwatchRowView {
+ NSInteger _hoveredSwatch;
+ NSInteger _hoveredArrow; // -1 left, 1 right, 0 none
+ NSTrackingArea* _track;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  _hoveredSwatch = -1;
+  _hoveredArrow = 0;
+  NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:@"SlateThemeSwatchPage"];
+  _currentPage = (saved >= 0 && saved < 5) ? saved : 0;
+ }
+ return self;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(_track) [self removeTrackingArea:_track];
+ _track = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+  owner:self userInfo:nil];
+ [self addTrackingArea:_track];
+}
+- (void)setSelectedHex:(NSString *)selectedHex { _selectedHex = [selectedHex copy]; [self setNeedsDisplay:YES]; }
+- (void)setLightCard:(BOOL)lightCard { _lightCard = lightCard; [self setNeedsDisplay:YES]; }
+- (NSRect)chevronLeftRect { return NSMakeRect(2, (NSHeight(self.bounds) - 28) * 0.5, 30, 28); }
+- (NSRect)chevronRightRect { return NSMakeRect(NSWidth(self.bounds) - 32, (NSHeight(self.bounds) - 28) * 0.5, 30, 28); }
 - (NSRect)swatchRectAtIndex:(NSUInteger)idx {
- const CGFloat padL = 20.0;
- const CGFloat padR = 20.0;
- const CGFloat availW = self.bounds.size.width - padL - padR;
- const NSUInteger count = _palette.count;
- const CGFloat swatchD = 16.0;
- const CGFloat gap = (count > 1) ? (availW - count * swatchD) / (count - 1) : 0;
- const CGFloat x = padL + idx * (swatchD + gap);
- const CGFloat y = (self.bounds.size.height - swatchD) / 2.0;
- return NSMakeRect(x, y, swatchD, swatchD);
+ const CGFloat padL = 36.0, padR = 36.0;
+ const CGFloat availW = NSWidth(self.bounds) - padL - padR;
+ const CGFloat d = 24.0;
+ const CGFloat gap = (availW - 9.0 * d) / 8.0;
+ return NSMakeRect(padL + idx * (d + gap), (NSHeight(self.bounds) - d) * 0.5, d, d);
 }
-- (void)stepSelection:(NSInteger)delta {
- NSUInteger currentIdx = 0;
- BOOL found = NO;
- for(NSUInteger i = 0; i < _palette.count; ++i) {
-  if([_palette[i] caseInsensitiveCompare:self.selectedHex ?: @""] == NSOrderedSame) {
-   currentIdx = i;
-   found = YES;
-   break;
+- (void)mouseMoved:(NSEvent *)event {
+ NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ NSInteger nextSw = -1, nextArr = 0;
+ if(NSPointInRect(p, [self chevronLeftRect])) nextArr = -1;
+ else if(NSPointInRect(p, [self chevronRightRect])) nextArr = 1;
+ else {
+  for(NSUInteger i = 0; i < 9; ++i) {
+   if(NSPointInRect(p, NSInsetRect([self swatchRectAtIndex:i], -2, -3))) { nextSw = (NSInteger)i; break; }
   }
  }
- NSInteger nextIdx = found ? ((NSInteger)currentIdx + delta) : 0;
- if(nextIdx < 0) nextIdx = _palette.count - 1;
- else if(nextIdx >= (NSInteger)_palette.count) nextIdx = 0;
- NSString* hex = _palette[nextIdx];
- self.selectedHex = hex;
- if(self.onSelectHex) self.onSelectHex(hex);
+ if(nextSw != _hoveredSwatch || nextArr != _hoveredArrow) {
+  _hoveredSwatch = nextSw;
+  _hoveredArrow = nextArr;
+  [self setNeedsDisplay:YES];
+ }
+}
+- (void)mouseExited:(NSEvent *)event {
+ (void)event;
+ _hoveredSwatch = -1; _hoveredArrow = 0;
+ [self setNeedsDisplay:YES];
 }
 - (void)mouseDown:(NSEvent *)event {
  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
- if(NSPointInRect(p, [self chevronLeftRect])) {
-  [self stepSelection:-1];
+ if(NSPointInRect(p, [self chevronLeftRect]) && _currentPage > 0) {
+  _currentPage -= 1;
+  [NSUserDefaults.standardUserDefaults setInteger:_currentPage forKey:@"SlateThemeSwatchPage"];
+  [self setNeedsDisplay:YES];
   return;
  }
- if(NSPointInRect(p, [self chevronRightRect])) {
-  [self stepSelection:1];
+ if(NSPointInRect(p, [self chevronRightRect]) && _currentPage < 4) {
+  _currentPage += 1;
+  [NSUserDefaults.standardUserDefaults setInteger:_currentPage forKey:@"SlateThemeSwatchPage"];
+  [self setNeedsDisplay:YES];
   return;
  }
- for(NSUInteger i = 0; i < _palette.count; ++i) {
-  NSRect r = [self swatchRectAtIndex:i];
-  if(NSPointInRect(p, NSInsetRect(r, -2, -4))) {
-   NSString* hex = _palette[i];
-   self.selectedHex = hex;
-   if(self.onSelectHex) self.onSelectHex(hex);
+ const auto& pages = slate::ThemeGradientMath::preset_pages();
+ const auto& page = pages[std::clamp((int)_currentPage, 0, 4)];
+ for(NSUInteger i = 0; i < 9; ++i) {
+  if(NSPointInRect(p, NSInsetRect([self swatchRectAtIndex:i], -2, -4))) {
+   NSString* h1 = [NSString stringWithUTF8String:page.colors[i]];
+   NSMutableArray<NSString*>* list = [NSMutableArray arrayWithObject:h1];
+   if(page.has_triad) {
+    [list addObject:[NSString stringWithUTF8String:page.seconds[i]]];
+    [list addObject:[NSString stringWithUTF8String:page.thirds[i]]];
+   }
+   self.selectedHex = h1;
+   if(self.onSelectColors) self.onSelectColors(list, (NSInteger)page.wheel);
+   else if(self.onSelectHex) self.onSelectHex(h1);
    return;
   }
  }
 }
 - (void)drawRect:(NSRect)dirtyRect {
- NSDictionary* arrowAttr = @{
-  NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightMedium],
-  NSForegroundColorAttributeName: [NSColor.labelColor colorWithAlphaComponent:0.40]
+ (void)dirtyRect;
+ NSColor* ink = self.lightCard ? NSColor.blackColor : NSColor.whiteColor;
+ const BOOL canPrev = _currentPage > 0;
+ const BOOL canNext = _currentPage < 4;
+
+ auto drawChevron = ^(NSString* sym, NSRect r, BOOL enabled, BOOL hot) {
+  NSImage* img = SlateCachedSymbol(sym, nil, 13.0, NSFontWeightMedium);
+  if(!img) return;
+  const CGFloat a = enabled ? (hot ? 0.88 : 0.55) : 0.20;
+  NSImage* tinted = [NSImage imageWithSize:NSMakeSize(14, 14) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+   [img drawInRect:dst];
+   [[ink colorWithAlphaComponent:a] set];
+   NSRectFillUsingOperation(dst, NSCompositingOperationSourceAtop);
+   return YES;
+  }];
+  [tinted drawInRect:NSMakeRect(round(NSMidX(r) - 7), round(NSMidY(r) - 7), 14, 14)];
  };
- [@"‹" drawInRect:NSOffsetRect([self chevronLeftRect], 3, -1) withAttributes:arrowAttr];
- [@"›" drawInRect:NSOffsetRect([self chevronRightRect], 4, -1) withAttributes:arrowAttr];
+ drawChevron(@"chevron.left", [self chevronLeftRect], canPrev, _hoveredArrow == -1);
+ drawChevron(@"chevron.right", [self chevronRightRect], canNext, _hoveredArrow == 1);
 
- for(NSUInteger i = 0; i < _palette.count; ++i) {
-  NSString* hex = _palette[i];
+ const auto& pages = slate::ThemeGradientMath::preset_pages();
+ const auto& page = pages[std::clamp((int)_currentPage, 0, 4)];
+ for(NSUInteger i = 0; i < 9; ++i) {
+  NSString* h1 = [NSString stringWithUTF8String:page.colors[i]];
   NSRect r = [self swatchRectAtIndex:i];
-  NSColor* col = ColorFromHex(hex) ?: NSColor.grayColor;
-  BOOL isSel = [hex caseInsensitiveCompare:self.selectedHex ?: @""] == NSOrderedSame;
-
+  if(_hoveredSwatch == (NSInteger)i) r = NSInsetRect(r, -1.2, -1.2);
+  NSBezierPath* circle = [NSBezierPath bezierPathWithOvalInRect:r];
+  if(page.has_triad) {
+   NSColor* c1 = ColorFromHex(h1) ?: NSColor.grayColor;
+   NSColor* c2 = ColorFromHex([NSString stringWithUTF8String:page.seconds[i]]) ?: c1;
+   NSColor* c3 = ColorFromHex([NSString stringWithUTF8String:page.thirds[i]]) ?: c2;
+   NSGradient* g = [[NSGradient alloc] initWithColors:@[c1, c2, c3]];
+   [g drawInBezierPath:circle angle:-45.0];
+  } else {
+   [(ColorFromHex(h1) ?: NSColor.grayColor) setFill];
+   [circle fill];
+  }
+  const BOOL isSel = self.selectedHex.length && [h1 caseInsensitiveCompare:self.selectedHex] == NSOrderedSame;
   if(isSel) {
-   NSRect ringRect = NSInsetRect(r, -2.5, -2.5);
-   NSBezierPath* ring = [NSBezierPath bezierPathWithOvalInRect:ringRect];
-   [[NSColor.labelColor colorWithAlphaComponent:0.55] setStroke];
+   NSBezierPath* ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, -2.5, -2.5)];
+   [[ink colorWithAlphaComponent:0.65] setStroke];
    ring.lineWidth = 1.5;
    [ring stroke];
   }
-
-  NSBezierPath* circle = [NSBezierPath bezierPathWithOvalInRect:r];
-  [col setFill];
-  [circle fill];
-
-  [[NSColor.blackColor colorWithAlphaComponent:0.10] setStroke];
+  [[NSColor.blackColor colorWithAlphaComponent:0.12] setStroke];
   circle.lineWidth = 0.5;
   [circle stroke];
  }
 }
 @end
 
-struct SlateThemeBubblePoint {
- NSPoint normCenter;
- CGFloat radius;
- NSString* __strong hex;
-};
-
-@interface SlateThemePreviewCanvas : NSView
+// Dotted 340x340 Polar Display-P3 Color Pad (0..3 colors, Complimentary/Analogous wheel, Auto/Light/Dark, inline #Hex).
+@interface SlateThemePreviewCanvas : NSView <NSTextFieldDelegate>
 @property(strong) NSColor* accentColor;
 @property(nonatomic) CGFloat graniteIntensity;
+@property(nonatomic) CGFloat themeIntensity;
 @property(nonatomic) int themeMode;
+@property(nonatomic) NSInteger wheelKind;
 @property(nonatomic) int selectedBubbleIndex;
+@property(nonatomic) BOOL lightCard;
+@property(strong) NSTextField* hexField;
 @property(nonatomic, copy) void (^onModeChanged)(int newMode);
 @property(nonatomic, copy) void (^onColorAdjusted)(NSString* hex);
+@property(nonatomic, copy) void (^onColorsChanged)(NSArray<NSString*>* hexes, NSInteger wheel);
 @property(nonatomic, copy) void (^onBubbleSelected)(int index, NSString* hex);
 - (void)setSelectedBubbleHex:(NSString*)hex;
 - (NSString*)selectedBubbleHex;
 - (NSString*)primaryHex;
 - (NSString*)secondaryHex;
+- (NSString*)tertiaryHex;
+- (NSArray<NSString*>*)allHexes;
 - (void)setPrimaryHex:(NSString*)h1 secondaryHex:(NSString*)h2;
+- (void)setHexes:(NSArray<NSString*>*)hexes wheel:(NSInteger)wheel;
 @end
 
 @implementation SlateThemePreviewCanvas {
- std::vector<SlateThemeBubblePoint> _bubbles;
+ std::vector<std::string> _keys;
+ slate::ThemeWheel _wheel;
+ bool _hasHeld;
+ slate::ThemeHSB _held;
  int _dragIndex;
+ int _hoveredKnob;
+ int _hoveredMode;
+ int _hoveredStep; // -1 minus, 1 plus, 0 none
+ BOOL _pressedOnKnob;
+ NSPoint _pressStart;
+ NSTrackingArea* _track;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
- self = [super initWithFrame:frame];
- if(self) {
+ if(self = [super initWithFrame:frame]) {
+  _wheel = slate::ThemeWheel::Complimentary;
+  _hasHeld = false;
   _dragIndex = -1;
-  _selectedBubbleIndex = 1;
+  _hoveredKnob = -1;
+  _hoveredMode = -1;
+  _hoveredStep = 0;
+  _selectedBubbleIndex = 0;
   _themeMode = 0;
   _graniteIntensity = 0.0;
-  _accentColor = ColorSRGB(0.925, 0.845, 0.835);
-  _bubbles.push_back({NSMakePoint(0.70, 0.72), 9.0, @"#F2A2B0"});
-  _bubbles.push_back({NSMakePoint(0.74, 0.44), 21.0, @"#EE9E70"});
-  _bubbles.push_back({NSMakePoint(0.55, 0.28), 12.0, @"#ECC86E"});
+  _themeIntensity = 0.85;
+  _keys = {"#F25E6B", "#EAAF5A", "#F25EC3"};
+  _wheel = slate::ThemeWheel::Analogous;
+
+  // Inline #Hex pill in bottom-left corner of the pad.
+  self.hexField = [[NSTextField alloc] initWithFrame:NSMakeRect(16.0, 18.0, 82.0, 24.0)];
+  self.hexField.bordered = NO;
+  self.hexField.bezeled = NO;
+  self.hexField.drawsBackground = NO;
+  self.hexField.focusRingType = NSFocusRingTypeNone;
+  self.hexField.wantsLayer = YES;
+  self.hexField.layer.cornerRadius = 8.0;
+  if(@available(macOS 11.0, *)) self.hexField.layer.cornerCurve = kCACornerCurveContinuous;
+  self.hexField.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+  self.hexField.alignment = NSTextAlignmentCenter;
+  self.hexField.placeholderString = @"#Hex";
+  self.hexField.delegate = self;
+  self.hexField.target = self;
+  self.hexField.action = @selector(submitHexField:);
+  self.hexField.toolTip = @"Enter 1 to 3 hex codes (e.g. #FF8558 #34E895) and press Return";
+  [self addSubview:self.hexField];
+  [self syncHexFieldText];
  }
  return self;
 }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (NSRect)modeClusterRect {
- const CGFloat w = 84.0;
- const CGFloat h = 24.0;
- return NSMakeRect((self.bounds.size.width - w) / 2.0, self.bounds.size.height - h - 10.0, w, h);
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(_track) [self removeTrackingArea:_track];
+ _track = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+  owner:self userInfo:nil];
+ [self addTrackingArea:_track];
 }
+- (void)setLightCard:(BOOL)lightCard {
+ _lightCard = lightCard;
+ NSColor* ink = lightCard ? NSColor.blackColor : NSColor.whiteColor;
+ self.hexField.textColor = [ink colorWithAlphaComponent:0.78];
+ self.hexField.layer.backgroundColor = [ink colorWithAlphaComponent:0.07].CGColor;
+ [self setNeedsDisplay:YES];
+}
+- (void)syncHexFieldText {
+ if(self.hexField.currentEditor) return;
+ self.hexField.stringValue = _keys.empty() ? @"" : [NSString stringWithUTF8String:_keys[0].c_str()];
+}
+- (void)submitHexField:(id)sender {
+ (void)sender;
+ NSString* raw = self.hexField.stringValue ?: @"";
+ auto parsed = slate::ThemeGradientMath::parse_hex_list(raw.UTF8String ?: "");
+ if(!parsed.empty()) {
+  _keys = std::move(parsed);
+  _hasHeld = false;
+  [self emitChanged];
+ }
+ [self syncHexFieldText];
+ if(self.window) [self.window makeFirstResponder:nil];
+}
+- (void)controlTextDidEndEditing:(NSNotification*)obj { (void)obj; [self syncHexFieldText]; }
 - (NSRect)modeItemRectAtIndex:(int)idx {
- NSRect cluster = [self modeClusterRect];
- CGFloat itemW = cluster.size.width / 3.0;
- return NSMakeRect(cluster.origin.x + idx * itemW, cluster.origin.y, itemW, cluster.size.height);
-}
-- (NSRect)stepperRect {
- const CGFloat w = 48.0;
- const CGFloat h = 20.0;
- return NSMakeRect((self.bounds.size.width - w) / 2.0, 10.0, w, h);
+ const CGFloat sz = 32.0, gap = 7.5;
+ const CGFloat totalW = sz * 3.0 + gap * 2.0;
+ const CGFloat startX = round((NSWidth(self.bounds) - totalW) * 0.5);
+ const CGFloat y = NSHeight(self.bounds) - 22.0 - sz;
+ return NSMakeRect(startX + idx * (sz + gap), y, sz, sz);
 }
 - (NSRect)minusRect {
- NSRect st = [self stepperRect];
- return NSMakeRect(st.origin.x, st.origin.y, st.size.width / 2.0, st.size.height);
+ const CGFloat midX = NSMidX(self.bounds);
+ return NSMakeRect(midX - 32.0, 18.0, 26.0, 24.0);
 }
 - (NSRect)plusRect {
- NSRect st = [self stepperRect];
- return NSMakeRect(st.origin.x + st.size.width / 2.0, st.origin.y, st.size.width / 2.0, st.size.height);
+ const CGFloat midX = NSMidX(self.bounds);
+ return NSMakeRect(midX + 6.0, 18.0, 26.0, 24.0);
 }
-- (NSPoint)pointForBubble:(const SlateThemeBubblePoint&)b {
- return NSMakePoint(b.normCenter.x * self.bounds.size.width, b.normCenter.y * self.bounds.size.height);
+- (std::vector<NSPoint>)knobCenters {
+ const NSPoint c = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+ const auto knobs = slate::ThemeGradientMath::knobs_for(_keys, _wheel, _hasHeld, _held);
+ std::vector<NSPoint> pts;
+ pts.reserve(knobs.size());
+ const CGFloat maxR = MIN(NSWidth(self.bounds), NSHeight(self.bounds)) * 0.5 - 24.0;
+ for(const auto& k : knobs) {
+  const double rad = k.hue * M_PI / 180.0;
+  const double dist = std::min<double>(k.distance, maxR);
+  // Clockwise from 3 o'clock in visual top-down coordinates -> AppKit y is flipped (-sin).
+  pts.push_back(NSMakePoint(c.x + dist * std::cos(rad), c.y - dist * std::sin(rad)));
+ }
+ return pts;
+}
+- (void)emitChanged {
+ [self syncHexFieldText];
+ [self setNeedsDisplay:YES];
+ NSArray<NSString*>* all = [self allHexes];
+ if(self.onColorsChanged) self.onColorsChanged(all, (NSInteger)_wheel);
+ else if(self.onColorAdjusted) self.onColorAdjusted([self primaryHex]);
+}
+- (NSArray<NSString*>*)allHexes {
+ NSMutableArray<NSString*>* arr = [NSMutableArray arrayWithCapacity:_keys.size()];
+ for(const auto& k : _keys) [arr addObject:[NSString stringWithUTF8String:k.c_str()]];
+ return arr;
 }
 - (NSString*)selectedBubbleHex {
- if(_selectedBubbleIndex >= 0 && _selectedBubbleIndex < (int)_bubbles.size()) {
-  return _bubbles[_selectedBubbleIndex].hex ?: @"";
+ if(_selectedBubbleIndex >= 0 && _selectedBubbleIndex < (int)_keys.size()) {
+  return [NSString stringWithUTF8String:_keys[_selectedBubbleIndex].c_str()];
  }
- return @"";
+ return [self primaryHex];
 }
 - (void)setSelectedBubbleHex:(NSString*)hex {
  if(!hex.length) return;
- if(_selectedBubbleIndex >= 0 && _selectedBubbleIndex < (int)_bubbles.size()) {
-  _bubbles[_selectedBubbleIndex].hex = [hex copy];
+ if(_keys.empty()) _keys.push_back(hex.UTF8String);
+ else {
+  const int idx = std::clamp(_selectedBubbleIndex, 0, (int)_keys.size() - 1);
+  _keys[idx] = hex.UTF8String;
+ }
+ _hasHeld = false;
+ [self syncHexFieldText];
+ [self setNeedsDisplay:YES];
+}
+- (NSString*)primaryHex { return _keys.size() > 0 ? [NSString stringWithUTF8String:_keys[0].c_str()] : @""; }
+- (NSString*)secondaryHex { return _keys.size() > 1 ? [NSString stringWithUTF8String:_keys[1].c_str()] : @""; }
+- (NSString*)tertiaryHex { return _keys.size() > 2 ? [NSString stringWithUTF8String:_keys[2].c_str()] : @""; }
+- (void)setPrimaryHex:(NSString*)h1 secondaryHex:(NSString*)h2 {
+ NSMutableArray<NSString*>* list = [NSMutableArray array];
+ if(h1.length) [list addObject:h1];
+ if(h2.length && ![h2 isEqualToString:h1]) [list addObject:h2];
+ [self setHexes:list wheel:(NSInteger)_wheel];
+}
+- (void)setHexes:(NSArray<NSString*>*)hexes wheel:(NSInteger)wheel {
+ _keys.clear();
+ for(NSString* h in hexes) {
+  if(h.length && _keys.size() < 3) _keys.push_back(h.UTF8String);
+ }
+ _wheel = (wheel == 1) ? slate::ThemeWheel::Analogous : slate::ThemeWheel::Complimentary;
+ self.wheelKind = (NSInteger)_wheel;
+ _hasHeld = false;
+ if(_selectedBubbleIndex >= (int)_keys.size()) _selectedBubbleIndex = 0;
+ [self syncHexFieldText];
+ [self setNeedsDisplay:YES];
+}
+- (int)knobIndexAtPoint:(NSPoint)p {
+ const auto pts = [self knobCenters];
+ for(int i = (int)pts.size() - 1; i >= 0; --i) {
+  const CGFloat r = (i == 0) ? 22.0 : 14.0;
+  if(std::hypot(p.x - pts[i].x, p.y - pts[i].y) <= r + 4.0) return i;
+ }
+ return -1;
+}
+- (void)mouseMoved:(NSEvent *)event {
+ NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ int nextK = [self knobIndexAtPoint:p];
+ int nextM = -1, nextS = 0;
+ for(int i = 0; i < 3; ++i) if(NSPointInRect(p, [self modeItemRectAtIndex:i])) { nextM = i; break; }
+ if(NSPointInRect(p, [self minusRect])) nextS = -1;
+ else if(NSPointInRect(p, [self plusRect])) nextS = 1;
+ if(nextK != _hoveredKnob || nextM != _hoveredMode || nextS != _hoveredStep) {
+  _hoveredKnob = nextK; _hoveredMode = nextM; _hoveredStep = nextS;
   [self setNeedsDisplay:YES];
  }
 }
-- (NSString*)primaryHex {
- if(_bubbles.size() > 1) return _bubbles[1].hex ?: @"";
- if(_bubbles.size() > 0) return _bubbles[0].hex ?: @"";
- return @"";
-}
-- (NSString*)secondaryHex {
- if(_bubbles.size() > 1 && ![_bubbles[0].hex isEqualToString:_bubbles[1].hex]) return _bubbles[0].hex ?: @"";
- if(_bubbles.size() > 2 && ![_bubbles[2].hex isEqualToString:_bubbles[1].hex]) return _bubbles[2].hex ?: @"";
- return @"";
-}
-- (void)setPrimaryHex:(NSString*)h1 secondaryHex:(NSString*)h2 {
- if(_bubbles.size() > 1) {
-  if(h1.length) _bubbles[1].hex = [h1 copy];
-  if(h2.length) _bubbles[0].hex = [h2 copy];
- } else if(_bubbles.size() > 0 && h1.length) {
-  _bubbles[0].hex = [h1 copy];
- }
+- (void)mouseExited:(NSEvent *)event {
+ (void)event;
+ _hoveredKnob = -1; _hoveredMode = -1; _hoveredStep = 0;
  [self setNeedsDisplay:YES];
+}
+- (void)placeHandle:(int)handle atPoint:(NSPoint)p {
+ const NSPoint c = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+ const double dx = p.x - c.x;
+ const double dy = -(p.y - c.y); // top-down clockwise angle
+ const double angle = std::atan2(dy, dx) * 180.0 / M_PI;
+ const double sat = slate::ThemeGradientMath::pad_saturation(std::hypot(dx, dy));
+ _keys = slate::ThemeGradientMath::dragged(_keys, (size_t)std::max(0, handle), angle, sat, _wheel, _hasHeld, _held);
+ _hasHeld = true;
+ [self emitChanged];
 }
 - (void)mouseDown:(NSEvent *)event {
  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ if(NSPointInRect(p, self.hexField.frame)) return;
  for(int i = 0; i < 3; ++i) {
   if(NSPointInRect(p, [self modeItemRectAtIndex:i])) {
    self.themeMode = i;
@@ -8325,221 +8919,259 @@ struct SlateThemeBubblePoint {
   }
  }
  if(NSPointInRect(p, [self minusRect])) {
-  if(_bubbles.size() > 1) {
-   _bubbles.pop_back();
-   if(_selectedBubbleIndex >= (int)_bubbles.size()) {
-    _selectedBubbleIndex = (int)_bubbles.size() - 1;
-   }
-   [self setNeedsDisplay:YES];
-   if(self.onBubbleSelected) self.onBubbleSelected(_selectedBubbleIndex, [self selectedBubbleHex]);
-   if(self.onColorAdjusted) self.onColorAdjusted([self selectedBubbleHex]);
+  if(slate::ThemeGradientMath::can_remove(_keys)) {
+   slate::ThemeGradientMath::remove_color(_keys, _wheel, _hasHeld, _held);
+   [self emitChanged];
   }
   return;
  }
  if(NSPointInRect(p, [self plusRect])) {
-  if(_bubbles.size() < 5) {
-   CGFloat r = 14.0;
-   CGFloat x = 0.35 + (_bubbles.size() % 2) * 0.25;
-   CGFloat y = 0.45 + (_bubbles.size() % 3) * 0.15;
-   NSArray<NSString*>* fallbackColors = @[@"#8ED8B0", @"#7BB8DC", @"#A37FB7"];
-   NSString* addHex = fallbackColors[(_bubbles.size() - 3) % fallbackColors.count];
-   _bubbles.push_back({NSMakePoint(x, y), r, addHex});
-   _selectedBubbleIndex = (int)_bubbles.size() - 1;
-   [self setNeedsDisplay:YES];
-   if(self.onBubbleSelected) self.onBubbleSelected(_selectedBubbleIndex, addHex);
-   if(self.onColorAdjusted) self.onColorAdjusted(addHex);
+  if(slate::ThemeGradientMath::can_add(_keys)) {
+   slate::ThemeGradientMath::add_color(_keys, _wheel, _hasHeld, _held);
+   self.wheelKind = (NSInteger)_wheel;
+   [self emitChanged];
   }
   return;
  }
- _dragIndex = -1;
- for(int i = (int)_bubbles.size() - 1; i >= 0; --i) {
-  NSPoint bp = [self pointForBubble:_bubbles[i]];
-  CGFloat dist = std::hypot(p.x - bp.x, p.y - bp.y);
-  if(dist <= _bubbles[i].radius + 8.0) {
-   _dragIndex = i;
-   _selectedBubbleIndex = i;
-   [self setNeedsDisplay:YES];
-   if(self.onBubbleSelected) self.onBubbleSelected(i, _bubbles[i].hex);
-   break;
-  }
+ _pressStart = p;
+ const int hit = [self knobIndexAtPoint:p];
+ _pressedOnKnob = (hit >= 0);
+ _dragIndex = (hit >= 0) ? hit : 0;
+ _selectedBubbleIndex = _dragIndex;
+ [NSCursor.closedHandCursor push];
+ if(!_pressedOnKnob) {
+  [self placeHandle:0 atPoint:p];
+ } else {
+  [self setNeedsDisplay:YES];
  }
 }
 - (void)mouseDragged:(NSEvent *)event {
- if(_dragIndex >= 0 && _dragIndex < (int)_bubbles.size()) {
-  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-  CGFloat nx = std::max(0.12, std::min(0.88, p.x / self.bounds.size.width));
-  CGFloat ny = std::max(0.12, std::min(0.88, p.y / self.bounds.size.height));
-  _bubbles[_dragIndex].normCenter = NSMakePoint(nx, ny);
-
-  NSString* currentHex = _bubbles[_dragIndex].hex;
-  NSColor* base = (currentHex.length ? ColorFromHex(currentHex) : nil) ?: self.accentColor ?: ColorSRGB(0.925, 0.845, 0.835);
-  NSColor* rgb = [base colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: base;
-  CGFloat h = 0, s = 0, b = 0, a = 0;
-  [rgb getHue:&h saturation:&s brightness:&b alpha:&a];
-  CGFloat newSat = std::max(0.15, std::min(0.85, (double)nx));
-  CGFloat newBrt = std::max(0.35, std::min(0.98, (double)ny));
-  NSColor* adjusted = [NSColor colorWithHue:h saturation:newSat brightness:newBrt alpha:1.0];
-  _bubbles[_dragIndex].hex = HexFromColor(adjusted);
-
-  [self setNeedsDisplay:YES];
-  if(self.onColorAdjusted) self.onColorAdjusted(_bubbles[_dragIndex].hex);
- }
+ if(_dragIndex < 0) return;
+ NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+ if(_pressedOnKnob && std::hypot(p.x - _pressStart.x, p.y - _pressStart.y) < 3.0) return;
+ _pressedOnKnob = NO;
+ [self placeHandle:_dragIndex atPoint:p];
 }
 - (void)mouseUp:(NSEvent *)event {
+ (void)event;
+ if(_dragIndex >= 0) [NSCursor pop];
  _dragIndex = -1;
+ _pressedOnKnob = NO;
+ [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirtyRect {
+ (void)dirtyRect;
  const NSRect bounds = self.bounds;
- NSBezierPath* clip = [NSBezierPath bezierPathWithRoundedRect:bounds xRadius:14.0 yRadius:14.0];
+ NSBezierPath* clip = [NSBezierPath bezierPathWithRoundedRect:bounds xRadius:10.0 yRadius:10.0];
+ NSColor* ink = self.lightCard ? NSColor.blackColor : NSColor.whiteColor;
 
  [NSGraphicsContext saveGraphicsState];
  [clip addClip];
 
- NSColor* c1 = (_bubbles.size() > 1 && _bubbles[1].hex.length) ? ColorFromHex(_bubbles[1].hex) : (self.accentColor ?: ColorSRGB(0.92, 0.92, 0.94));
- NSColor* c0 = (_bubbles.size() > 0 && _bubbles[0].hex.length) ? ColorFromHex(_bubbles[0].hex) : c1;
- if(!c1) c1 = ColorSRGB(0.92, 0.92, 0.94);
- if(!c0) c0 = c1;
+ // Subtle pad veil + 4pt micro-dot grid (matches the polar pad aesthetic).
+ [[ink colorWithAlphaComponent:0.04] setFill];
+ [clip fill];
 
- NSColor* fill1 = [c1 blendedColorWithFraction:0.55 ofColor:ColorSRGB(0.94, 0.94, 0.95)];
- NSColor* fill0 = [c0 blendedColorWithFraction:0.55 ofColor:ColorSRGB(0.94, 0.94, 0.95)];
-
- if([_bubbles[0].hex isEqualToString:_bubbles[1].hex] || _bubbles.size() <= 1) {
-  [fill1 setFill];
-  [clip fill];
- } else {
-  NSGradient* bgGrad = [[NSGradient alloc] initWithStartingColor:fill0 endingColor:fill1];
-  [bgGrad drawInBezierPath:clip angle:-45.0];
- }
-
- if(_bubbles.size() > 1) {
-  NSPoint mainPt = [self pointForBubble:_bubbles[1]];
-  NSGradient* radial = [[NSGradient alloc] initWithStartingColor:[c1 colorWithAlphaComponent:0.35]
-                                                     endingColor:[c1 colorWithAlphaComponent:0.0]];
-  [radial drawFromCenter:mainPt radius:10.0 toCenter:mainPt radius:120.0 options:0];
- }
-
- if(_graniteIntensity > 0.005) {
-  NSImage* tile = GranitePatternImage();
-  if(tile) {
-   [NSGraphicsContext saveGraphicsState];
-   [NSGraphicsContext currentContext].imageInterpolation = NSImageInterpolationNone;
-   CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-   CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
-   [[NSColor colorWithPatternImage:tile] setFill];
-   CGContextSetAlpha(ctx, MIN(1.0, _graniteIntensity * 0.40));
-   NSRectFillUsingOperation(bounds, NSCompositingOperationSourceOver);
-   [NSGraphicsContext restoreGraphicsState];
+ [[ink colorWithAlphaComponent:0.12] setFill];
+ for(CGFloat x = 6.0; x < NSWidth(bounds) - 4.0; x += 6.0) {
+  for(CGFloat y = 6.0; y < NSHeight(bounds) - 4.0; y += 6.0) {
+   NSRectFill(NSMakeRect(x - 0.5, y - 0.5, 1.0, 1.0));
   }
  }
 
- for(int i = 0; i < 3; ++i) {
-  NSRect ir = [self modeItemRectAtIndex:i];
-  BOOL isActive = (self.themeMode == i);
-  if(isActive) {
-   NSRect pillRect = NSInsetRect(ir, 3, 2);
-   NSBezierPath* pill = [NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:6 yRadius:6];
-   [[NSColor.whiteColor colorWithAlphaComponent:0.55] setFill];
-   [pill fill];
-  }
-  NSString* sym = (i == 0) ? @"✦" : ((i == 1) ? @"☼" : @"☾");
-  CGFloat fontSize = (i == 0) ? 12.0 : ((i == 1) ? 14.0 : 13.0);
-  NSColor* symColor = isActive ? NSColor.labelColor : [NSColor.labelColor colorWithAlphaComponent:0.45];
+ if(_keys.empty()) {
   NSMutableParagraphStyle* ps = [NSMutableParagraphStyle new];
   ps.alignment = NSTextAlignmentCenter;
-  NSRect textRect = NSOffsetRect(ir, 0, (i == 1 ? -1 : 0));
-  [sym drawInRect:textRect withAttributes:@{
-   NSFontAttributeName: [NSFont systemFontOfSize:fontSize weight:NSFontWeightMedium],
-   NSForegroundColorAttributeName: symColor,
+  [@"Tap to pick a color for this space" drawInRect:NSMakeRect(16, round(NSMidY(bounds) - 10), NSWidth(bounds) - 32, 20)
+                                     withAttributes:@{
+   NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold],
+   NSForegroundColorAttributeName: [ink colorWithAlphaComponent:0.82],
    NSParagraphStyleAttributeName: ps
   }];
  }
 
- for(size_t i = 0; i < _bubbles.size(); ++i) {
-  NSPoint bp = [self pointForBubble:_bubbles[i]];
-  CGFloat r = _bubbles[i].radius;
-  NSRect bRect = NSMakeRect(bp.x - r, bp.y - r, r * 2.0, r * 2.0);
+ // Top-center Auto / Light / Dark 32x32 appearance toggles.
+ NSArray<NSString*>* modeSyms = @[@"sparkles", @"sun.max.fill", @"moon.stars.fill"];
+ for(int i = 0; i < 3; ++i) {
+  NSRect ir = [self modeItemRectAtIndex:i];
+  const BOOL active = (self.themeMode == i);
+  const BOOL hot = (_hoveredMode == i);
+  if(active || hot) {
+   NSBezierPath* tile = [NSBezierPath bezierPathWithRoundedRect:ir xRadius:8.0 yRadius:8.0];
+   [[ink colorWithAlphaComponent:(active ? 0.14 : 0.08)] setFill];
+   [tile fill];
+  }
+  NSImage* sym = SlateCachedSymbol(modeSyms[i], nil, hot ? 15.0 : 14.0, NSFontWeightMedium);
+  if(sym) {
+   const CGFloat a = active ? 0.88 : 0.55;
+   NSImage* tinted = [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+    [sym drawInRect:dst];
+    [[ink colorWithAlphaComponent:a] set];
+    NSRectFillUsingOperation(dst, NSCompositingOperationSourceAtop);
+    return YES;
+   }];
+   [tinted drawInRect:NSMakeRect(round(NSMidX(ir) - 8), round(NSMidY(ir) - 8), 16, 16)];
+  }
+ }
+
+ // Polar wheel knobs (44pt primary + 27pt companions, hover grows 1.08x, drag shrinks 0.94x).
+ const auto pts = [self knobCenters];
+ for(size_t i = 0; i < pts.size() && i < _keys.size(); ++i) {
+  const BOOL main = (i == 0);
+  CGFloat d = main ? 44.0 : 27.0;
+  if(_dragIndex == (int)i) d *= 0.94;
+  else if(_hoveredKnob >= 0) d *= 1.08;
+  const NSRect bRect = NSMakeRect(pts[i].x - d * 0.5, pts[i].y - d * 0.5, d, d);
   NSBezierPath* bPath = [NSBezierPath bezierPathWithOvalInRect:bRect];
 
   [NSGraphicsContext saveGraphicsState];
   NSShadow* sh = [NSShadow new];
-  sh.shadowBlurRadius = 4.0;
-  sh.shadowOffset = NSMakeSize(0, -2);
-  sh.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.16];
+  sh.shadowBlurRadius = 6.0;
+  sh.shadowOffset = NSMakeSize(0, -1.5);
+  sh.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.26];
   [sh set];
   [NSColor.whiteColor setFill];
   [bPath fill];
   [NSGraphicsContext restoreGraphicsState];
 
-  NSColor* bubbleCol = ColorFromHex(_bubbles[i].hex) ?: (self.accentColor ?: ColorSRGB(0.95, 0.65, 0.72));
-  [bubbleCol setFill];
+  NSColor* col = ColorFromHex([NSString stringWithUTF8String:_keys[i].c_str()]) ?: NSColor.systemBlueColor;
+  [col setFill];
   [bPath fill];
 
   [NSColor.whiteColor setStroke];
-  bPath.lineWidth = 2.4;
+  bPath.lineWidth = main ? 4.5 : 2.5;
   [bPath stroke];
-
-  // Active selection ring around selected bubble
-  if((int)i == _selectedBubbleIndex) {
-   NSRect selRect = NSInsetRect(bRect, -3.5, -3.5);
-   NSBezierPath* selRing = [NSBezierPath bezierPathWithOvalInRect:selRect];
-   [[NSColor.whiteColor colorWithAlphaComponent:0.95] setStroke];
-   selRing.lineWidth = 2.0;
-   [selRing stroke];
-  }
  }
 
- NSMutableParagraphStyle* stPs = [NSMutableParagraphStyle new];
- stPs.alignment = NSTextAlignmentCenter;
- NSDictionary* stAttr = @{
-  NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightMedium],
-  NSForegroundColorAttributeName: [NSColor.labelColor colorWithAlphaComponent:0.40],
-  NSParagraphStyleAttributeName: stPs
+ // Bottom-center - / + steppers (0..3 colors).
+ const BOOL canRem = slate::ThemeGradientMath::can_remove(_keys);
+ const BOOL canAdd = slate::ThemeGradientMath::can_add(_keys);
+ auto drawStep = ^(NSString* sym, NSRect r, BOOL enabled, BOOL hot) {
+  NSImage* img = SlateCachedSymbol(sym, nil, 13.5, NSFontWeightMedium);
+  if(!img) return;
+  const CGFloat a = enabled ? (hot ? 0.88 : 0.55) : 0.18;
+  NSImage* tinted = [NSImage imageWithSize:NSMakeSize(14, 14) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+   [img drawInRect:dst];
+   [[ink colorWithAlphaComponent:a] set];
+   NSRectFillUsingOperation(dst, NSCompositingOperationSourceAtop);
+   return YES;
+  }];
+  [tinted drawInRect:NSMakeRect(round(NSMidX(r) - 7), round(NSMidY(r) - 7), 14, 14)];
  };
- [@"–" drawInRect:[self minusRect] withAttributes:stAttr];
- [@"+" drawInRect:[self plusRect] withAttributes:stAttr];
+ drawStep(@"minus", [self minusRect], canRem, _hoveredStep == -1);
+ drawStep(@"plus",  [self plusRect],  canAdd, _hoveredStep == 1);
 
  [NSGraphicsContext restoreGraphicsState];
-
- [[NSColor.blackColor colorWithAlphaComponent:0.06] setStroke];
- clip.lineWidth = 1.0;
- [clip stroke];
 }
 @end
 
 @interface SlateThemeCardView : NSVisualEffectView
+@property(strong) CAGradientLayer* bgGradLayer;
+@property(strong) CAGradientLayer* bgOverlayLayer;
+@property(strong) CALayer* veilLayer;
 @property(strong) SlateThemePreviewCanvas* canvas;
 @property(strong) SlateSwatchRowView* swatchRow;
 @property(strong) SlateWavySlider* wavySlider;
 @property(strong) SlateGranitePreviewView* granitePreview;
+- (void)applyBackdropColors:(NSArray<NSString*>*)hexes intensity:(CGFloat)intensity lightCard:(BOOL)lightCard;
 @end
 @implementation SlateThemeCardView
 - (BOOL)isFlipped { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return YES; }
 - (instancetype)initWithFrame:(NSRect)frame {
- self = [super initWithFrame:frame];
- if(self) {
+ if(self = [super initWithFrame:frame]) {
   self.material = NSVisualEffectMaterialPopover;
   self.blendingMode = NSVisualEffectBlendingModeBehindWindow;
   self.state = NSVisualEffectStateActive;
   self.wantsLayer = YES;
-  self.layer.cornerRadius = 18.0;
+  self.layer.cornerRadius = 22.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
   self.layer.masksToBounds = YES;
   self.layer.borderWidth = 1.0;
   self.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.25].CGColor;
 
-  _canvas = [[SlateThemePreviewCanvas alloc] initWithFrame:NSMakeRect(10, 10, 236, 194)];
+  self.bgGradLayer = [CAGradientLayer layer];
+  self.bgGradLayer.frame = self.bounds;
+  [self.layer addSublayer:self.bgGradLayer];
+
+  self.bgOverlayLayer = [CAGradientLayer layer];
+  self.bgOverlayLayer.frame = self.bounds;
+  self.bgOverlayLayer.startPoint = CGPointMake(0.5, 1.0);
+  self.bgOverlayLayer.endPoint = CGPointMake(0.5, 0.0);
+  self.bgOverlayLayer.hidden = YES;
+  [self.layer addSublayer:self.bgOverlayLayer];
+
+  self.veilLayer = [CALayer layer];
+  self.veilLayer.frame = self.bounds;
+  [self.layer addSublayer:self.veilLayer];
+
+  _canvas = [[SlateThemePreviewCanvas alloc] initWithFrame:NSMakeRect(7.5, 9.0, 340.0, 340.0)];
   [self addSubview:_canvas];
 
-  _swatchRow = [[SlateSwatchRowView alloc] initWithFrame:NSMakeRect(10, 212, 236, 32)];
+  _swatchRow = [[SlateSwatchRowView alloc] initWithFrame:NSMakeRect(4.0, 362.0, 347.0, 32.0)];
   [self addSubview:_swatchRow];
 
-  _wavySlider = [[SlateWavySlider alloc] initWithFrame:NSMakeRect(10, 252, 172, 60)];
+  _wavySlider = [[SlateWavySlider alloc] initWithFrame:NSMakeRect(17.0, 418.0, 224.0, 56.0)];
   [self addSubview:_wavySlider];
 
-  _granitePreview = [[SlateGranitePreviewView alloc] initWithFrame:NSMakeRect(190, 255, 54, 54)];
+  _granitePreview = [[SlateGranitePreviewView alloc] initWithFrame:NSMakeRect(262.0, 411.0, 70.0, 70.0)];
   [self addSubview:_granitePreview];
  }
  return self;
+}
+- (void)applyBackdropColors:(NSArray<NSString*>*)hexes intensity:(CGFloat)intensity lightCard:(BOOL)lightCard {
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ const NSRect b = self.bounds;
+ self.bgGradLayer.frame = b;
+ self.bgOverlayLayer.frame = b;
+ self.veilLayer.frame = b;
+ self.appearance = [NSAppearance appearanceNamed:(lightCard ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
+
+ std::vector<slate::ThemeRGBA> toned;
+ for(NSString* h in hexes) {
+  slate::ThemeRGBA raw;
+  if(slate::ThemeGradientMath::parse_hex(h.UTF8String ?: "", raw)) {
+   toned.push_back(slate::ThemeGradientMath::tone_color(raw, intensity, !lightCard));
+  }
+ }
+ if(toned.empty()) {
+  self.bgGradLayer.hidden = YES;
+  self.bgOverlayLayer.hidden = YES;
+ } else {
+  self.bgGradLayer.hidden = NO;
+  std::vector<slate::ThemeRGBA> baseStops = (toned.size() >= 2)
+   ? std::vector<slate::ThemeRGBA>{toned[0], toned[1]}
+   : std::vector<slate::ThemeRGBA>{toned[0], toned[0]};
+  const auto samples = slate::ThemeGradientMath::sample_oklab(baseStops, slate::ThemeGradientMath::kSampleCount);
+  NSMutableArray* cgColors = [NSMutableArray arrayWithCapacity:samples.size()];
+  for(const auto& s : samples) {
+   [cgColors addObject:(id)[NSColor colorWithSRGBRed:s.r green:s.g blue:s.b alpha:0.90].CGColor];
+  }
+  const auto [ex, ey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(b), NSHeight(b));
+  self.bgGradLayer.startPoint = CGPointMake(0.0, 1.0);
+  self.bgGradLayer.endPoint = CGPointMake(ex, ey);
+  self.bgGradLayer.colors = cgColors;
+
+  if(toned.size() >= 3) {
+   self.bgOverlayLayer.hidden = NO;
+   const auto& ov = toned[2];
+   NSMutableArray* ovCols = [NSMutableArray arrayWithCapacity:slate::ThemeGradientMath::kSampleCount];
+   for(int i = 0; i < slate::ThemeGradientMath::kSampleCount; ++i) {
+    const double t = (double)i / (double)(slate::ThemeGradientMath::kSampleCount - 1);
+    const double a = slate::ThemeGradientMath::overlay_opacity(t) * 0.90;
+    [ovCols addObject:(id)[NSColor colorWithSRGBRed:ov.r green:ov.g blue:ov.b alpha:a].CGColor];
+   }
+   self.bgOverlayLayer.colors = ovCols;
+  } else {
+   self.bgOverlayLayer.hidden = YES;
+  }
+ }
+ self.veilLayer.backgroundColor = (lightCard
+  ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.86]
+  : [NSColor colorWithCalibratedWhite:0.0 alpha:0.56]).CGColor;
+ self.layer.borderColor = [NSColor colorWithCalibratedWhite:(lightCard ? 0.0 : 1.0) alpha:(lightCard ? 0.10 : 0.16)].CGColor;
+ [CATransaction commit];
 }
 @end
 
@@ -8557,7 +9189,7 @@ struct SlateThemeBubblePoint {
 static SlateThemePanel* s_sharedThemePanel = nil;
 + (instancetype)sharedPanel {
  if(!s_sharedThemePanel) {
-  s_sharedThemePanel = [[SlateThemePanel alloc] initWithContentRect:NSMakeRect(0, 0, 256, 324)
+  s_sharedThemePanel = [[SlateThemePanel alloc] initWithContentRect:NSMakeRect(0, 0, 355, 503)
       styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
       backing:NSBackingStoreBuffered defer:NO];
   s_sharedThemePanel.opaque = NO;
@@ -8569,106 +9201,134 @@ static SlateThemePanel* s_sharedThemePanel = nil;
   s_sharedThemePanel.releasedWhenClosed = NO;
   s_sharedThemePanel.level = NSPopUpMenuWindowLevel;
 
-  SlateThemeCardView* card = [[SlateThemeCardView alloc] initWithFrame:NSMakeRect(0, 0, 256, 324)];
+  SlateThemeCardView* card = [[SlateThemeCardView alloc] initWithFrame:NSMakeRect(0, 0, 355, 503)];
   s_sharedThemePanel.contentView = card;
   s_sharedThemePanel->_card = card;
 
   __weak SlateThemePanel* weakPanel = s_sharedThemePanel;
 
+  auto applyColorsToDelegate = ^(NSArray<NSString*>* hexes, NSInteger wheel) {
+   SlateThemePanel* p = weakPanel;
+   if(!p || !p.slateDelegate) return;
+   if(hexes.count == 0) {
+    p.slateDelegate.accentId = @"graphite";
+    p.slateDelegate.accentHex = @"";
+    p.slateDelegate.accentHex2 = @"";
+    p.slateDelegate.accentHex3 = @"";
+   } else {
+    p.slateDelegate.accentId = @"custom";
+    p.slateDelegate.accentHex = hexes[0];
+    p.slateDelegate.accentHex2 = hexes.count > 1 ? hexes[1] : @"";
+    p.slateDelegate.accentHex3 = hexes.count > 2 ? hexes[2] : @"";
+   }
+   p.slateDelegate.themeWheel = wheel;
+   [p.slateDelegate syncCurrentSpaceAccentFromGlobal];
+   [p.slateDelegate applyPlateChrome];
+   [p.slateDelegate persistUiPrefs];
+   [p.slateDelegate rebuildAccentMenu];
+   [p updateFromDelegate];
+  };
+
   card.canvas.onModeChanged = ^(int newMode) {
-   SlateThemePanel* strongPanel = weakPanel;
-   if(!strongPanel || !strongPanel.slateDelegate) return;
-   strongPanel.slateDelegate.themeMode = newMode;
-   [strongPanel.slateDelegate applyPlateChrome];
-   [strongPanel.slateDelegate persistUiPrefs];
-   [strongPanel updateFromDelegate];
+   SlateThemePanel* p = weakPanel;
+   if(!p || !p.slateDelegate) return;
+   p.slateDelegate.themeMode = newMode;
+   [p.slateDelegate applyPlateChrome];
+   [p.slateDelegate persistUiPrefs];
+   [p updateFromDelegate];
   };
 
-  card.canvas.onBubbleSelected = ^(int idx, NSString* hex) {
-   SlateThemePanel* strongPanel = weakPanel;
-   if(!strongPanel) return;
-   strongPanel->_card.swatchRow.selectedHex = hex;
+  card.canvas.onColorsChanged = ^(NSArray<NSString*>* hexes, NSInteger wheel) {
+   applyColorsToDelegate(hexes, wheel);
   };
 
-  card.canvas.onColorAdjusted = ^(NSString* hex) {
-   SlateThemePanel* strongPanel = weakPanel;
-   if(!strongPanel || !strongPanel.slateDelegate) return;
-   strongPanel.slateDelegate.accentId = @"custom";
-   strongPanel.slateDelegate.accentHex = [strongPanel->_card.canvas primaryHex];
-   strongPanel.slateDelegate.accentHex2 = [strongPanel->_card.canvas secondaryHex];
-   [strongPanel.slateDelegate syncCurrentSpaceAccentFromGlobal];
-   [strongPanel.slateDelegate applyPlateChrome];
-   [strongPanel.slateDelegate persistUiPrefs];
-   [strongPanel.slateDelegate rebuildAccentMenu];
-   strongPanel->_card.swatchRow.selectedHex = hex;
-  };
-
-  card.swatchRow.onSelectHex = ^(NSString* hex) {
-   SlateThemePanel* strongPanel = weakPanel;
-   if(!strongPanel || !strongPanel.slateDelegate) return;
-   [strongPanel->_card.canvas setSelectedBubbleHex:hex];
-   strongPanel.slateDelegate.accentId = @"custom";
-   strongPanel.slateDelegate.accentHex = [strongPanel->_card.canvas primaryHex];
-   strongPanel.slateDelegate.accentHex2 = [strongPanel->_card.canvas secondaryHex];
-   [strongPanel.slateDelegate syncCurrentSpaceAccentFromGlobal];
-   [strongPanel.slateDelegate applyPlateChrome];
-   [strongPanel.slateDelegate persistUiPrefs];
-   [strongPanel.slateDelegate rebuildAccentMenu];
+  card.swatchRow.onSelectColors = ^(NSArray<NSString*>* hexes, NSInteger wheel) {
+   SlateThemePanel* p = weakPanel;
+   if(!p) return;
+   [p->_card.canvas setHexes:hexes wheel:wheel];
+   applyColorsToDelegate(hexes, wheel);
   };
 
   card.wavySlider.onValueChanged = ^(CGFloat val) {
-   SlateThemePanel* strongPanel = weakPanel;
-   if(!strongPanel || !strongPanel.slateDelegate) return;
-   strongPanel.slateDelegate.graniteIntensity = val;
-   strongPanel->_card.granitePreview.intensity = val;
-   strongPanel->_card.canvas.graniteIntensity = val;
-   [strongPanel->_card.canvas setNeedsDisplay:YES];
-   [strongPanel.slateDelegate applyPlateChrome];
-   [strongPanel.slateDelegate persistUiPrefs];
+   SlateThemePanel* p = weakPanel;
+   if(!p || !p.slateDelegate) return;
+   p.slateDelegate.themeIntensity = val;
+   [p.slateDelegate syncCurrentSpaceAccentFromGlobal];
+   [p.slateDelegate applyPlateChrome];
+   [p.slateDelegate persistUiPrefs];
+   [p updateFromDelegate];
   };
 
-  card.granitePreview.onToggle = ^{
-   SlateThemePanel* strongPanel = weakPanel;
-   if(!strongPanel || !strongPanel.slateDelegate) return;
-   CGFloat nextVal = (strongPanel.slateDelegate.graniteIntensity > 0.05) ? 0.0 : 0.45;
-   strongPanel.slateDelegate.graniteIntensity = nextVal;
-   strongPanel->_card.wavySlider.value = nextVal;
-   strongPanel->_card.granitePreview.intensity = nextVal;
-   strongPanel->_card.canvas.graniteIntensity = nextVal;
-   [strongPanel->_card.canvas setNeedsDisplay:YES];
-   [strongPanel.slateDelegate applyPlateChrome];
-   [strongPanel.slateDelegate persistUiPrefs];
+  card.granitePreview.onIntensityChanged = ^(CGFloat val) {
+   SlateThemePanel* p = weakPanel;
+   if(!p || !p.slateDelegate) return;
+   p.slateDelegate.graniteIntensity = val;
+   [p.slateDelegate applyPlateChrome];
+   [p.slateDelegate persistUiPrefs];
+  };
+
+  card.granitePreview.onTextureCycled = ^(NSInteger nextTexture) {
+   SlateThemePanel* p = weakPanel;
+   if(!p || !p.slateDelegate) return;
+   p.slateDelegate.themeTexture = nextTexture;
+   if(p.slateDelegate.graniteIntensity < 0.05) {
+    p.slateDelegate.graniteIntensity = 0.45;
+    p->_card.granitePreview.intensity = 0.45;
+   }
+   [p.slateDelegate syncCurrentSpaceAccentFromGlobal];
+   [p.slateDelegate applyPlateChrome];
+   [p.slateDelegate persistUiPrefs];
   };
  }
  return s_sharedThemePanel;
 }
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return NO; }
-- (void)cancelOperation:(id)sender {
- [self orderOut:nil];
-}
+- (void)cancelOperation:(id)sender { (void)sender; [self orderOut:nil]; }
 - (void)updateFromDelegate {
  if(!self.slateDelegate) return;
  const BOOL systemDark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua,NSAppearanceNameAqua]] isEqualToString:NSAppearanceNameDarkAqua];
  const BOOL isDark = (self.slateDelegate.themeMode == 1) ? NO : ((self.slateDelegate.themeMode == 2) ? YES : systemDark);
+ const BOOL lightCard = !isDark;
 
  NSString* effId = [self.slateDelegate effectiveAccentId];
  NSString* effHex = [self.slateDelegate effectiveAccentHex];
  NSString* effHex2 = [self.slateDelegate effectiveAccentHex2];
- NSColor* col = ChromeAccent(effId, effHex, isDark);
- _card.canvas.accentColor = col;
- _card.canvas.graniteIntensity = self.slateDelegate.graniteIntensity;
- _card.canvas.themeMode = self.slateDelegate.themeMode;
- if(effHex.length) {
-  [_card.canvas setPrimaryHex:effHex secondaryHex:effHex2 ?: @""];
+ NSString* effHex3 = [self.slateDelegate effectiveAccentHex3];
+ const CGFloat intensity = [self.slateDelegate effectiveThemeIntensity];
+ const NSInteger wheel = [self.slateDelegate effectiveThemeWheel];
+ const NSInteger texture = [self.slateDelegate effectiveThemeTexture];
+
+ NSMutableArray<NSString*>* hexes = [NSMutableArray array];
+ if([effId isEqualToString:@"custom"] && effHex.length) {
+  [hexes addObject:effHex];
+  if(effHex2.length) [hexes addObject:effHex2];
+  if(effHex3.length) [hexes addObject:effHex3];
+ } else if(effId.length && ![effId isEqualToString:@"graphite"]) {
+  NSColor* preset = ChromeAccent(effId, @"", isDark);
+  if(preset) [hexes addObject:HexFromColor(preset)];
  }
- [_card.canvas setNeedsDisplay:YES];
 
- NSString* currentSelHex = [_card.canvas selectedBubbleHex];
- _card.swatchRow.selectedHex = currentSelHex.length ? currentSelHex : (effHex.length ? effHex : HexFromColor(col));
+ const BOOL controlsOn = (hexes.count > 0);
+ _card.canvas.lightCard = lightCard;
+ _card.canvas.themeMode = self.slateDelegate.themeMode;
+ _card.canvas.themeIntensity = intensity;
+ _card.canvas.graniteIntensity = self.slateDelegate.graniteIntensity;
+ [_card.canvas setHexes:hexes wheel:wheel];
 
- _card.wavySlider.value = self.slateDelegate.graniteIntensity;
+ _card.swatchRow.lightCard = lightCard;
+ _card.swatchRow.selectedHex = hexes.firstObject ?: @"";
+
+ _card.wavySlider.lightCard = lightCard;
+ _card.wavySlider.controlsEnabled = controlsOn;
+ _card.wavySlider.value = intensity;
+
+ _card.granitePreview.lightCard = lightCard;
+ _card.granitePreview.controlsEnabled = controlsOn;
  _card.granitePreview.intensity = self.slateDelegate.graniteIntensity;
+ _card.granitePreview.textureKind = texture;
+
+ [_card applyBackdropColors:hexes intensity:intensity lightCard:lightCard];
 }
 - (void)showForSlateDelegate:(SlateDelegate*)delegate {
  if(self.isVisible && self.slateDelegate == delegate) {
@@ -8679,10 +9339,14 @@ static SlateThemePanel* s_sharedThemePanel = nil;
  [self updateFromDelegate];
 
  NSRect winFrame = delegate.window.frame;
- const CGFloat w = 256.0;
- const CGFloat h = 324.0;
- CGFloat x = NSMaxX(winFrame) - w - 24.0;
- CGFloat y = NSMaxY(winFrame) - h - 54.0;
+ const CGFloat w = 355.0;
+ const CGFloat h = 503.0;
+ CGFloat x = NSMinX(winFrame) + 22.0;
+ if(delegate.sidebar && !delegate.sidebar.hidden) {
+  x = NSMinX(winFrame) + NSWidth(delegate.sidebar.frame) + 14.0;
+ }
+ if(x + w > NSMaxX(winFrame) - 16.0) x = NSMaxX(winFrame) - w - 20.0;
+ CGFloat y = round(NSMidY(winFrame) - h * 0.5);
  [self setFrame:NSMakeRect(x, y, w, h) display:YES];
 
  [delegate.window addChildWindow:self ordered:NSWindowAbove];
@@ -10037,6 +10701,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 @property(strong) SlateDetachedResizeHandle* resizeHandle;
 @property(strong) SlatePlateShadowView* plateShadowView;
 @property(strong) NSView* chromePlate;
+@property(strong) SlateCornerCapView* plateBottomLeftCap;
+@property(strong) SlateCornerCapView* plateBottomRightCap;
 @property(strong) NSView* toolbar;
 @property(strong) NSView* bookmarksBar;
 @property(strong) NSView* pageContainer;
@@ -10717,6 +11383,24 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.toolbar.layer.cornerRadius = topRadius;
  self.toolbar.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
  self.toolbar.layer.masksToBounds = (topRadius > 0.0);
+ if(self.plateBottomLeftCap && self.plateBottomRightCap) {
+  const BOOL showCaps = (topRadius > 0.5);
+  self.plateBottomLeftCap.hidden = !showCaps;
+  self.plateBottomRightCap.hidden = !showCaps;
+  if(showCaps) {
+   self.plateBottomLeftCap.radius = topRadius;
+   self.plateBottomRightCap.radius = topRadius;
+   self.plateBottomLeftCap.frame = NSMakeRect(0.0, 0.0, topRadius, topRadius);
+   self.plateBottomRightCap.frame = NSMakeRect(MAX(0.0, plateW - topRadius), 0.0, topRadius, topRadius);
+   NSView* detRoot = self.window.contentView;
+   const NSPoint blPt = [self.chromePlate convertPoint:NSMakePoint(2.0, 2.0) toView:detRoot];
+   const NSPoint brPt = [self.chromePlate convertPoint:NSMakePoint(MAX(2.0, plateW - 2.0), 2.0) toView:detRoot];
+   self.plateBottomLeftCap.fillColor = self.owner ? [self.owner shellColorAtRootPoint:blPt] : (self.window.backgroundColor ?: NSColor.windowBackgroundColor);
+   self.plateBottomRightCap.fillColor = self.owner ? [self.owner shellColorAtRootPoint:brPt] : (self.window.backgroundColor ?: NSColor.windowBackgroundColor);
+   [self.plateBottomLeftCap setNeedsDisplay:YES];
+   [self.plateBottomRightCap setNeedsDisplay:YES];
+  }
+ }
 
  // 5. Toolbar buttons & centered adaptive omnibox
  const BOOL sharesTrafficLights = !isFs && !showSidebar && !showStrip;
@@ -10916,6 +11600,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.pageContainer.layer.masksToBounds = NO;
  self.pageContainer.clipsToBounds = NO;
  [self.chromePlate addSubview:self.pageContainer];
+
+ self.plateBottomLeftCap = [[SlateCornerCapView alloc] initWithFrame:NSMakeRect(0, 0, kPlateRadius, kPlateRadius)];
+ self.plateBottomLeftCap.radius = kPlateRadius;
+ self.plateBottomLeftCap.isRightCorner = NO;
+ [self.chromePlate addSubview:self.plateBottomLeftCap];
+
+ self.plateBottomRightCap = [[SlateCornerCapView alloc] initWithFrame:NSMakeRect(0, 0, kPlateRadius, kPlateRadius)];
+ self.plateBottomRightCap.radius = kPlateRadius;
+ self.plateBottomRightCap.isRightCorner = YES;
+ [self.chromePlate addSubview:self.plateBottomRightCap];
 
  // Toolbar navigation buttons
  self.sidebarToggleButton = [self navigationButton:@"sidebar.left" description:@"Toggle Sidebar (⌘S)"
@@ -12063,6 +12757,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.accentId=prefs.accent.length ? prefs.accent : @"rose";
  self.accentHex=prefs.accentHex ?: @"";
  self.accentHex2=prefs.accentHex2 ?: @"";
+ self.accentHex3=prefs.accentHex3 ?: @"";
+ self.themeIntensity=prefs.themeIntensity;
+ self.themeWheel=prefs.themeWheel;
+ self.themeTexture=prefs.themeTexture;
  self.recentlyClosedTabs=[NSMutableArray array];
  self.graniteIntensity=prefs.graniteIntensity;
  self.themeMode=prefs.themeMode;
@@ -12671,6 +13369,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL startCollapsedOverlay=(self.verticalTabs && self.tabsCollapsed);
  self.plateLeading.active=!startCollapsedOverlay;
  self.plateFromRootLeading.active=startCollapsedOverlay;
+ self.toolbarHeight=[self.toolbar.heightAnchor constraintEqualToConstant:kToolbarHeight];
  [NSLayoutConstraint activateConstraints:@[
   self.plateFromTop,
   self.plateTrailing,
@@ -12690,8 +13389,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.toolbar.leadingAnchor constraintEqualToAnchor:self.stage.leadingAnchor],
   [self.toolbar.trailingAnchor constraintEqualToAnchor:self.stage.trailingAnchor],
   [self.toolbar.topAnchor constraintEqualToAnchor:self.stage.topAnchor],
-  [self.toolbar.heightAnchor constraintEqualToConstant:kToolbarHeight]
+  self.toolbarHeight
  ]];
+ SlateCornerCapView* blCap=[[SlateCornerCapView alloc] initWithFrame:NSMakeRect(0, 0, kPlateRadius, kPlateRadius)];
+ blCap.radius=kPlateRadius;
+ blCap.isRightCorner=NO;
+ blCap.hidden=YES;
+ [self.chromePlate addSubview:blCap];
+ self.plateBottomLeftCap=blCap;
+
+ SlateCornerCapView* brCap=[[SlateCornerCapView alloc] initWithFrame:NSMakeRect(0, 0, kPlateRadius, kPlateRadius)];
+ brCap.radius=kPlateRadius;
+ brCap.isRightCorner=YES;
+ brCap.hidden=YES;
+ [self.chromePlate addSubview:brCap];
+ self.plateBottomRightCap=brCap;
  self.toolbarGraniteView=[[SlateGraniteView alloc] initWithFrame:NSZeroRect];
  self.toolbarGraniteView.translatesAutoresizingMaskIntoConstraints=NO;
  self.toolbarGraniteView.wantsLayer=YES;
@@ -13199,9 +13911,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.chromeGradientLayer && !self.chromeGradientLayer.hidden) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.chromeGradientLayer.frame = self.window.contentView.bounds;
+  const NSRect rb = self.window.contentView.bounds;
+  self.chromeGradientLayer.frame = rb;
+  const auto [ex, ey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(rb), NSHeight(rb));
+  self.chromeGradientLayer.endPoint = CGPointMake(ex, ey);
+  if(self.chromeOverlayGradientLayer && !self.chromeOverlayGradientLayer.hidden) {
+   self.chromeOverlayGradientLayer.frame = rb;
+  }
   [CATransaction commit];
  }
+ [self syncPlateBottomCornerCaps];
  if(self.homeView && !self.homeView.hidden && self.homeBoard) {
   NSSize clip = self.homeView.bounds.size;
   if(clip.width > 8) {
@@ -13505,6 +14224,104 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.hideTabsMenuItem)
   self.hideTabsMenuItem.title=revealed ? @"Hide Tabs" : @"Show Tabs";
 }
+- (BOOL)splitChromeActive {
+ if(!workspace.visible_for(model.selected())) return NO;
+ const CGFloat w = self.stage ? NSWidth(self.stage.bounds) : (self.content ? NSWidth(self.content.bounds) : 1200.0);
+ return w >= 500.0 && !workspace.collapsed_for_width(w);
+}
+- (std::vector<slate::ThemeRGBA>)currentShellTonedColors:(BOOL)isDark isIncog:(BOOL)isIncog {
+ std::vector<slate::ThemeRGBA> out;
+ if(isIncog) {
+  out.push_back({0.115, 0.100, 0.175, 1.0});
+  return out;
+ }
+ NSString* effId = [self effectiveAccentId];
+ NSString* effHex = [self effectiveAccentHex];
+ NSString* effHex2 = [self effectiveAccentHex2];
+ NSString* effHex3 = [self effectiveAccentHex3];
+ const CGFloat intensity = [self effectiveThemeIntensity];
+ if([effId isEqualToString:@"custom"] && effHex.length) {
+  auto addHex = [&](NSString* h) {
+   if(!h.length) return;
+   slate::ThemeRGBA raw;
+   if(slate::ThemeGradientMath::parse_hex(h.UTF8String ?: "", raw)) {
+    out.push_back(slate::ThemeGradientMath::tone_color(raw, intensity, isDark));
+   }
+  };
+  addHex(effHex);
+  if(effHex2.length && ![effHex2 isEqualToString:effHex]) addHex(effHex2);
+  if(effHex3.length && ![effHex3 isEqualToString:effHex] && ![effHex3 isEqualToString:effHex2]) addHex(effHex3);
+ }
+ if(out.empty()) {
+  NSColor* c = [ChromeAccent(effId, effHex, isDark) colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  if(c) out.push_back({c.redComponent, c.greenComponent, c.blueComponent, 1.0});
+  else out.push_back({isDark ? 0.11 : 0.94, isDark ? 0.11 : 0.94, isDark ? 0.12 : 0.95, 1.0});
+ }
+ return out;
+}
+- (NSColor*)shellColorAtRootPoint:(NSPoint)rootPt {
+ NSView* root = self.window.contentView;
+ const auto* tab = model.find(model.selected());
+ const BOOL isIncog = tab && tab->incognito;
+ const BOOL isDark = isIncog ? YES : [self isDarkAppearance];
+ const auto toned = [self currentShellTonedColors:isDark isIncog:isIncog];
+ if(!root || NSWidth(root.bounds) < 1.0 || NSHeight(root.bounds) < 1.0 || toned.size() <= 1) {
+  const auto& c = toned.front();
+  return [NSColor colorWithSRGBRed:c.r green:c.g blue:c.b alpha:1.0];
+ }
+ const double w = NSWidth(root.bounds);
+ const double h = NSHeight(root.bounds);
+ const double topY = std::clamp(h - rootPt.y, 0.0, h);
+ const auto s = slate::ThemeGradientMath::sample_shell_at(std::clamp((double)rootPt.x, 0.0, w), topY, w, h, toned);
+ return [NSColor colorWithSRGBRed:s.r green:s.g blue:s.b alpha:1.0];
+}
+- (NSColor*)barColorForTab:(TabId)identifier {
+ const auto* tab = model.find(identifier);
+ const BOOL isIncog = tab && tab->incognito;
+ const BOOL isDark = isIncog ? YES : [self isDarkAppearance];
+ if(isIncog) return ColorSRGB(0.095, 0.084, 0.148);
+ auto it = runtimes.find(identifier);
+ if(tab && tab->url != "about:blank" && it != runtimes.end() && !it->second.theme_hex.empty()) {
+  NSColor* site = ColorFromHex(Text(it->second.theme_hex));
+  if(site) return site;
+ }
+ return isDark ? ColorSRGB(0.11, 0.11, 0.12) : ColorSRGB(0.97, 0.96, 0.95);
+}
+- (void)syncPlateBottomCornerCaps {
+ if(!self.chromePlate || !self.plateBottomLeftCap || !self.plateBottomRightCap) return;
+ const auto* tab = model.find(model.selected());
+ const BOOL home = tab && tab->url == "about:blank" && !workspace.visible_for(model.selected());
+ const BOOL splitChrome = [self splitChromeActive];
+ const BOOL showStrip = [self stripRevealed];
+ const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+ const CGFloat r = showStrip ? 0.0 : (isFs ? 8.0 : kPlateRadius);
+ const BOOL showCaps = !home && !splitChrome && (r > 0.5);
+ self.plateBottomLeftCap.hidden = !showCaps;
+ self.plateBottomRightCap.hidden = !showCaps;
+ if(!showCaps) return;
+ NSView* root = self.window.contentView;
+ const NSRect pb = self.chromePlate.bounds;
+ SlateCornerCapView* bl = (SlateCornerCapView*)self.plateBottomLeftCap;
+ SlateCornerCapView* br = (SlateCornerCapView*)self.plateBottomRightCap;
+ bl.radius = r;
+ br.radius = r;
+ bl.frame = NSMakeRect(0.0, 0.0, r, r);
+ br.frame = NSMakeRect(MAX(0.0, NSWidth(pb) - r), 0.0, r, r);
+ const NSPoint blInRoot = [self.chromePlate convertPoint:NSMakePoint(2.0, 2.0) toView:root];
+ const NSPoint brInRoot = [self.chromePlate convertPoint:NSMakePoint(MAX(2.0, NSWidth(pb) - 2.0), 2.0) toView:root];
+ bl.fillColor = [self shellColorAtRootPoint:blInRoot];
+ br.fillColor = [self shellColorAtRootPoint:brInRoot];
+ NSColor* border = [InkOn(self.barColor ?: NSColor.windowBackgroundColor) colorWithAlphaComponent:(ColorIsDark(self.barColor ?: NSColor.blackColor) ? 0.10 : 0.06)];
+ bl.borderColor = border;
+ br.borderColor = border;
+ [bl setNeedsDisplay:YES];
+ [br setNeedsDisplay:YES];
+ // Ensure corner caps always sit above self.stage so they cleanly round the bottom corners without clipping WKWebView.
+ if(self.chromePlate.subviews.lastObject != br) {
+  [self.chromePlate addSubview:bl positioned:NSWindowAbove relativeTo:self.stage];
+  [self.chromePlate addSubview:br positioned:NSWindowAbove relativeTo:bl];
+ }
+}
 - (void)applyPlateChrome {
  const auto* tab=model.find(model.selected());
  const BOOL isIncog=tab && tab->incognito;
@@ -13527,10 +14344,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSString* effAccentId = [self effectiveAccentId];
  NSString* effAccentHex = [self effectiveAccentHex];
  NSString* effAccentHex2 = [self effectiveAccentHex2];
- NSColor* fill=isIncog ? ColorSRGB(0.115,0.100,0.175) : ChromeAccent(effAccentId, effAccentHex, isDark);
+ NSString* effAccentHex3 = [self effectiveAccentHex3];
+ const CGFloat effIntensity = [self effectiveThemeIntensity];
+ const NSInteger effTexture = [self effectiveThemeTexture];
+ const auto toned = [self currentShellTonedColors:isDark isIncog:isIncog];
+ NSColor* fill = [NSColor colorWithSRGBRed:toned[0].r green:toned[0].g blue:toned[0].b alpha:1.0];
  NSColor* plate=isIncog ? ColorSRGB(0.088,0.078,0.138) : (isDark ? ColorSRGB(0.11,0.11,0.12) : ColorSRGB(0.97,0.96,0.95));
  NSColor* bar=plate;
- const BOOL home=tab && tab->url=="about:blank";
+ const BOOL splitChrome = [self splitChromeActive];
+ const BOOL home=tab && tab->url=="about:blank" && !splitChrome;
  auto it=runtimes.find(model.selected());
  NSColor* fillSrgb=[fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: fill;
  CGFloat fh=0, fs=0, fb=0, fa=1;
@@ -13552,18 +14374,39 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.barMuted=MutedInkOn(bar);
  }
  if(home) {
-  // Clean, solid canvas for the home screen (no vertical gradient); the Aurora renders softly on top.
   bar = isIncog ? ColorSRGB(0.072,0.064,0.112) : (pureExtreme ? fill : (isDark ? ColorSRGB(0.075,0.077,0.088) : ColorSRGB(0.980,0.980,0.976)));
   self.barInk=InkOn(bar);
   self.barMuted=MutedInkOn(bar);
  }
+
+ // Collapse the shared global toolbar & bookmarks bar during Split View so panes get full height + per-pane URL bars.
+ if(self.toolbarHeight) {
+  const CGFloat targetToolbarH = splitChrome ? 0.0 : kToolbarHeight;
+  if(fabs(self.toolbarHeight.constant - targetToolbarH) > 0.5) {
+   self.toolbarHeight.constant = targetToolbarH;
+  }
+  self.toolbar.hidden = splitChrome;
+ }
+ if(self.bookmarksBarHeight) {
+  const CGFloat targetBmH = (!splitChrome && self.showBookmarksBar) ? kBookmarksBarHeight : 0.0;
+  if(fabs(self.bookmarksBarHeight.constant - targetBmH) > 0.5) {
+   self.bookmarksBarHeight.constant = targetBmH;
+  }
+  self.bookmarksBar.hidden = (splitChrome || !self.showBookmarksBar);
+ }
+ const BOOL splitChromeChanged = (self.splitChromeActiveState != splitChrome);
+ self.splitChromeActiveState = splitChrome;
+
  const BOOL showStrip=[self stripRevealed];
  self.accentInk = ColorIsDark(fill) ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.95] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.92];
  self.accentMuted = ColorIsDark(fill) ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.60] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.58];
  const BOOL barChanged=!ColorsEqual(self.barColor, bar);
- static NSString* lastHex2 = @"";
- const BOOL hex2Changed = ![effAccentHex2 isEqualToString:lastHex2];
- lastHex2 = [effAccentHex2 copy];
+ static NSString* lastGradientSig = @"";
+ NSString* gradSig = [NSString stringWithFormat:@"%@|%@|%@|%.2f|%ld|%d",
+                      effAccentHex ?: @"", effAccentHex2 ?: @"", effAccentHex3 ?: @"",
+                      (double)effIntensity, (long)effTexture, splitChrome ? 1 : 0];
+ const BOOL gradChanged = ![gradSig isEqualToString:lastGradientSig];
+ lastGradientSig = gradSig;
  static BOOL lastHome = NO;
  const BOOL homeChanged = (home != lastHome);
  lastHome = home;
@@ -13581,19 +14424,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL darkChanged = (isDark != lastDark);
  lastDark = isDark;
  NSView* rootCheck = self.window.contentView;
- const BOOL wantsGradient = (!home && effAccentHex2.length > 0 && ![effAccentHex2 isEqualToString:effAccentHex]);
+ const BOOL wantsGradient = (toned.size() >= 2);
  const BOOL rootLayerDrifted = wantsGradient
   ? (!self.chromeGradientLayer || self.chromeGradientLayer.hidden || self.chromeGradientLayer.superlayer != rootCheck.layer || rootCheck.layer.sublayers.firstObject != self.chromeGradientLayer)
   : (!rootCheck.layer.backgroundColor || !CGColorEqualToColor(rootCheck.layer.backgroundColor, fill.CGColor));
- const BOOL fillChanged=!self.window.backgroundColor || !ColorsEqual(self.window.backgroundColor, fill) || hex2Changed || homeChanged || incogChanged || stripChanged || fsChanged || darkChanged || rootLayerDrifted;
+ const BOOL fillChanged=!self.window.backgroundColor || !ColorsEqual(self.window.backgroundColor, fill) || gradChanged || splitChromeChanged || homeChanged || incogChanged || stripChanged || fsChanged || darkChanged || rootLayerDrifted;
  self.barColor=bar;
- if(self.graniteIntensity<=0.005 || home) {
+ self.graniteView.textureKind = effTexture;
+ self.toolbarGraniteView.textureKind = effTexture;
+ if(self.graniteIntensity<=0.005) {
   self.graniteView.hidden=YES;
   self.toolbarGraniteView.hidden=YES;
  } else {
   self.graniteView.hidden=NO;
-  self.graniteView.alphaValue=MIN(1.0, self.graniteIntensity*0.45);
-  self.toolbarGraniteView.hidden=NO;
+  self.graniteView.alphaValue=MIN(1.0, self.graniteIntensity*0.52);
+  self.toolbarGraniteView.hidden=(home || splitChrome);
   self.toolbarGraniteView.alphaValue=MIN(1.0, self.graniteIntensity*0.35);
  }
  if(barChanged || fillChanged) {
@@ -13601,21 +14446,66 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [CATransaction setDisableActions:YES];
   NSView* root=self.window.contentView;
   root.wantsLayer=YES;
-  if(home) {
-   // Keep the accent on the outer shell and a clean, flat canvas inside the plate (Aurora renders on top).
-   [CATransaction begin];
-   [CATransaction setDisableActions:YES];
-   self.chromeGradientLayer.hidden = YES;
-   if(self.homePlateGradientLayer) self.homePlateGradientLayer.hidden = YES;
-   [CATransaction commit];
-   root.layer.backgroundColor = fill.CGColor;
-   self.window.backgroundColor = fill;
 
-   // The titlebar remains part of the colored shell; the toolbar sits seamlessly on the flat home canvas.
+  // Render shell background: 9-stop Oklab 45-degree gradient + optional 3rd-color top-down overlay.
+  if(wantsGradient) {
+   if(!self.chromeGradientLayer) {
+    self.chromeGradientLayer = [CAGradientLayer layer];
+    [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
+   } else if(self.chromeGradientLayer.superlayer != root.layer || root.layer.sublayers.firstObject != self.chromeGradientLayer) {
+    [self.chromeGradientLayer removeFromSuperlayer];
+    [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
+   }
+   const auto samples = slate::ThemeGradientMath::sample_oklab({toned[0], toned[1]}, slate::ThemeGradientMath::kSampleCount);
+   NSMutableArray* cgColors = [NSMutableArray arrayWithCapacity:samples.size()];
+   for(const auto& s : samples) {
+    [cgColors addObject:(id)[NSColor colorWithSRGBRed:s.r green:s.g blue:s.b alpha:1.0].CGColor];
+   }
+   const auto [ex, ey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(root.bounds), NSHeight(root.bounds));
+   self.chromeGradientLayer.hidden = NO;
+   self.chromeGradientLayer.frame = root.bounds;
+   self.chromeGradientLayer.startPoint = CGPointMake(0.0, 1.0);
+   self.chromeGradientLayer.endPoint = CGPointMake(ex, ey);
+   self.chromeGradientLayer.colors = cgColors;
+   self.chromeGradientLayer.locations = nil;
+
+   if(toned.size() >= 3) {
+    if(!self.chromeOverlayGradientLayer) {
+     self.chromeOverlayGradientLayer = [CAGradientLayer layer];
+     self.chromeOverlayGradientLayer.startPoint = CGPointMake(0.5, 1.0);
+     self.chromeOverlayGradientLayer.endPoint = CGPointMake(0.5, 0.0);
+     [root.layer insertSublayer:self.chromeOverlayGradientLayer above:self.chromeGradientLayer];
+    } else if(self.chromeOverlayGradientLayer.superlayer != root.layer) {
+     [self.chromeOverlayGradientLayer removeFromSuperlayer];
+     [root.layer insertSublayer:self.chromeOverlayGradientLayer above:self.chromeGradientLayer];
+    }
+    const auto& ov = toned[2];
+    NSMutableArray* ovColors = [NSMutableArray arrayWithCapacity:slate::ThemeGradientMath::kSampleCount];
+    for(int i = 0; i < slate::ThemeGradientMath::kSampleCount; ++i) {
+     const double t = (double)i / (double)(slate::ThemeGradientMath::kSampleCount - 1);
+     const double a = slate::ThemeGradientMath::overlay_opacity(t);
+     [ovColors addObject:(id)[NSColor colorWithSRGBRed:ov.r green:ov.g blue:ov.b alpha:a].CGColor];
+    }
+    self.chromeOverlayGradientLayer.hidden = NO;
+    self.chromeOverlayGradientLayer.frame = root.bounds;
+    self.chromeOverlayGradientLayer.colors = ovColors;
+   } else if(self.chromeOverlayGradientLayer) {
+    self.chromeOverlayGradientLayer.hidden = YES;
+   }
+   root.layer.backgroundColor = NSColor.clearColor.CGColor;
+  } else {
+   if(self.chromeGradientLayer) self.chromeGradientLayer.hidden = YES;
+   if(self.chromeOverlayGradientLayer) self.chromeOverlayGradientLayer.hidden = YES;
+   root.layer.backgroundColor = fill.CGColor;
+  }
+  self.window.backgroundColor = fill;
+
+  if(home) {
+   if(self.homePlateGradientLayer) self.homePlateGradientLayer.hidden = YES;
    const BOOL peekingOverlay = (self.verticalTabs && self.tabsCollapsed && (self.sidebarPeeking || self.sidebarHidingPeek));
    self.sidebar.layer.backgroundColor = peekingOverlay ? fill.CGColor : NSColor.clearColor.CGColor;
    self.titlebar.wantsLayer = YES;
-   self.titlebar.layer.backgroundColor = fill.CGColor;
+   self.titlebar.layer.backgroundColor = wantsGradient ? NSColor.clearColor.CGColor : fill.CGColor;
    self.toolbar.wantsLayer = YES;
    self.toolbar.layer.backgroundColor = NSColor.clearColor.CGColor;
    self.toolbar.layer.cornerRadius = 0;
@@ -13627,7 +14517,6 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    if(!self.chromePlate.layer) self.chromePlate.wantsLayer = YES;
    self.chromePlate.layer.masksToBounds = NO;
    self.chromePlate.layer.shadowOpacity = 0;
-   const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
    const CGFloat fsRadius = 8.0;
    if(!self.stage.layer) self.stage.wantsLayer = YES;
    if(@available(macOS 11.0, *)) {
@@ -13662,42 +14551,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.bookmarksBar.layer.backgroundColor = NSColor.clearColor.CGColor;
   } else {
    if(self.homePlateGradientLayer) self.homePlateGradientLayer.hidden = YES;
-   // Both tab layouts use the same inset browser plate and page-colored chrome.
-   NSColor* rawFill2 = (effAccentHex2.length > 0) ? ColorFromHex(effAccentHex2) : nil;
-   NSColor* fill2 = rawFill2 ? AdaptedCustomAccent(rawFill2, isDark) : fill;
-   if(effAccentHex2.length > 0 && ![effAccentHex2 isEqualToString:effAccentHex]) {
-    if(!self.chromeGradientLayer) {
-     self.chromeGradientLayer = [CAGradientLayer layer];
-     self.chromeGradientLayer.startPoint = CGPointMake(0.0, 0.0);
-     self.chromeGradientLayer.endPoint = CGPointMake(1.0, 1.0);
-     [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
-    } else if(self.chromeGradientLayer.superlayer != root.layer || root.layer.sublayers.firstObject != self.chromeGradientLayer) {
-     [self.chromeGradientLayer removeFromSuperlayer];
-     [root.layer insertSublayer:self.chromeGradientLayer atIndex:0];
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.chromeGradientLayer.hidden = NO;
-    self.chromeGradientLayer.frame = root.bounds;
-    self.chromeGradientLayer.colors = @[ (id)fill2.CGColor, (id)fill.CGColor ];
-    self.chromeGradientLayer.locations = nil;
-    [CATransaction commit];
-    root.layer.backgroundColor = NSColor.clearColor.CGColor;
-   } else {
-    if(self.chromeGradientLayer) {
-     self.chromeGradientLayer.hidden = YES;
-    }
-    root.layer.backgroundColor = fill.CGColor;
-   }
-   self.window.backgroundColor = fill;
-
    const BOOL peekingOverlay = (self.verticalTabs && self.tabsCollapsed && (self.sidebarPeeking || self.sidebarHidingPeek));
    self.sidebar.layer.backgroundColor = peekingOverlay ? fill.CGColor : NSColor.clearColor.CGColor;
    self.titlebar.wantsLayer = YES;
-   self.titlebar.layer.backgroundColor = showStrip ? fill.CGColor : bar.CGColor;
+   self.titlebar.layer.backgroundColor = showStrip ? (wantsGradient ? NSColor.clearColor.CGColor : fill.CGColor) : bar.CGColor;
    self.toolbar.wantsLayer = YES;
    self.toolbar.layer.backgroundColor = bar.CGColor;
-   const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
    const CGFloat fsRadius = 8.0;
    const CGFloat topRadius = showStrip ? 0.0 : (isFs ? fsRadius : kPlateRadius);
    if(@available(macOS 11.0, *)) {
@@ -13708,12 +14567,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.toolbar.layer.masksToBounds = (topRadius > 0.0);
 
    // Keep ALL shadow & rounded-corner masking off WKWebView ancestors (chromePlate/stage/content/host).
-   // On Apple Silicon macOS WindowServer, placing shadowOpacity (without shadowPath) or a continuous
-   // rounded masksToBounds layer around a remote CALayerHost / AVSampleBufferDisplayLayer video surface
-   // triggers Direct-to-Display hardware overlay promotion thrashing (visible video flickering).
-   // The childless sibling plateShadowView renders the plate drop shadow & hairline behind chromePlate.
+   // The childless sibling plateShadowView renders the full 4-corner drop shadow & hairline behind chromePlate,
+   // while tiny SlateCornerCapViews cleanly curve the bottom corners without touching WKWebView layers.
    if(self.plateShadowView) {
-    const BOOL showShadow = !(showStrip || isFs);
+    const BOOL showShadow = !(showStrip || isFs || splitChrome);
     self.plateShadowView.hidden = !showShadow;
     if(showShadow) {
      ((SlatePlateShadowView*)self.plateShadowView).shadowCornerRadius = topRadius;
@@ -13722,7 +14579,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      }
      self.plateShadowView.layer.backgroundColor = bar.CGColor;
      self.plateShadowView.layer.cornerRadius = topRadius;
-     self.plateShadowView.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+     self.plateShadowView.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
      self.plateShadowView.layer.borderWidth = 1.0;
      self.plateShadowView.layer.borderColor = [InkOn(bar) colorWithAlphaComponent:ColorIsDark(bar)?0.10:0.06].CGColor;
      self.plateShadowView.layer.shadowColor = NSColor.blackColor.CGColor;
@@ -13743,7 +14600,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.stage.layer.masksToBounds = NO;
    self.stage.layer.backgroundColor = NSColor.clearColor.CGColor;
    self.stage.layer.borderWidth = 0;
-   self.content.layer.backgroundColor = bar.CGColor;
+   self.content.layer.backgroundColor = splitChrome ? NSColor.clearColor.CGColor : bar.CGColor;
    self.content.layer.cornerRadius = 0;
    self.content.layer.masksToBounds = NO;
    self.content.clipsToBounds = NO;
@@ -13771,6 +14628,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    }
   }
   [CATransaction commit];
+ }
+ [self syncPlateBottomCornerCaps];
+ if(splitChromeChanged) {
+  [self.window.contentView layoutSubtreeIfNeeded];
+  [self syncPageGeometry];
  }
  [self syncBookmarksBarAppearance];
  if([self stripRevealed]) [self paintTabStripAnimated:NO];
@@ -13807,7 +14669,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   if(barChanged || fillChanged) self.homeSignature=nil;
   [self rebuildHome];
  }
- if(fillChanged || darkChanged || hex2Changed) {
+ if(fillChanged || darkChanged || gradChanged) {
   for(SlateDetachedTabWindow* detached in [NSSet setWithArray:self.detachedTabs.allValues]) {
    [detached refresh];
   }
@@ -13966,6 +14828,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   @"accent":self.accentId ?: @"rose",
   @"show_bookmarks_bar":@(self.showBookmarksBar),
   @"granite_intensity":@(self.graniteIntensity),
+  @"theme_intensity":@(self.themeIntensity),
+  @"theme_wheel":@(self.themeWheel),
+  @"theme_texture":@(self.themeTexture),
   @"theme_mode":@(self.themeMode),
   @"pages_120hz":@(self.pages120Hz),
   @"tab_style":@(self.tabStyle),
@@ -13977,6 +14842,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }];
  if(self.accentHex.length) root[@"accent_hex"]=self.accentHex;
  if(self.accentHex2.length) root[@"accent_hex2"]=self.accentHex2;
+ if(self.accentHex3.length) root[@"accent_hex3"]=self.accentHex3;
  NSData* data=[NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingPrettyPrinted error:nil];
  [[NSFileManager defaultManager] createDirectoryAtPath:DataDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
  [data writeToFile:PrefsPath() options:NSDataWritingAtomic error:nil];
@@ -14220,6 +15086,36 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  return self.accentHex2 ?: @"";
 }
+- (NSString*)effectiveAccentHex3 {
+ if(self.spacesManager && !self.spacesManager.spacesFollowAppearance) {
+  SlateSpace* cur = self.spacesManager.currentSpace;
+  if(cur && cur.accentId.length) {
+   return [cur.accentId isEqualToString:@"custom"] ? (cur.accentHex3 ?: @"") : @"";
+  }
+ }
+ return self.accentHex3 ?: @"";
+}
+- (CGFloat)effectiveThemeIntensity {
+ if(self.spacesManager && !self.spacesManager.spacesFollowAppearance) {
+  SlateSpace* cur = self.spacesManager.currentSpace;
+  if(cur && cur.accentId.length) return cur.themeIntensity;
+ }
+ return self.themeIntensity;
+}
+- (NSInteger)effectiveThemeWheel {
+ if(self.spacesManager && !self.spacesManager.spacesFollowAppearance) {
+  SlateSpace* cur = self.spacesManager.currentSpace;
+  if(cur && cur.accentId.length) return cur.themeWheel;
+ }
+ return self.themeWheel;
+}
+- (NSInteger)effectiveThemeTexture {
+ if(self.spacesManager && !self.spacesManager.spacesFollowAppearance) {
+  SlateSpace* cur = self.spacesManager.currentSpace;
+  if(cur && cur.accentId.length) return cur.themeTexture;
+ }
+ return self.themeTexture;
+}
 - (void)syncCurrentSpaceAccentFromGlobal {
  if(!self.spacesManager || self.spacesManager.spacesFollowAppearance) return;
  SlateSpace* cur = self.spacesManager.currentSpace;
@@ -14227,20 +15123,58 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self.spacesManager setSpaceAccent:cur.identifier
                            accentId:self.accentId ?: @"graphite"
                                 hex:self.accentHex ?: @""
-                               hex2:self.accentHex2 ?: @""];
+                               hex2:self.accentHex2 ?: @""
+                               hex3:self.accentHex3 ?: @""
+                          intensity:self.themeIntensity
+                              wheel:self.themeWheel
+                            texture:self.themeTexture];
 }
 - (void)setAccent:(id)sender {
  NSString* ident=[sender isKindOfClass:NSMenuItem.class] ? ((NSMenuItem*)sender).representedObject : nil;
  if(![ident isKindOfClass:NSString.class] || !ident.length) return;
  self.accentId=ident;
- if(![ident isEqualToString:@"custom"]) { self.accentHex=@""; self.accentHex2=@""; }
+ if(![ident isEqualToString:@"custom"]) { self.accentHex=@""; self.accentHex2=@""; self.accentHex3=@""; }
  [self syncCurrentSpaceAccentFromGlobal];
  [self persistUiPrefs];
  [self applyPlateChrome];
  [self rebuildAccentMenu];
 }
+- (void)showThemeEditor:(id)sender {
+ (void)sender;
+ [[SlateThemePanel sharedPanel] showForSlateDelegate:self];
+}
 - (void)chooseCustomAccent:(id)sender {
- [[SlateSettingsPanel sharedPanel] showForSlateDelegate:self selectedPage:@"appearance"];
+ [self showThemeEditor:sender];
+}
+- (void)goBackForTab:(TabId)identifier {
+ if(!identifier) return;
+ auto it = runtimes.find(identifier);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->back();
+}
+- (void)goForwardForTab:(TabId)identifier {
+ if(!identifier) return;
+ auto it = runtimes.find(identifier);
+ if(it != runtimes.end() && it->second.engine) it->second.engine->forward();
+}
+- (void)reloadForTab:(TabId)identifier {
+ if(!identifier) return;
+ auto it = runtimes.find(identifier);
+ if(it != runtimes.end() && it->second.engine) {
+  if(it->second.loading) it->second.engine->stop();
+  else it->second.engine->reload();
+ }
+}
+- (void)navigateTab:(TabId)identifier toInput:(NSString*)input {
+ if(self.quitting || !identifier || !input.length) return;
+ const auto target = ResolveSearchAddress(input.UTF8String ?: "");
+ if(target.url.empty()) return;
+ model.update(identifier, target.url, {});
+ [self activateTab:identifier];
+ if(auto it = runtimes.find(identifier); it != runtimes.end() && it->second.engine) {
+  it->second.engine->navigate(target.url);
+ }
+ [self refresh];
+ [self scheduleSave];
 }
 - (void)customAccentChanged:(NSColorPanel*)panel {
  if(!panel || !panel.isVisible) return;
@@ -15065,6 +15999,10 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   cItem.image = AccentSwatch(swatchCol);
   cItem.state = [target.accentId isEqualToString:aid] ? NSControlStateValueOn : NSControlStateValueOff;
  }
+ NSMenuItem* editTheme = [menu addItemWithTitle:@"Edit Theme Color…" action:@selector(showThemeEditor:) keyEquivalent:@""];
+ editTheme.target = self;
+ if(@available(macOS 11.0, *)) editTheme.image = SlateCachedSymbol(@"paintpalette", nil, 12.0, NSFontWeightMedium);
+
  NSMenuItem* colorItem = [menu addItemWithTitle:@"Accent" action:nil keyEquivalent:@""];
  colorItem.submenu = colorSub;
 
@@ -16377,6 +17315,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSMutableArray<CALayer*>* shadows=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  NSMutableArray<NSTextField*>* hostPills=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  NSMutableArray<SlateSplitPaneBar*>* paneBars=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
+ NSMutableArray<NSArray<NSView*>*>* paneCaps=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  for(size_t i=0;i<slate::WorkspaceLayout::kMaxPanes;++i) {
   CALayer* shadow=[CALayer layer];
   shadow.hidden=YES;
@@ -16405,16 +17344,25 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.content addSubview:pill];
   [hostPills addObject:pill];
 
-  SlateSplitPaneBar* bar=[[SlateSplitPaneBar alloc] initWithFrame:NSMakeRect(0, 0, 54, 24)];
+  SlateSplitPaneBar* bar=[[SlateSplitPaneBar alloc] initWithFrame:NSMakeRect(0, 0, 240, kSplitPaneBarHeight)];
   bar.owner=self;
   bar.hidden=YES;
   [self.content addSubview:bar];
   [paneBars addObject:bar];
+
+  SlateCornerCapView* pbl=[[SlateCornerCapView alloc] initWithFrame:NSMakeRect(0, 0, 12, 12)];
+  pbl.radius=12.0; pbl.isRightCorner=NO; pbl.hidden=YES;
+  [self.content addSubview:pbl];
+  SlateCornerCapView* pbr=[[SlateCornerCapView alloc] initWithFrame:NSMakeRect(0, 0, 12, 12)];
+  pbr.radius=12.0; pbr.isRightCorner=YES; pbr.hidden=YES;
+  [self.content addSubview:pbr];
+  [paneCaps addObject:@[pbl, pbr]];
  }
  self.splitPanes=panes;
  self.splitPaneShadows=shadows;
  self.splitHostPills=hostPills;
  self.splitPaneBars=paneBars;
+ self.splitPaneCornerCaps=paneCaps;
  self.splitLeftPane=panes[0];
  self.splitRightPane=panes[1];
  self.splitHoveredPaneIndex=-1;
@@ -16574,9 +17522,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL narrowCollapse=isSplit && workspace.collapsed_for_width(NSWidth(fill));
  const TabId selected=model.selected();
  const CGFloat gutter=9.0;
- const CGFloat inset=6.0;
+ const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+ const CGFloat paneRadius = isFs ? 8.0 : 12.0;
+ const CGFloat inset = 0.0; // chromePlate already provides the outer kPlateInset window frame!
  NSColor* accentOuter=SplitAccentBorderColor(self.accentId, self.accentHex, dark);
- NSColor* inactiveHairline=[NSColor.labelColor colorWithAlphaComponent:dark ? 0.16 : 0.12];
+ const BOOL splitChrome = isSplit && !narrowCollapse && NSWidth(fill) >= 500.0;
+ if(splitChrome != self.splitChromeActiveState) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+   if(!self.quitting) [self applyPlateChrome];
+  });
+ }
 
  const CGFloat availW=MAX(0.0, NSWidth(fill) - 2.0*inset);
  const CGFloat availH=MAX(0.0, NSHeight(fill) - 2.0*inset);
@@ -16604,6 +17559,23 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   }
  }
 
+ // Determine which pane is the top-left leading pane (for sidebar toggle & traffic light clearance).
+ NSInteger leadingPaneIdx = -1;
+ if(splitChrome && paneCount >= 2) {
+  CGFloat bestScore = 1e9;
+  for(size_t i = 0; i < paneCount; ++i) {
+   const NSRect r = paneRects[i];
+   if(NSWidth(r) < 1.0) continue;
+   const CGFloat topDist = fabs(NSMaxY(fill) - NSMaxY(r));
+   const CGFloat score = NSMinX(r) + topDist * 4.0;
+   if(score < bestScore) { bestScore = score; leadingPaneIdx = (NSInteger)i; }
+  }
+ }
+ const BOOL showSidebarBtnInLeading = (self.verticalTabs && self.tabsCollapsed);
+ const BOOL needsTrafficClearance = (!self.verticalTabs && self.tabsCollapsed) || (isFs && ![self sidebarRevealed]);
+ const CGFloat trafficClearance = needsTrafficClearance ? 68.0 : 0.0;
+ NSView* rootView = self.window.contentView;
+
  NSRect focusedRect=fill;
  NSRect blankPaneRect=fill;
  TabId blankPaneTab=0;
@@ -16613,50 +17585,76 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   CALayer* shadow=self.splitPaneShadows[i];
   NSTextField* pill=self.splitHostPills[i];
   SlateSplitPaneBar* bar=(i < self.splitPaneBars.count) ? self.splitPaneBars[i] : nil;
+  NSArray<NSView*>* caps=(i < self.splitPaneCornerCaps.count) ? self.splitPaneCornerCaps[i] : nil;
   const BOOL showPane=isSplit && i < paneCount && (!narrowCollapse || activeTabs[i]==selected);
   pane.hidden=!showPane;
-  // Never place shadow layers or rounded masks on WKWebView containers: macOS WindowServer
-  // forces offscreen compositing on remote CALayerHost video surfaces when masked, causing video glitches.
   shadow.hidden=YES;
+  pill.hidden=YES;
   if(showPane) {
-   const NSRect r=paneRects[i];
-   if(!NSEqualRects(pane.frame, r)) pane.frame=r;
+   const NSRect fullPaneR=paneRects[i];
+   const CGFloat barH = (splitChrome && NSHeight(fullPaneR) >= 90.0) ? kSplitPaneBarHeight : 0.0;
+   const NSRect webR = NSMakeRect(NSMinX(fullPaneR), NSMinY(fullPaneR),
+                                  NSWidth(fullPaneR), MAX(0.0, NSHeight(fullPaneR) - barH));
+   if(!NSEqualRects(pane.frame, webR)) pane.frame=webR;
    if(pane.layer.cornerRadius != 0) pane.layer.cornerRadius=0;
    if(pane.layer.borderWidth != 0) pane.layer.borderWidth=0;
    const TabId tid=activeTabs[i];
-   if(tid==selected) focusedRect=r;
+   if(tid==selected) focusedRect=fullPaneR;
    const auto* t=model.find(tid);
-   if(t && t->url=="about:blank" && !foundBlankPane) { blankPaneRect=r; blankPaneTab=tid; foundBlankPane=YES; }
+   NSColor* paneBarColor = [self barColorForTab:tid];
+   if(t && t->url=="about:blank") {
+    pane.layer.backgroundColor = (dark ? ColorSRGB(0.10, 0.10, 0.11) : ColorSRGB(0.96, 0.96, 0.95)).CGColor;
+    if(!foundBlankPane) { blankPaneRect=webR; blankPaneTab=tid; foundBlankPane=YES; }
+   } else {
+    pane.layer.backgroundColor = paneBarColor.CGColor;
+   }
    if(bar) {
-    if(!narrowCollapse && NSWidth(r) >= 96.0 && NSHeight(r) >= 64.0) {
+    if(barH > 0.5) {
      bar.hidden=NO;
-     bar.frame=NSMakeRect(round(NSMaxX(r) - 62.0), round(NSMaxY(r) - 32.0), 54.0, 24.0);
-     [bar configureForTab:tid verticalSplit:isVerticalSplit focused:(tid == selected) dark:dark];
+     bar.frame=NSMakeRect(NSMinX(fullPaneR), NSMaxY(fullPaneR) - barH, NSWidth(fullPaneR), barH);
+     auto rtIt = runtimes.find(tid);
+     const BOOL canBack = (rtIt != runtimes.end() && rtIt->second.back);
+     const BOOL canFwd  = (rtIt != runtimes.end() && rtIt->second.forward);
+     const BOOL loading = (rtIt != runtimes.end() && rtIt->second.loading);
+     const BOOL isLeading = ((NSInteger)i == leadingPaneIdx);
+     [bar configureForTab:tid
+                      url:(t ? Text(t->url) : @"")
+                  canBack:canBack
+               canForward:canFwd
+                  loading:loading
+            verticalSplit:isVerticalSplit
+                  focused:(tid == selected)
+                 barColor:paneBarColor
+        showSidebarToggle:(isLeading && showSidebarBtnInLeading)
+         leadingClearance:(isLeading ? trafficClearance : 0.0)
+             cornerRadius:paneRadius];
     } else {
      bar.hidden=YES;
     }
    }
-   // Unfocused pane hover host pill (positioned left of pane bar so they never overlap).
-   const BOOL showPill=!narrowCollapse && tid!=selected && self.splitHoveredPaneIndex==(NSInteger)i && t && t->url!="about:blank";
-   if(showPill) {
-    NSURL* u=[NSURL URLWithString:Text(t->url)];
-    NSString* host=u.host ?: @"";
-    if([host hasPrefix:@"www."]) host=[host substringFromIndex:4];
-    if(host.length) {
-     pill.stringValue=host;
-     pill.textColor=NSColor.secondaryLabelColor;
-     pill.layer.backgroundColor=[(dark ? [NSColor colorWithCalibratedWhite:0.14 alpha:0.92] : [NSColor colorWithCalibratedWhite:0.98 alpha:0.94]) CGColor];
-     pill.layer.borderColor=inactiveHairline.CGColor;
-     const CGFloat pw=MIN(MAX(0, NSWidth(r)-86), MAX(64, [host sizeWithAttributes:@{NSFontAttributeName:pill.font}].width + 22));
-     pill.frame=NSMakeRect(NSMaxX(r)-pw-68, NSMaxY(r)-31, pw, 22);
-     pill.hidden=(pw < 40);
-    } else { pill.hidden=YES; }
-   } else {
-    pill.hidden=YES;
+   if(caps.count == 2) {
+    SlateCornerCapView* pbl = (SlateCornerCapView*)caps[0];
+    SlateCornerCapView* pbr = (SlateCornerCapView*)caps[1];
+    const BOOL showPaneCaps = splitChrome && paneRadius > 0.5 && NSWidth(fullPaneR) > paneRadius * 2.0;
+    pbl.hidden = !showPaneCaps;
+    pbr.hidden = !showPaneCaps;
+    if(showPaneCaps) {
+     pbl.radius = paneRadius; pbr.radius = paneRadius;
+     pbl.frame = NSMakeRect(NSMinX(fullPaneR), NSMinY(fullPaneR), paneRadius, paneRadius);
+     pbr.frame = NSMakeRect(NSMaxX(fullPaneR) - paneRadius, NSMinY(fullPaneR), paneRadius, paneRadius);
+     const NSPoint blRoot = [self.content convertPoint:NSMakePoint(NSMinX(fullPaneR) + 2.0, NSMinY(fullPaneR) + 2.0) toView:rootView];
+     const NSPoint brRoot = [self.content convertPoint:NSMakePoint(NSMaxX(fullPaneR) - 2.0, NSMinY(fullPaneR) + 2.0) toView:rootView];
+     pbl.fillColor = [self shellColorAtRootPoint:blRoot];
+     pbr.fillColor = [self shellColorAtRootPoint:brRoot];
+     pbl.borderColor = nil;
+     pbr.borderColor = nil;
+     [pbl setNeedsDisplay:YES];
+     [pbr setNeedsDisplay:YES];
+    }
    }
   } else {
-   pill.hidden=YES;
    if(bar) bar.hidden=YES;
+   for(NSView* cap in caps) cap.hidden=YES;
   }
  }
 
@@ -16725,17 +17723,19 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.splitFocusRing) {
   self.splitFocusRing.hidden=!isSplit || narrowCollapse;
   if(isSplit && !narrowCollapse) {
-   const NSRect outerRing=NSInsetRect(focusedRect, -2, -2);
+   const NSRect outerRing=NSInsetRect(focusedRect, -2.5, -2.5);
    if(!NSEqualRects(self.splitFocusRing.frame, outerRing)) self.splitFocusRing.frame=outerRing;
-   self.splitFocusRing.layer.cornerRadius=3;
+   if(@available(macOS 11.0, *)) self.splitFocusRing.layer.cornerCurve = kCACornerCurveContinuous;
+   self.splitFocusRing.layer.cornerRadius=paneRadius + 2.5;
    self.splitFocusRing.layer.borderWidth=2.0;
-   self.splitFocusRing.layer.borderColor=accentOuter.CGColor;
+   self.splitFocusRing.layer.borderColor=[accentOuter colorWithAlphaComponent:0.85].CGColor;
   }
  }
  if(self.splitOverlay && !NSEqualRects(self.splitOverlay.frame, fill)) {
   self.splitOverlay.frame=fill;
   [self layoutSplitOverlay];
  }
+ [self syncPlateBottomCornerCaps];
  [CATransaction commit];
  [NSAnimationContext endGrouping];
  self.syncingGeometry=NO;
@@ -16754,9 +17754,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.chromeGradientLayer && !self.chromeGradientLayer.hidden) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.chromeGradientLayer.frame = self.window.contentView.bounds;
+  const NSRect rb = self.window.contentView.bounds;
+  self.chromeGradientLayer.frame = rb;
+  const auto [ex, ey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(rb), NSHeight(rb));
+  self.chromeGradientLayer.endPoint = CGPointMake(ex, ey);
+  if(self.chromeOverlayGradientLayer && !self.chromeOverlayGradientLayer.hidden) {
+   self.chromeOverlayGradientLayer.frame = rb;
+  }
   [CATransaction commit];
  }
+ [self syncPlateBottomCornerCaps];
  if(self.homePlateGradientLayer && !self.homePlateGradientLayer.hidden) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -19481,6 +20488,11 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  for(NSView* bar in self.splitPaneBars) {
   if([order containsObject:bar]) { [order removeObjectIdenticalTo:bar]; [order addObject:bar]; }
  }
+ for(NSArray<NSView*>* pairCaps in self.splitPaneCornerCaps) {
+  for(NSView* cap in pairCaps) {
+   if([order containsObject:cap]) { [order removeObjectIdenticalTo:cap]; [order addObject:cap]; }
+  }
+ }
  for(NSView* pill in self.splitHostPills) {
   if([order containsObject:pill]) { [order removeObjectIdenticalTo:pill]; [order addObject:pill]; }
  }
@@ -20891,6 +21903,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    if(it->second.theme_hex==hex) return;
    it->second.theme_hex=std::move(hex);
    if(identifier==model.selected()) [weakSelf applyPlateChrome];
+   if(weakSelf && [weakSelf tabInVisibleSplit:identifier]) [weakSelf syncPageGeometry];
    SlateDetachedTabWindow* det=weakSelf.detachedTabs[@(identifier)];
    if(det && det.tabId==identifier) [det refresh];
   };
@@ -20901,6 +21914,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   events.navigation_changed=[weakSelf,identifier](bool back,bool forward) {
    if(auto it=runtimes.find(identifier);it!=runtimes.end()) { it->second.back=back; it->second.forward=forward; }
    if(identifier==model.selected()) [weakSelf updateNavChrome];
+   if(weakSelf && [weakSelf tabInVisibleSplit:identifier]) [weakSelf syncPageGeometry];
    SlateDetachedTabWindow* det=weakSelf.detachedTabs[@(identifier)];
    if(det && det.tabId==identifier) [det refresh];
   };
@@ -24260,6 +25274,15 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 - (void)focusAddress:(id)sender {
  self.summoning=NO; self.summonCycling=NO;
  if(SlateDetachedTabWindow* window=[self activeDetachedWindow]) { [window focusAddress]; return; }
+ if([self splitChromeActive]) {
+  const TabId sel = model.selected();
+  for(SlateSplitPaneBar* bar in self.splitPaneBars) {
+   if(!bar.hidden && bar.tabId == sel) {
+    [bar focusUrlField];
+    return;
+   }
+  }
+ }
  const auto* tab=model.find(model.selected());
  NSTextField* homeField=[self homeSearchField];
  // On the new tab page, always focus the center Omnibox directly

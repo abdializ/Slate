@@ -124,6 +124,11 @@ target_compile_options(security_tests PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fob
  target_link_libraries(download_manager_tests PRIVATE "-framework Foundation" "-framework AppKit" "-framework WebKit" "-framework UniformTypeIdentifiers")
  add_test(NAME download_lifecycle_security COMMAND download_manager_tests)
 
+ add_executable(theme_gradient_tests tests/theme_gradient_tests.cc)
+ target_compile_options(theme_gradient_tests PRIVATE -UNDEBUG)
+ target_include_directories(theme_gradient_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ add_test(NAME theme_gradient COMMAND theme_gradient_tests)
+
 endif()
 option(SLATE_BUILD_APP "Build the macOS app" ON)
 if(NOT SLATE_BUILD_APP)

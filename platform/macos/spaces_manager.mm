@@ -40,6 +40,10 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
         _accentId = @"graphite";
         _accentHex = @"";
         _accentHex2 = @"";
+        _accentHex3 = @"";
+        _themeIntensity = 0.85;
+        _themeWheel = 0;
+        _themeTexture = 0;
         _icon = @"briefcase";
         _iconEmoji = nil;
         _iconImageData = nil;
@@ -152,6 +156,10 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     if (self.accentId.length) dict[@"accentId"] = self.accentId;
     if (self.accentHex.length) dict[@"accentHex"] = self.accentHex;
     if (self.accentHex2.length) dict[@"accentHex2"] = self.accentHex2;
+    if (self.accentHex3.length) dict[@"accentHex3"] = self.accentHex3;
+    dict[@"themeIntensity"] = @(self.themeIntensity);
+    dict[@"themeWheel"] = @(self.themeWheel);
+    dict[@"themeTexture"] = @(self.themeTexture);
     if (self.icon.length) dict[@"icon"] = self.icon;
     if (self.iconEmoji.length) dict[@"iconEmoji"] = self.iconEmoji;
     if (self.iconImageData.length) dict[@"iconImage"] = [self.iconImageData base64EncodedStringWithOptions:0];
@@ -185,6 +193,18 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     }
     if ([dict[@"accentHex2"] isKindOfClass:NSString.class]) {
         space.accentHex2 = dict[@"accentHex2"];
+    }
+    if ([dict[@"accentHex3"] isKindOfClass:NSString.class]) {
+        space.accentHex3 = dict[@"accentHex3"];
+    }
+    if ([dict[@"themeIntensity"] isKindOfClass:NSNumber.class]) {
+        space.themeIntensity = [dict[@"themeIntensity"] doubleValue];
+    }
+    if ([dict[@"themeWheel"] isKindOfClass:NSNumber.class]) {
+        space.themeWheel = [dict[@"themeWheel"] integerValue];
+    }
+    if ([dict[@"themeTexture"] isKindOfClass:NSNumber.class]) {
+        space.themeTexture = [dict[@"themeTexture"] integerValue];
     }
     if ([dict[@"icon"] isKindOfClass:NSString.class]) {
         space.icon = dict[@"icon"];
@@ -578,9 +598,27 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
 - (void)setSpaceAccent:(NSString*)identifier accentId:(NSString*)accentId hex:(NSString*)hex hex2:(NSString*)hex2 {
     SlateSpace* s = [self spaceForIdentifier:identifier];
     if (!s || !accentId.length) return;
+    [self setSpaceAccent:identifier accentId:accentId hex:hex hex2:hex2 hex3:@""
+               intensity:s.themeIntensity wheel:s.themeWheel texture:s.themeTexture];
+}
+
+- (void)setSpaceAccent:(NSString*)identifier
+              accentId:(NSString*)accentId
+                   hex:(NSString*)hex
+                  hex2:(NSString*)hex2
+                  hex3:(NSString*)hex3
+             intensity:(CGFloat)intensity
+                 wheel:(NSInteger)wheel
+               texture:(NSInteger)texture {
+    SlateSpace* s = [self spaceForIdentifier:identifier];
+    if (!s || !accentId.length) return;
     s.accentId = accentId;
     s.accentHex = hex ?: @"";
     s.accentHex2 = hex2 ?: @"";
+    s.accentHex3 = hex3 ?: @"";
+    s.themeIntensity = MIN(1.0, MAX(0.0, intensity));
+    s.themeWheel = wheel;
+    s.themeTexture = texture;
     NSArray* presets = [SlateSpacesManager accentPresets];
     for (NSInteger i = 0; i < (NSInteger)presets.count; ++i) {
         if ([presets[i][@"id"] isEqualToString:accentId]) { s.colour = i; break; }
