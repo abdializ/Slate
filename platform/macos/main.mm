@@ -1757,7 +1757,7 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
      if(!delegate.splitDragGhost) delegate.splitDragGhost = [[SlateDragGhostPanel alloc] init];
      [delegate.splitDragGhost showPillForTab:*draggedTab icon:[delegate iconForTab:*draggedTab]
                                atScreenPoint:curScreen dark:[delegate isDarkAppearance]
-                                      accent:SplitAccentBorderColor(delegate.accentId, delegate.accentHex, [delegate isDarkAppearance])];
+                                      accent:SplitAccentBorderColor([delegate effectiveAccentId], [delegate effectiveAccentHex], [delegate isDarkAppearance])];
     }
    }
    if(!isDragging) continue;
@@ -2547,7 +2547,7 @@ static NSColor* SlateHorizontalGroupInk(NSColor* tint, BOOL chromeIsDark) {
   const BOOL inActiveSplit = (delegate && [delegate tabInVisibleSplit:self.tabId]);
   const BOOL activeDark = delegate.barColor ? ColorIsDark(delegate.barColor) : isDark;
   if(selected && delegate) {
-   NSColor* accentOuter = SplitAccentBorderColor(delegate.accentId, delegate.accentHex, isDark);
+   NSColor* accentOuter = SplitAccentBorderColor([delegate effectiveAccentId], [delegate effectiveAccentHex], isDark);
    self.layer.cornerRadius = 7.0;
    self.layer.masksToBounds = YES;
    self.layer.backgroundColor = [accentOuter colorWithAlphaComponent:activeDark ? 0.24 : 0.16].CGColor;
@@ -4555,6 +4555,7 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
 @property(nonatomic) BOOL isRightCorner;
 @property(strong) NSColor* fillColor;
 @property(strong) NSColor* borderColor;
+@property(strong) NSColor* focusRingColor;
 @end
 
 @implementation SlateCornerCapView
@@ -4565,9 +4566,9 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  const CGFloat r = MIN(self.radius, MIN(NSWidth(self.bounds), NSHeight(self.bounds)));
  if(r <= 0.5 || !self.fillColor) return;
  const CGFloat w = NSWidth(self.bounds);
- const CGFloat h = NSHeight(self.bounds);
  NSBezierPath* cap = [NSBezierPath bezierPath];
  NSBezierPath* arc = [NSBezierPath bezierPath];
+ NSBezierPath* focusArc = [NSBezierPath bezierPath];
  if(!self.isRightCorner) {
   // Bottom-left concave corner cutout (square minus quarter circle)
   [cap moveToPoint:NSMakePoint(0, 0)];
@@ -4577,6 +4578,7 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
   [cap closePath];
 
   [arc appendBezierPathWithArcWithCenter:NSMakePoint(r, r) radius:r startAngle:270.0 endAngle:180.0 clockwise:YES];
+  [focusArc appendBezierPathWithArcWithCenter:NSMakePoint(r, r) radius:r + 1.0 startAngle:270.0 endAngle:180.0 clockwise:YES];
  } else {
   // Bottom-right concave corner cutout
   [cap moveToPoint:NSMakePoint(w, 0)];
@@ -4586,10 +4588,15 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
   [cap closePath];
 
   [arc appendBezierPathWithArcWithCenter:NSMakePoint(w - r, r) radius:r startAngle:0.0 endAngle:270.0 clockwise:YES];
+  [focusArc appendBezierPathWithArcWithCenter:NSMakePoint(w - r, r) radius:r + 1.0 startAngle:0.0 endAngle:270.0 clockwise:YES];
  }
  [self.fillColor setFill];
  [cap fill];
- if(self.borderColor) {
+ if(self.focusRingColor) {
+  [self.focusRingColor setStroke];
+  focusArc.lineWidth = 2.0;
+  [focusArc stroke];
+ } else if(self.borderColor) {
   [self.borderColor setStroke];
   arc.lineWidth = 0.75;
   [arc stroke];
@@ -5343,7 +5350,7 @@ static constexpr CGFloat kSplitPaneBarHeight = 38.0;
   }
  } else if(splitPos > 0) {
   // Stacked vertical card for Split View panes
-  NSColor* accentOuter = SplitAccentBorderColor(self.owner.accentId, self.owner.accentHex, dark);
+  NSColor* accentOuter = SplitAccentBorderColor([self.owner effectiveAccentId], [self.owner effectiveAccentHex], dark);
   if(splitPos == 1) {
    self.pillLayer.cornerRadius = kArdiaRowRadius;
    self.pillLayer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
@@ -11918,6 +11925,25 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.toolbar.layer.backgroundColor = bar.CGColor;
  self.bookmarksBar.layer.backgroundColor = bar.CGColor;
  self.pageContainer.layer.backgroundColor = bar.CGColor;
+ if(self.plateShadowView) {
+  const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+  const BOOL showShadow = !([self isHorizontalStripShown] || isFs);
+  self.plateShadowView.hidden = !showShadow;
+  if(showShadow) {
+   self.plateShadowView.shadowCornerRadius = kPlateRadius;
+   if(@available(macOS 11.0, *)) self.plateShadowView.layer.cornerCurve = kCACornerCurveContinuous;
+   self.plateShadowView.layer.backgroundColor = bar.CGColor;
+   self.plateShadowView.layer.cornerRadius = kPlateRadius;
+   self.plateShadowView.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+   self.plateShadowView.layer.shadowColor = NSColor.blackColor.CGColor;
+   self.plateShadowView.layer.shadowOpacity = isDark ? 0.16 : 0.07;
+   self.plateShadowView.layer.shadowRadius = 7.0;
+   self.plateShadowView.layer.shadowOffset = NSMakeSize(0, -1.5);
+   [self.plateShadowView syncShadowPath];
+  } else {
+   self.plateShadowView.layer.shadowOpacity = 0;
+  }
+ }
 
  // Space header pill & footer
  SlateSpace* curSpace = [self.owner.spacesManager currentSpace];
@@ -14549,19 +14575,37 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.toolbar.layer.backgroundColor = NSColor.clearColor.CGColor;
    self.toolbar.layer.cornerRadius = 0;
    self.toolbar.layer.masksToBounds = NO;
+   const CGFloat fsRadius = 8.0;
+   const CGFloat homeRadius = isFs ? fsRadius : kPlateRadius;
    if(self.plateShadowView) {
-    self.plateShadowView.hidden = YES;
-    self.plateShadowView.layer.shadowOpacity = 0;
+    const BOOL showShadow = !(showStrip || isFs);
+    self.plateShadowView.hidden = !showShadow;
+    if(showShadow) {
+     ((SlatePlateShadowView*)self.plateShadowView).shadowCornerRadius = homeRadius;
+     if(@available(macOS 11.0, *)) {
+      self.plateShadowView.layer.cornerCurve = kCACornerCurveContinuous;
+     }
+     self.plateShadowView.layer.backgroundColor = bar.CGColor;
+     self.plateShadowView.layer.cornerRadius = homeRadius;
+     self.plateShadowView.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+     self.plateShadowView.layer.borderWidth = 0;
+     self.plateShadowView.layer.shadowColor = NSColor.blackColor.CGColor;
+     self.plateShadowView.layer.shadowOpacity = isDark ? 0.16 : 0.07;
+     self.plateShadowView.layer.shadowRadius = 7.0;
+     self.plateShadowView.layer.shadowOffset = NSMakeSize(0, -1.5);
+     [(SlatePlateShadowView*)self.plateShadowView syncShadowPath];
+    } else {
+     self.plateShadowView.layer.shadowOpacity = 0;
+    }
    }
    if(!self.chromePlate.layer) self.chromePlate.wantsLayer = YES;
    self.chromePlate.layer.masksToBounds = NO;
    self.chromePlate.layer.shadowOpacity = 0;
-   const CGFloat fsRadius = 8.0;
    if(!self.stage.layer) self.stage.wantsLayer = YES;
    if(@available(macOS 11.0, *)) {
     self.stage.layer.cornerCurve = kCACornerCurveContinuous;
    }
-   self.stage.layer.cornerRadius = isFs ? fsRadius : kPlateRadius;
+   self.stage.layer.cornerRadius = homeRadius;
    self.stage.layer.masksToBounds = YES;
    self.stage.layer.backgroundColor = bar.CGColor;
 
@@ -14694,9 +14738,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      self.plateShadowView.layer.borderWidth = 1.0;
      self.plateShadowView.layer.borderColor = [InkOn(bar) colorWithAlphaComponent:ColorIsDark(bar)?0.10:0.06].CGColor;
      self.plateShadowView.layer.shadowColor = NSColor.blackColor.CGColor;
-     self.plateShadowView.layer.shadowOpacity = isDark ? 0.18 : 0.08;
-     self.plateShadowView.layer.shadowRadius = 8;
-     self.plateShadowView.layer.shadowOffset = NSMakeSize(0,-1);
+     self.plateShadowView.layer.shadowOpacity = isDark ? 0.16 : 0.07;
+     self.plateShadowView.layer.shadowRadius = 7.0;
+     self.plateShadowView.layer.shadowOffset = NSMakeSize(0,-1.5);
      [(SlatePlateShadowView*)self.plateShadowView syncShadowPath];
     } else {
      self.plateShadowView.layer.shadowOpacity = 0;
@@ -17623,7 +17667,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.splitHintLeft.frame=NSMakeRect(pad, pad, MAX(0, band-pad), MAX(0, height-2*pad));
   self.splitHintRight.frame=NSMakeRect(width-band, pad, MAX(0, band-pad), MAX(0, height-2*pad));
   const BOOL dark=[self isDarkAppearance];
-  NSColor* accent=SplitAccentBorderColor(self.accentId, self.accentHex, dark);
+  NSColor* accent=SplitAccentBorderColor([self effectiveAccentId], [self effectiveAccentHex], dark);
   for(NSView* b in @[self.splitHintLeft, self.splitHintRight]) {
    b.layer.backgroundColor=[(dark ? [NSColor colorWithCalibratedWhite:0.14 alpha:0.38] : [NSColor colorWithCalibratedWhite:1.0 alpha:0.42]) CGColor];
    b.layer.borderColor=[accent colorWithAlphaComponent:0.45].CGColor;
@@ -17654,8 +17698,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const CGFloat gutter=9.0;
  const BOOL isFs = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
  const CGFloat paneRadius = isFs ? 8.0 : 12.0;
- const CGFloat inset = 0.0; // chromePlate already provides the outer kPlateInset window frame!
- NSColor* accentOuter=SplitAccentBorderColor(self.accentId, self.accentHex, dark);
+ const CGFloat inset = 3.0; // Keeps the 2pt concentric focus ring strictly inside the plate bounds!
+ NSColor* accentOuter=SplitAccentBorderColor([self effectiveAccentId], [self effectiveAccentHex], dark);
  const BOOL splitChrome = isSplit && !narrowCollapse && NSWidth(fill) >= 500.0;
  if(splitChrome != self.splitChromeActiveState) {
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -17718,10 +17762,25 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   NSArray<NSView*>* caps=(i < self.splitPaneCornerCaps.count) ? self.splitPaneCornerCaps[i] : nil;
   const BOOL showPane=isSplit && i < paneCount && (!narrowCollapse || activeTabs[i]==selected);
   pane.hidden=!showPane;
-  shadow.hidden=YES;
   pill.hidden=YES;
   if(showPane) {
    const NSRect fullPaneR=paneRects[i];
+   // Subtle sibling drop shadow behind each split pane (explicit shadowPath, NEVER on WKWebView ancestor!).
+   if(splitChrome && NSWidth(fullPaneR) > 24.0 && NSHeight(fullPaneR) > 24.0) {
+    shadow.hidden=NO;
+    shadow.frame=fullPaneR;
+    shadow.cornerRadius=paneRadius;
+    shadow.backgroundColor=[NSColor.blackColor colorWithAlphaComponent:0.01].CGColor;
+    shadow.shadowColor=NSColor.blackColor.CGColor;
+    shadow.shadowOpacity=dark ? 0.16f : 0.06f;
+    shadow.shadowRadius=6.0;
+    shadow.shadowOffset=CGSizeMake(0.0, -1.5);
+    CGPathRef sp = CGPathCreateWithRoundedRect(CGRectMake(0, 0, NSWidth(fullPaneR), NSHeight(fullPaneR)), paneRadius, paneRadius, nullptr);
+    shadow.shadowPath = sp;
+    CGPathRelease(sp);
+   } else {
+    shadow.hidden=YES;
+   }
    const CGFloat barH = (splitChrome && NSHeight(fullPaneR) >= 90.0) ? kSplitPaneBarHeight : 0.0;
    const NSRect webR = NSMakeRect(NSMinX(fullPaneR), NSMinY(fullPaneR),
                                   NSWidth(fullPaneR), MAX(0.0, NSHeight(fullPaneR) - barH));
@@ -17778,11 +17837,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      pbr.fillColor = [self shellColorAtRootPoint:brRoot];
      pbl.borderColor = nil;
      pbr.borderColor = nil;
+     NSColor* paneFocusRing = (tid == selected) ? [accentOuter colorWithAlphaComponent:0.88] : nil;
+     pbl.focusRingColor = paneFocusRing;
+     pbr.focusRingColor = paneFocusRing;
      [pbl setNeedsDisplay:YES];
      [pbr setNeedsDisplay:YES];
     }
    }
   } else {
+   shadow.hidden=YES;
    if(bar) bar.hidden=YES;
    for(NSView* cap in caps) cap.hidden=YES;
   }
@@ -17853,12 +17916,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.splitFocusRing) {
   self.splitFocusRing.hidden=!isSplit || narrowCollapse;
   if(isSplit && !narrowCollapse) {
-   const NSRect outerRing=NSInsetRect(focusedRect, -2.5, -2.5);
+   const NSRect outerRing=NSInsetRect(focusedRect, -2.0, -2.0);
    if(!NSEqualRects(self.splitFocusRing.frame, outerRing)) self.splitFocusRing.frame=outerRing;
    if(@available(macOS 11.0, *)) self.splitFocusRing.layer.cornerCurve = kCACornerCurveContinuous;
-   self.splitFocusRing.layer.cornerRadius=paneRadius + 2.5;
+   self.splitFocusRing.layer.cornerRadius=paneRadius + 2.0;
    self.splitFocusRing.layer.borderWidth=2.0;
-   self.splitFocusRing.layer.borderColor=[accentOuter colorWithAlphaComponent:0.85].CGColor;
+   self.splitFocusRing.layer.borderColor=[accentOuter colorWithAlphaComponent:0.88].CGColor;
   }
  }
  if(self.splitOverlay && !NSEqualRects(self.splitOverlay.frame, fill)) {
@@ -19804,7 +19867,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   }
  }
  const BOOL dark=[self isDarkAppearance];
- NSColor* accentOuter=SplitAccentBorderColor(self.accentId, self.accentHex, dark);
+ NSColor* accentOuter=SplitAccentBorderColor([self effectiveAccentId], [self effectiveAccentHex], dark);
  [CATransaction begin];
  [CATransaction setDisableActions:YES];
  NSUInteger sepIdx=0;
@@ -21532,7 +21595,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
 - (void)setSplitDivider:(NSInteger)dividerIndex stackSlot:(NSInteger)stackSlot delta:(CGFloat)delta {
  if(!workspace.visible_for(model.selected()) || !self.content) return;
  const NSRect fill = WebFillRect(self.content);
- const CGFloat inset = 6.0;
+ const CGFloat inset = 3.0;
  const CGFloat gutter = 9.0;
  const CGFloat availW = MAX(1.0, NSWidth(fill) - 2.0 * inset);
  const CGFloat availH = MAX(1.0, NSHeight(fill) - 2.0 * inset);
@@ -21560,7 +21623,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   if(!self.splitDragGhost) self.splitDragGhost = [[SlateDragGhostPanel alloc] init];
   [self.splitDragGhost showPillForTab:*draggedTab icon:[self iconForTab:*draggedTab]
                         atScreenPoint:initialScreen dark:[self isDarkAppearance]
-                               accent:SplitAccentBorderColor(self.accentId, self.accentHex, [self isDarkAppearance])];
+                               accent:SplitAccentBorderColor([self effectiveAccentId], [self effectiveAccentHex], [self isDarkAppearance])];
   [self.splitDragGhost morphToPageCardAtScreenPoint:initialScreen];
  }
 
