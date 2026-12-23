@@ -1019,8 +1019,13 @@ static const CGFloat kSettingsPadX = 32.0;
 - (void)appearanceSegmentChanged:(NSSegmentedControl*)sender {
   if (!self.slateDelegate) return;
   self.slateDelegate.themeMode = (int)sender.selectedSegment;
+  NSAppearance* target = (self.slateDelegate.themeMode == 1)
+    ? [NSAppearance appearanceNamed:NSAppearanceNameAqua]
+    : ((self.slateDelegate.themeMode == 2) ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil);
+  self.appearance = target;
   [self.slateDelegate applyPlateChrome];
   [self.slateDelegate persistUiPrefs];
+  [self renderCurrentPage];
 }
 
 - (void)detachColorPanelTarget {

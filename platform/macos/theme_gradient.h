@@ -210,17 +210,28 @@ class ThemeGradientMath {
     return kOverlayPeak * std::pow(clamp01(t), kOverlayCurve);
   }
 
-  // Tone raw hex color with intensity (0..1) and dark/light target.
+  // Tone raw hex color with intensity (0..1) and genuine Light/Dark appearance adaptation.
   static ThemeRGBA tone_color(const ThemeRGBA& raw, double intensity, bool dark) {
     const double k = clamp01(intensity);
-    const double pull = (1.0 - k) * (dark ? 0.42 : 0.62);
-    const double target = dark ? 0.09 : 0.94;
-    return {
-      raw.r + (target - raw.r) * pull,
-      raw.g + (target - raw.g) * pull,
-      raw.b + (target - raw.b) * pull,
-      1.0
-    };
+    const ThemeHSB hsb = rgb_to_hsb(raw.r, raw.g, raw.b);
+    // Preserve true pitch black in Dark Mode and true pure white in Light Mode,
+    // flipping cleanly between #000000 and #FFFFFF when switching Light/Dark mode.
+    if ((hsb.brightness <= 0.08 && hsb.saturation <= 0.12) ||
+        (hsb.brightness >= 0.94 && hsb.saturation <= 0.08)) {
+      const double v = dark ? 0.0 : 1.0;
+      return {v, v, v, 1.0};
+    }
+    if (dark) {
+      // Rich, deep dark-mode surface preserving hue; higher intensity deepens saturation & vibrancy.
+      const double darkS = std::min(hsb.saturation, 0.22 + 0.56 * k);
+      const double darkB = std::clamp(0.11 + 0.22 * k + hsb.brightness * 0.07, 0.10, 0.42);
+      return hsb_to_rgb(hsb.hue, darkS, darkB);
+    } else {
+      // Clean, luminous light-mode tint preserving hue; always bright enough for crisp dark ink.
+      const double lightS = std::min(hsb.saturation, 0.08 + 0.44 * k);
+      const double lightB = std::clamp(0.86 + (1.0 - k) * 0.11 + hsb.brightness * 0.02, 0.85, 0.98);
+      return hsb_to_rgb(hsb.hue, lightS, lightB);
+    }
   }
 
   // Exact RGB color at top-down (x, y) in window of size (w, h) for 1..3 colors + intensity.

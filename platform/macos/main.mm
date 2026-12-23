@@ -9328,6 +9328,7 @@ static SlateThemePanel* s_sharedThemePanel = nil;
  _card.granitePreview.intensity = self.slateDelegate.graniteIntensity;
  _card.granitePreview.textureKind = texture;
 
+ self.appearance = [NSAppearance appearanceNamed:(lightCard ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
  [_card applyBackdropColors:hexes intensity:intensity lightCard:lightCard];
 }
 - (void)showForSlateDelegate:(SlateDelegate*)delegate {
@@ -14402,9 +14403,9 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.accentMuted = ColorIsDark(fill) ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.60] : [NSColor colorWithCalibratedWhite:0.11 alpha:0.58];
  const BOOL barChanged=!ColorsEqual(self.barColor, bar);
  static NSString* lastGradientSig = @"";
- NSString* gradSig = [NSString stringWithFormat:@"%@|%@|%@|%.2f|%ld|%d",
+ NSString* gradSig = [NSString stringWithFormat:@"%@|%@|%@|%.2f|%ld|%d|%d",
                       effAccentHex ?: @"", effAccentHex2 ?: @"", effAccentHex3 ?: @"",
-                      (double)effIntensity, (long)effTexture, splitChrome ? 1 : 0];
+                      (double)effIntensity, (long)effTexture, splitChrome ? 1 : 0, isDark ? 1 : 0];
  const BOOL gradChanged = ![gradSig isEqualToString:lastGradientSig];
  lastGradientSig = gradSig;
  static BOOL lastHome = NO;
@@ -14630,9 +14631,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [CATransaction commit];
  }
  [self syncPlateBottomCornerCaps];
- if(splitChromeChanged) {
+ if(splitChromeChanged || darkChanged || fillChanged || gradChanged) {
   [self.window.contentView layoutSubtreeIfNeeded];
   [self syncPageGeometry];
+ }
+ if(darkChanged && [self sidebarRevealed] && self.tabList) {
+  [self.tabList reloadData];
  }
  [self syncBookmarksBarAppearance];
  if([self stripRevealed]) [self paintTabStripAnimated:NO];

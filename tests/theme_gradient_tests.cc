@@ -69,5 +69,17 @@ int main() {
   const auto& pages = M::preset_pages();
   assert(pages.size() == 5);
   assert(pages[1].has_triad && pages[1].wheel == slate::ThemeWheel::Analogous);
+
+  // Light vs Dark toning genuinely separates bright light surfaces from deep dark surfaces
+  slate::ThemeRGBA coral;
+  assert(M::parse_hex("#F25E6B", coral));
+  auto darkTone = M::tone_color(coral, 0.85, true);
+  auto lightTone = M::tone_color(coral, 0.85, false);
+  assert(M::rgb_to_hsb(darkTone.r, darkTone.g, darkTone.b).brightness <= 0.43);
+  assert(M::rgb_to_hsb(lightTone.r, lightTone.g, lightTone.b).brightness >= 0.85);
+  // Pitch black & pure white flip cleanly between Dark and Light modes
+  slate::ThemeRGBA black{0.0, 0.0, 0.0, 1.0};
+  auto blackInLight = M::tone_color(black, 0.85, false);
+  assert(blackInLight.r > 0.99 && blackInLight.g > 0.99 && blackInLight.b > 0.99);
   return 0;
 }
