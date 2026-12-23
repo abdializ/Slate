@@ -247,6 +247,15 @@ struct SideRow {
  enum class Kind { Tab, Group, NewTab } kind=Kind::Tab;
  TabId tab=0;
  std::string group;
+ std::vector<TabId> split_tabs;
+ bool is_split() const { return kind==Kind::Tab && split_tabs.size()>=2; }
+ bool contains_tab(TabId id) const {
+  if(!id || kind!=Kind::Tab) return false;
+  if(split_tabs.size()>=2) {
+   return std::find(split_tabs.begin(), split_tabs.end(), id) != split_tabs.end();
+  }
+  return tab==id;
+ }
 };
 struct UiPrefs { BOOL vertical=NO; BOOL collapsed=NO; BOOL allowHideIconSidebar=NO; CGFloat sidebarWidth=kSidebarOpenWidth; NSString* accent=@"graphite"; NSString* accentHex=@""; NSString* accentHex2=@""; BOOL showBookmarksBar=YES; CGFloat graniteIntensity=0.0; int themeMode=0; BOOL pages120Hz=YES; int tabStyle=1; TabId splitLeft=0; TabId splitRight=0; double splitRatio=0.5; BOOL splitRightActive=NO; std::vector<slate::SplitPair> splitGroups; };
 NSColor* ColorSRGB(CGFloat r, CGFloat g, CGFloat b) {
@@ -780,6 +789,34 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @end
 
 @class SlateThemePanel;
+typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
+ SlateDragGhostModeHidden = 0,
+ SlateDragGhostModePill = 1,
+ SlateDragGhostModeSlot = 2,
+ SlateDragGhostModePageCard = 3
+};
+
+@interface SlateDragGhostPanel : NSPanel
+@property SlateDragGhostMode mode;
+@property BOOL darkTheme;
+@property(strong) NSColor* accentColor;
+@property(strong) NSView* cardView;
+@property(strong) NSImageView* iconView;
+@property(strong) NSTextField* titleLabel;
+@property(strong) NSTextField* hostLabel;
+@property(strong) NSView* previewWell;
+@property NSUInteger hideGen;
+- (void)showPillForTab:(const slate::Tab&)tab icon:(NSImage*)icon atScreenPoint:(NSPoint)pt dark:(BOOL)dark accent:(NSColor*)accent;
+- (void)movePillToScreenPoint:(NSPoint)pt;
+- (void)morphToSlotScreenRect:(NSRect)slotScreenRect;
+- (void)morphToPageCardAtScreenPoint:(NSPoint)pt;
+- (void)hideAnimated:(BOOL)animated;
+@end
+
+@class SlateSplitToastPanel;
+@class SlateSplitPaneBar;
+@class SlateSplitDropPreviewCard;
+@class SlateSplitEmptyCard;
 @class SlateDetachedTabWindow;
 @class SlateOmnibox;
 @class SlateCopyUrlButton;
@@ -961,6 +998,12 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 @property(strong) NSImageView* splitPreviewIcon;
 @property(strong) NSTextField* splitPreviewTitle;
 @property(strong) NSView* splitBlankPicker;
+@property(strong) SlateSplitEmptyCard* splitEmptyCard;
+@property(strong) SlateDragGhostPanel* splitDragGhost;
+@property(strong) SlateSplitToastPanel* splitToast;
+@property(strong) SlateSplitDropPreviewCard* splitDropCard;
+@property(strong) NSArray<SlateSplitPaneBar*>* splitPaneBars;
+@property NSInteger splitDropFadeGen;
 @property(copy) NSString* displayedSplitSignature;
 @property NSInteger splitHoveredPaneIndex;
 @property BOOL splitDividerSnapped;
@@ -1175,7 +1218,22 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)rememberOmniboxDraft;
 - (void)restoreOmniboxDraft:(TabId)identifier;
 - (BOOL)openSplitWithTab:(TabId)identifier side:(slate::SplitSide)side base:(TabId)base;
+- (BOOL)openSplitOrientedWithTab:(TabId)identifier side:(slate::SplitDropSide)side base:(TabId)base;
 - (BOOL)addTabToActiveSplit:(TabId)identifier neighbour:(TabId)neighbour before:(BOOL)before;
+- (BOOL)addTabToActiveSplit2D:(TabId)identifier anchor:(TabId)anchor side:(slate::SplitDropSide)side;
+- (BOOL)dropTab:(TabId)draggedId ontoSidebarRow:(TabId)targetId side:(slate::SplitDropSide)side;
+- (BOOL)moveSplitPane:(TabId)paneId toAnchor:(TabId)anchor side:(slate::SplitDropSide)side;
+- (BOOL)moveSplitPane:(TabId)paneId direction:(slate::SplitDropSide)dir;
+- (void)detachTabFromSplit:(TabId)identifier;
+- (void)flipActiveSplit:(id)sender;
+- (void)toggleSplitOrientation:(id)sender;
+- (void)focusSplitPaneDelta:(NSInteger)delta;
+- (void)addBlankSplitPaneSide:(slate::SplitDropSide)side;
+- (void)showSplitToastWithTitle:(NSString*)title message:(NSString*)message symbol:(NSString*)symbol;
+- (void)showSplitMenuForTab:(TabId)identifier anchor:(NSView*)anchor;
+- (void)setSplitDivider:(NSInteger)dividerIndex stackSlot:(NSInteger)stackSlot delta:(CGFloat)delta;
+- (void)evenSplitDivider:(NSInteger)dividerIndex stackSlot:(NSInteger)stackSlot;
+- (void)beginPaneDragForTab:(TabId)tabId fromEvent:(NSEvent*)event;
 - (BOOL)replaceEmptySplitTab:(TabId)empty withTab:(TabId)identifier;
 - (BOOL)isSplitPlaceholderTab:(TabId)identifier;
 - (void)exitSplitView:(id)sender;
@@ -1203,6 +1261,10 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (NSInteger)splitGroupPositionForTab:(TabId)tab;
 - (NSInteger)splitGroupCountForTab:(TabId)tab;
 - (BOOL)tabInVisibleSplit:(TabId)tab;
+- (BOOL)isTabInAnySplit:(TabId)tab;
+- (BOOL)isActiveSplitFull;
+- (BOOL)isActiveSplitVertical;
+- (const std::vector<SideRow>&)sidebarRows;
 - (void)layoutSplitOverlay;
 - (void)rebuildSplitBlankPicker;
 - (void)finishClose:(TabId)identifier;
@@ -1554,7 +1616,14 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
 - (void)mouseDown:(NSEvent*)event {
  const NSPoint startLocal = [self convertPoint:event.locationInWindow fromView:nil];
  const NSInteger startRow = [self rowAtPoint:startLocal];
- const TabId tab = [self.owner sidebarTabAtRow:startRow];
+ TabId tab = [self.owner sidebarTabAtRow:startRow];
+ // If clicking inside a side-by-side Split Row, identify the exact mini-pane under the cursor!
+ NSView* startCell = (startRow >= 0 && startRow < self.numberOfRows) ? [self viewAtColumn:0 row:startRow makeIfNecessary:NO] : nil;
+ if(startCell && [startCell respondsToSelector:@selector(tabIdAtPointInRow:)]) {
+  const NSPoint cellPt = [startCell convertPoint:event.locationInWindow fromView:nil];
+  const TabId paneHit = ((TabId (*)(id, SEL, NSPoint))objc_msgSend)(startCell, @selector(tabIdAtPointInRow:), cellPt);
+  if(paneHit) tab = paneHit;
+ }
  if(!tab || !self.owner) {
   [super mouseDown:event];
   return;
@@ -1564,13 +1633,82 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
  NSWindow* dragWindow = self.window;
  const NSPoint startScreen = [dragWindow convertPointToScreen:event.locationInWindow];
  const TabId baseTab = [delegate activeTabForSidebarDragExcluding:tab];
+ const BOOL rail = [delegate sidebarIconRail];
  BOOL isDragging = NO;
  BOOL cancelled = NO;
  NSInteger lastReorderRow = startRow;
 
+ // Sidebar hold-to-split state (middle 50% band, 250ms dwell, 4pt rest slop).
+ __block NSInteger holdRow = -1;
+ __block TabId holdTargetTab = 0;
+ __block NSPoint holdAnchor = NSZeroPoint;
+ __block CFTimeInterval holdStartedAt = 0.0;
+ __block BOOL holdArmed = NO;
+ __block slate::SplitDropSide holdSide = slate::SplitDropSide::None;
+ __block NSUInteger holdGen = 0;
+ __block BOOL loopFinished = NO;
+
+ auto clearHoldPreview = ^{
+  ++holdGen;
+  if(holdRow >= 0 && holdRow < self.numberOfRows) {
+   NSTableRowView* prevRV = [self rowViewAtRow:holdRow makeIfNecessary:NO];
+   if(prevRV && [prevRV respondsToSelector:@selector(hideSplitPreview)]) {
+    ((void (*)(id, SEL))objc_msgSend)(prevRV, @selector(hideSplitPreview));
+   }
+  }
+  holdRow = -1;
+  holdTargetTab = 0;
+  holdArmed = NO;
+  holdSide = slate::SplitDropSide::None;
+ };
+
+ auto armSplitPreviewAtRow = ^(NSInteger targetRow, TabId targetTab, slate::SplitDropSide side) {
+  if(loopFinished || cancelled || targetRow < 0 || targetRow >= self.numberOfRows) return;
+  const auto& curRows = [delegate sidebarRows];
+  if(static_cast<size_t>(targetRow) >= curRows.size() || curRows[targetRow].kind != SideRow::Kind::Tab) return;
+  NSTableRowView* rv = [self rowViewAtRow:targetRow makeIfNecessary:NO];
+  if(!rv || ![rv respondsToSelector:@selector(showSplitPreviewWithTabs:side:maxed:)]) return;
+
+  NSMutableArray<NSNumber*>* existing = [NSMutableArray array];
+  if(curRows[targetRow].is_split()) {
+   for(TabId pid : curRows[targetRow].split_tabs) [existing addObject:@(pid)];
+  } else {
+   [existing addObject:@(targetTab)];
+  }
+  const BOOL maxed = (existing.count >= slate::WorkspaceLayout::kUiMaxPanes);
+  const BOOL newlyArmed = !holdArmed || holdRow != targetRow || holdSide != side;
+  holdRow = targetRow;
+  holdTargetTab = targetTab;
+  holdSide = side;
+  holdArmed = YES;
+  ((void (*)(id, SEL, NSArray<NSNumber*>*, NSInteger, BOOL))objc_msgSend)(
+   rv, @selector(showSplitPreviewWithTabs:side:maxed:), existing, (NSInteger)side, maxed);
+  if(newlyArmed) {
+   [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                    performanceTime:NSHapticFeedbackPerformanceTimeNow];
+  }
+  if(!maxed && delegate.splitDragGhost && [rv respondsToSelector:@selector(emptySplitPreviewSlotScreenRect)]) {
+   const NSRect slotRect = ((NSRect (*)(id, SEL))objc_msgSend)(rv, @selector(emptySplitPreviewSlotScreenRect));
+   if(NSWidth(slotRect) > 10.0 && NSHeight(slotRect) > 10.0) {
+    [delegate.splitDragGhost morphToSlotScreenRect:slotRect];
+   }
+  }
+ };
+
  while(YES) {
-  NSEvent* nextEvent = [dragWindow nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown)];
-  if(!nextEvent) break;
+  NSDate* waitUntil = (isDragging && holdRow >= 0 && !holdArmed)
+   ? [NSDate dateWithTimeIntervalSinceNow:0.025] : NSDate.distantFuture;
+  NSEvent* nextEvent = [dragWindow nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown)
+                                               untilDate:waitUntil
+                                                  inMode:NSEventTrackingRunLoopMode
+                                                 dequeue:YES];
+  if(!nextEvent) {
+   if(isDragging && holdRow >= 0 && !holdArmed && !cancelled &&
+      (CACurrentMediaTime() - holdStartedAt) >= slate::SplitDragIntent::kSidebarHoldSec) {
+    armSplitPreviewAtRow(holdRow, holdTargetTab, holdSide);
+   }
+   continue;
+  }
   if(nextEvent.type == NSEventTypeKeyDown) {
    if(nextEvent.keyCode == 53) { // Escape cancels drag
     cancelled = YES;
@@ -1580,12 +1718,18 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
   }
   const NSPoint curScreen = [dragWindow convertPointToScreen:nextEvent.locationInWindow];
   if(nextEvent.type == NSEventTypeLeftMouseDragged) {
-   if(!isDragging && hypot(curScreen.x - startScreen.x, curScreen.y - startScreen.y) > 5.0) {
+   if(!isDragging && hypot(curScreen.x - startScreen.x, curScreen.y - startScreen.y) > 6.0) {
     isDragging = YES;
     delegate.splitSourceTab = tab;
     delegate.splitDragBaseTab = baseTab;
     delegate.splitDragCancelled = NO;
     [NSCursor.closedHandCursor push];
+    if(const auto* draggedTab = model.find(tab)) {
+     if(!delegate.splitDragGhost) delegate.splitDragGhost = [[SlateDragGhostPanel alloc] init];
+     [delegate.splitDragGhost showPillForTab:*draggedTab icon:[delegate iconForTab:*draggedTab]
+                               atScreenPoint:curScreen dark:[delegate isDarkAppearance]
+                                      accent:SplitAccentBorderColor(delegate.accentId, delegate.accentHex, [delegate isDarkAppearance])];
+    }
    }
    if(!isDragging) continue;
 
@@ -1599,18 +1743,79 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
    if(overSidebar) {
     [delegate hideSplitDrag];
     const NSInteger hoverRow = [self rowAtPoint:listPt];
-    if(hoverRow >= 0 && hoverRow != lastReorderRow) {
-     if([delegate reorderSidebarTab:tab toRow:hoverRow]) {
-      lastReorderRow = hoverRow;
+    const auto& curRows = [delegate sidebarRows];
+    const BOOL eligibleForMerge = !rail && ![delegate isTabInAnySplit:tab] &&
+     hoverRow >= 0 && static_cast<size_t>(hoverRow) < curRows.size() &&
+     curRows[hoverRow].kind == SideRow::Kind::Tab && !curRows[hoverRow].contains_tab(tab);
+
+    BOOL inMiddleBand = NO;
+    slate::SplitDropSide side = slate::SplitDropSide::Right;
+    if(eligibleForMerge) {
+     const NSRect rRect = [self rectOfRow:hoverRow];
+     const CGFloat relY = listPt.y - NSMinY(rRect);
+     const CGFloat rowH = NSHeight(rRect);
+     inMiddleBand = (rowH > 4.0 && relY > rowH * 0.25 && relY < rowH * 0.75);
+     side = (listPt.x < NSMidX(rRect)) ? slate::SplitDropSide::Left : slate::SplitDropSide::Right;
+    }
+
+    if(inMiddleBand) {
+     const TabId targetTab = curRows[hoverRow].tab;
+     if(holdArmed && holdRow == hoverRow) {
+      // Already armed on this row: freely toggle left <-> right!
+      if(holdSide != side) {
+       armSplitPreviewAtRow(hoverRow, targetTab, side);
+      }
+     } else {
+      const CFTimeInterval now = CACurrentMediaTime();
+      if(holdRow != hoverRow) {
+       clearHoldPreview();
+       holdRow = hoverRow;
+       holdTargetTab = targetTab;
+       holdAnchor = curScreen;
+       holdStartedAt = now;
+       holdSide = side;
+      } else if(hypot(curScreen.x - holdAnchor.x, curScreen.y - holdAnchor.y) > slate::SplitDragIntent::kSidebarRestSlop) {
+       holdAnchor = curScreen;
+       holdStartedAt = now;
+       holdSide = side;
+      } else if(now - holdStartedAt >= slate::SplitDragIntent::kSidebarHoldSec) {
+       armSplitPreviewAtRow(hoverRow, targetTab, side);
+      }
+      if(!holdArmed) {
+       [delegate.splitDragGhost movePillToScreenPoint:curScreen];
+      }
+     }
+    } else {
+     if(holdRow >= 0 || holdArmed) clearHoldPreview();
+     [delegate.splitDragGhost movePillToScreenPoint:curScreen];
+     if(hoverRow >= 0 && hoverRow != lastReorderRow) {
+      if([delegate reorderSidebarTab:tab toRow:hoverRow]) {
+       lastReorderRow = hoverRow;
+      }
      }
     }
    } else if(overPage) {
+    if(holdRow >= 0 || holdArmed) clearHoldPreview();
     [delegate updateSplitDragAtScreenPoint:curScreen tab:tab base:baseTab];
+    if(delegate.splitDropSide != 0) {
+     [delegate.splitDragGhost hideAnimated:NO];
+    } else {
+     [delegate.splitDragGhost morphToPageCardAtScreenPoint:curScreen];
+    }
    } else {
+    if(holdRow >= 0 || holdArmed) clearHoldPreview();
     [delegate hideSplitDrag];
+    [delegate.splitDragGhost morphToPageCardAtScreenPoint:curScreen];
    }
   } else if(nextEvent.type == NSEventTypeLeftMouseUp) {
+   loopFinished = YES;
    if(isDragging) [NSCursor pop];
+   const BOOL wasHoldArmed = holdArmed;
+   const TabId commitTarget = holdTargetTab;
+   const slate::SplitDropSide commitSide = holdSide;
+   clearHoldPreview();
+   [delegate.splitDragGhost hideAnimated:YES];
+
    if(!isDragging) {
     [delegate handleTabClick:tab doubleClick:event.clickCount >= 2];
    } else if(!cancelled) {
@@ -1618,7 +1823,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
     const NSPoint pagePt = [delegate.content convertPoint:winPt fromView:nil];
     const BOOL overPage = delegate.content && NSPointInRect(pagePt, delegate.content.bounds);
     BOOL handled = NO;
-    if(overPage) {
+    if(wasHoldArmed && commitTarget) {
+     handled = [delegate dropTab:tab ontoSidebarRow:commitTarget side:commitSide];
+    } else if(overPage) {
      handled = [delegate finishSplitDragAtScreenPoint:curScreen tab:tab base:baseTab];
     } else if([delegate dropTab:tab atScreenPoint:curScreen]) {
      handled = YES;
@@ -1635,6 +1842,9 @@ static slate::MemorySample memorySample{slate::Pressure::Normal,0,false};
    break;
   }
  }
+ loopFinished = YES;
+ clearHoldPreview();
+ [delegate.splitDragGhost hideAnimated:YES];
  if(cancelled && isDragging) [NSCursor pop];
  delegate.splitSourceTab = 0;
  delegate.splitDragBaseTab = 0;
@@ -2903,15 +3113,26 @@ NSView* SplitChild(NSView* parent, NSString* identifier) {
 @interface SlateSplitDivider : NSView
 @property(weak) SlateDelegate* owner;
 @property NSInteger dividerIndex;
+@property NSInteger stackSlot; // -1 = root divider, >= 0 = perpendicular stack divider inside root slot
+@property BOOL isVerticalLine; // YES = col-resize (vertical line), NO = row-resize (horizontal line)
 @property BOOL hovered;
 @property BOOL dragging;
+@property NSPoint dragLastScreen;
+@property BOOL didDrag;
 @end
 @implementation SlateSplitDivider
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self=[super initWithFrame:frame]) {
+  self.stackSlot=-1;
+  self.isVerticalLine=YES;
+ }
+ return self;
+}
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)resetCursorRects {
  [super resetCursorRects];
- [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
+ [self addCursorRect:self.bounds cursor:(self.isVerticalLine ? NSCursor.resizeLeftRightCursor : NSCursor.resizeUpDownCursor)];
 }
 - (void)updateTrackingAreas {
  [super updateTrackingAreas];
@@ -2920,63 +3141,88 @@ NSView* SplitChild(NSView* parent, NSString* identifier) {
   options:NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect
   owner:self userInfo:nil]];
 }
-- (void)mouseEntered:(NSEvent*)event { self.hovered=YES; [self setNeedsDisplay:YES]; }
-- (void)mouseExited:(NSEvent*)event { self.hovered=NO; [self setNeedsDisplay:YES]; }
+- (void)mouseEntered:(NSEvent*)event { (void)event; self.hovered=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent*)event { (void)event; self.hovered=NO; [self setNeedsDisplay:YES]; }
 - (void)drawRect:(NSRect)dirtyRect {
  [super drawRect:dirtyRect];
+ // Minimalist split handle: invisible at rest (0), subtle pill on hover (0.32), crisp on drag (0.55).
+ if(!self.hovered && !self.dragging) return;
  const BOOL dark = [self.owner isDarkAppearance];
- const CGFloat midX = floor(NSMidX(self.bounds));
- if(self.hovered || self.dragging) {
-  NSColor* accent = SplitAccentBorderColor(self.owner.accentId, self.owner.accentHex, dark);
-  [[accent colorWithAlphaComponent:self.dragging ? 0.92 : 0.72] setFill];
-  NSBezierPath* pill = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(midX - 1.5, 16, 3, MAX(0, NSHeight(self.bounds) - 32))
-                                                       xRadius:1.5 yRadius:1.5];
-  [pill fill];
+ const CGFloat alpha = self.dragging ? 0.55 : 0.32;
+ NSColor* mark = dark ? [NSColor colorWithCalibratedWhite:1.0 alpha:alpha]
+                      : [NSColor colorWithCalibratedWhite:0.0 alpha:alpha];
+ [mark setFill];
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ NSRect pillRect = NSZeroRect;
+ if(self.isVerticalLine) {
+  const CGFloat len = MIN(36.0, MAX(12.0, h - 16.0));
+  pillRect = NSMakeRect(floor((w - 4.0) * 0.5), floor((h - len) * 0.5), 4.0, len);
  } else {
-  // Subtle grab handle in the 7pt gutter between cards (lovesea PaneStage).
-  NSColor* subtle = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.16 : 0.12];
-  [subtle setFill];
-  const CGFloat handleH = MIN(42, MAX(0, NSHeight(self.bounds) - 24));
-  NSBezierPath* grip = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(midX - 1, floor((NSHeight(self.bounds) - handleH) / 2), 2, handleH)
-                                                       xRadius:1 yRadius:1];
-  [grip fill];
+  const CGFloat len = MIN(36.0, MAX(12.0, w - 16.0));
+  pillRect = NSMakeRect(floor((w - len) * 0.5), floor((h - 4.0) * 0.5), len, 4.0);
  }
+ [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:2.0 yRadius:2.0] fill];
 }
 - (void)mouseDown:(NSEvent*)event {
  [self.window makeFirstResponder:self];
+ self.didDrag = NO;
  if(event.clickCount >= 2) {
-  [self.owner evenSplitPanes:self];
+  [self.owner evenSplitDivider:self.dividerIndex stackSlot:self.stackSlot];
   return;
  }
  self.dragging = YES;
+ self.dragLastScreen = [self.window convertPointToScreen:event.locationInWindow];
  self.owner.splitDividerSnapped = NO;
  [self setNeedsDisplay:YES];
 }
 - (void)mouseDragged:(NSEvent*)event {
- [self.owner setSplitDivider:self.dividerIndex atWindowPoint:event.locationInWindow];
+ const NSPoint curScreen = [self.window convertPointToScreen:event.locationInWindow];
+ const CGFloat delta = self.isVerticalLine
+  ? (curScreen.x - self.dragLastScreen.x)
+  : (self.dragLastScreen.y - curScreen.y); // top-down delta for horizontal divider
+ if(!self.didDrag && fabs(delta) < 3.0) return;
+ self.didDrag = YES;
+ self.dragLastScreen = curScreen;
+ [self.owner setSplitDivider:self.dividerIndex stackSlot:self.stackSlot delta:delta];
 }
 - (void)mouseUp:(NSEvent*)event {
+ (void)event;
  self.dragging = NO;
  self.owner.splitDividerSnapped = NO;
  [self setNeedsDisplay:YES];
- [self.owner finishSplitResize];
+ if(self.didDrag) [self.owner finishSplitResize];
+ self.didDrag = NO;
 }
 - (void)keyDown:(NSEvent*)event {
- if(event.keyCode!=123 && event.keyCode!=124) { [super keyDown:event]; return; }
- NSPoint point=[self.owner.content convertPoint:NSMakePoint(NSMidX(self.frame)+(event.keyCode==123?-12:12),0) toView:nil];
- [self.owner setSplitDivider:self.dividerIndex atWindowPoint:point];
- [self.owner finishSplitResize];
+ if(self.isVerticalLine && (event.keyCode == 123 || event.keyCode == 124)) {
+  [self.owner setSplitDivider:self.dividerIndex stackSlot:self.stackSlot delta:(event.keyCode == 123 ? -16.0 : 16.0)];
+  [self.owner finishSplitResize];
+  return;
+ }
+ if(!self.isVerticalLine && (event.keyCode == 125 || event.keyCode == 126)) {
+  [self.owner setSplitDivider:self.dividerIndex stackSlot:self.stackSlot delta:(event.keyCode == 126 ? -16.0 : 16.0)];
+  [self.owner finishSplitResize];
+  return;
+ }
+ [super keyDown:event];
 }
 - (NSMenu*)menuForEvent:(NSEvent*)event {
+ (void)event;
  NSMenu* menu=[[NSMenu alloc] init];
- NSMenuItem* swap=[menu addItemWithTitle:@"Swap Split Sides" action:@selector(swapSplitSides:) keyEquivalent:@""];
- swap.target=self.owner;
+ NSMenuItem* flip=[menu addItemWithTitle:@"Flip Split View" action:@selector(flipActiveSplit:) keyEquivalent:@""];
+ flip.target=self.owner;
+ NSMenuItem* orient=[menu addItemWithTitle:(self.owner && [self.owner isActiveSplitVertical] ? @"Switch to Side-by-Side" : @"Switch to Top & Bottom")
+                                    action:@selector(toggleSplitOrientation:) keyEquivalent:@""];
+ orient.target=self.owner;
  NSMenuItem* even=[menu addItemWithTitle:@"Make Panes Even" action:@selector(evenSplitPanes:) keyEquivalent:@""];
  even.target=self.owner;
- NSMenuItem* add=[menu addItemWithTitle:@"Add Blank Pane to Split" action:@selector(addBlankPaneToSplit:) keyEquivalent:@""];
- add.target=self.owner;
  [menu addItem:[NSMenuItem separatorItem]];
- NSMenuItem* detach=[menu addItemWithTitle:@"Separate Focused Pane" action:@selector(detachSplitPane:) keyEquivalent:@""];
+ NSMenuItem* add=[menu addItemWithTitle:@"Add Right Split" action:@selector(addBlankPaneToSplit:) keyEquivalent:@""];
+ add.target=self.owner;
+ add.enabled=self.owner && ![self.owner isActiveSplitFull];
+ [menu addItem:[NSMenuItem separatorItem]];
+ NSMenuItem* detach=[menu addItemWithTitle:@"Remove Focused Pane from Split" action:@selector(detachSplitPane:) keyEquivalent:@""];
  detach.target=self.owner;
  NSMenuItem* close=[menu addItemWithTitle:@"Exit Split View" action:@selector(exitSplitView:) keyEquivalent:@""];
  close.target=self.owner;
@@ -3428,10 +3674,1088 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
 }
 @end
 
+// MARK: - Split Screen Drag Ghost, Sidebar Split Rows, Drop Preview, Pane Bar, Empty State & Toast
+
+@implementation SlateDragGhostPanel
+- (instancetype)init {
+ self = [super initWithContentRect:NSMakeRect(0, 0, 228, 44)
+                         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                           backing:NSBackingStoreBuffered defer:NO];
+ if(self) {
+  self.opaque = NO;
+  self.backgroundColor = NSColor.clearColor;
+  self.hasShadow = NO;
+  self.ignoresMouseEvents = YES;
+  self.releasedWhenClosed = NO;
+  self.level = NSFloatingWindowLevel;
+  self.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+
+  NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 228, 44)];
+  root.wantsLayer = YES;
+  root.layer.backgroundColor = NSColor.clearColor.CGColor;
+  self.contentView = root;
+
+  self.cardView = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.cardView.wantsLayer = YES;
+  if(@available(macOS 11.0, *)) self.cardView.layer.cornerCurve = kCACornerCurveContinuous;
+  [root addSubview:self.cardView];
+
+  self.previewWell = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.previewWell.wantsLayer = YES;
+  self.previewWell.layer.cornerRadius = 6.0;
+  if(@available(macOS 11.0, *)) self.previewWell.layer.cornerCurve = kCACornerCurveContinuous;
+  self.previewWell.hidden = YES;
+  [self.cardView addSubview:self.previewWell];
+
+  self.iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  self.iconView.imageScaling = NSImageScaleProportionallyDown;
+  [self.cardView addSubview:self.iconView];
+
+  self.titleLabel = [NSTextField labelWithString:@""];
+  self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.titleLabel.maximumNumberOfLines = 1;
+  [self.cardView addSubview:self.titleLabel];
+
+  self.hostLabel = [NSTextField labelWithString:@""];
+  self.hostLabel.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
+  self.hostLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.hostLabel.maximumNumberOfLines = 1;
+  self.hostLabel.hidden = YES;
+  [self.cardView addSubview:self.hostLabel];
+ }
+ return self;
+}
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+
+- (void)applyVisualStyleForMode:(SlateDragGhostMode)mode cardBounds:(NSRect)cb {
+ [CATransaction begin];
+ [CATransaction setDisableActions:YES];
+ const BOOL dark = self.darkTheme;
+ self.cardView.frame = cb;
+ const CGFloat w = NSWidth(cb), h = NSHeight(cb);
+
+ if(mode == SlateDragGhostModeSlot) {
+  self.cardView.layer.cornerRadius = 6.0;
+  self.cardView.layer.borderWidth = 0.75;
+  self.cardView.layer.borderColor = [(self.accentColor ?: NSColor.controlAccentColor) colorWithAlphaComponent:0.55].CGColor;
+  self.cardView.layer.backgroundColor = (dark
+   ? [NSColor colorWithSRGBRed:0.22 green:0.23 blue:0.26 alpha:0.96]
+   : [NSColor colorWithSRGBRed:0.98 green:0.98 blue:0.99 alpha:0.97]).CGColor;
+  self.cardView.layer.shadowOpacity = 0.0;
+  self.previewWell.hidden = YES;
+  self.hostLabel.hidden = YES;
+  self.iconView.frame = NSMakeRect(6.0, round((h - 15.0) * 0.5), 15.0, 15.0);
+  self.titleLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+  self.titleLabel.textColor = dark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.98] : [NSColor colorWithCalibratedWhite:0.10 alpha:0.96];
+  self.titleLabel.frame = NSMakeRect(25.0, round((h - 15.0) * 0.5), MAX(0.0, w - 30.0), 15.0);
+ } else if(mode == SlateDragGhostModePageCard) {
+  self.cardView.layer.cornerRadius = 10.0;
+  self.cardView.layer.borderWidth = 0.75;
+  self.cardView.layer.borderColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.28 : 0.16)].CGColor;
+  self.cardView.layer.backgroundColor = (dark
+   ? [NSColor colorWithSRGBRed:0.12 green:0.13 blue:0.16 alpha:0.94]
+   : [NSColor colorWithSRGBRed:0.98 green:0.98 blue:0.99 alpha:0.96]).CGColor;
+  self.cardView.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.cardView.layer.shadowOpacity = dark ? 0.42 : 0.20;
+  self.cardView.layer.shadowRadius = 12.0;
+  self.cardView.layer.shadowOffset = CGSizeMake(0.0, -4.0);
+  self.iconView.frame = NSMakeRect(12.0, h - 26.0, 15.0, 15.0);
+  self.titleLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightSemibold];
+  self.titleLabel.textColor = dark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.96] : [NSColor colorWithCalibratedWhite:0.10 alpha:0.94];
+  self.titleLabel.frame = NSMakeRect(33.0, h - 26.0, MAX(0.0, w - 44.0), 15.0);
+  self.hostLabel.hidden = NO;
+  self.hostLabel.textColor = dark ? [NSColor colorWithCalibratedWhite:0.75 alpha:0.78] : [NSColor colorWithCalibratedWhite:0.35 alpha:0.82];
+  self.hostLabel.frame = NSMakeRect(12.0, h - 44.0, MAX(0.0, w - 24.0), 14.0);
+  self.previewWell.hidden = NO;
+  self.previewWell.layer.backgroundColor = (dark
+   ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.06]
+   : [NSColor colorWithCalibratedWhite:0.0 alpha:0.045]).CGColor;
+  self.previewWell.frame = NSMakeRect(10.0, 10.0, MAX(0.0, w - 20.0), MAX(0.0, h - 60.0));
+ } else {
+  // SlateDragGhostModePill
+  self.cardView.layer.cornerRadius = 10.0;
+  self.cardView.layer.borderWidth = 0.5;
+  self.cardView.layer.borderColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.22 : 0.14)].CGColor;
+  self.cardView.layer.backgroundColor = (dark
+   ? [NSColor colorWithSRGBRed:0.16 green:0.17 blue:0.20 alpha:0.96]
+   : [NSColor colorWithSRGBRed:0.98 green:0.98 blue:0.99 alpha:0.96]).CGColor;
+  self.cardView.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.cardView.layer.shadowOpacity = dark ? 0.42 : 0.18;
+  self.cardView.layer.shadowRadius = 10.0;
+  self.cardView.layer.shadowOffset = CGSizeMake(0.0, -4.0);
+  self.previewWell.hidden = YES;
+  self.hostLabel.hidden = YES;
+  self.iconView.frame = NSMakeRect(10.0, round((h - 16.0) * 0.5), 16.0, 16.0);
+  self.titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+  self.titleLabel.textColor = dark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.96] : [NSColor colorWithCalibratedWhite:0.10 alpha:0.94];
+  self.titleLabel.frame = NSMakeRect(33.0, round((h - 16.0) * 0.5), MAX(0.0, w - 42.0), 16.0);
+ }
+ [CATransaction commit];
+}
+
+- (void)showPillForTab:(const slate::Tab&)tab icon:(NSImage*)icon atScreenPoint:(NSPoint)pt dark:(BOOL)dark accent:(NSColor*)accent {
+ self.hideGen += 1;
+ self.darkTheme = dark;
+ self.accentColor = accent;
+ self.iconView.image = icon;
+ self.titleLabel.stringValue = TabSidebarTitle(tab);
+ NSString* host = [NSURL URLWithString:Text(tab.url)].host ?: @"";
+ if([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
+ self.hostLabel.stringValue = host.length ? host : @"New Tab";
+ self.mode = SlateDragGhostModePill;
+ const CGFloat pad = 16.0;
+ const CGFloat pw = 216.0, ph = 34.0;
+ const NSRect winRect = NSMakeRect(round(pt.x - pw * 0.35 - pad), round(pt.y - ph * 0.5 - pad), pw + pad * 2.0, ph + pad * 2.0);
+ [self setFrame:winRect display:NO];
+ [self applyVisualStyleForMode:SlateDragGhostModePill cardBounds:NSMakeRect(pad, pad, pw, ph)];
+ self.alphaValue = 0.96;
+ [self orderFrontRegardless];
+}
+
+- (void)movePillToScreenPoint:(NSPoint)pt {
+ const CGFloat pad = 16.0;
+ const CGFloat pw = 216.0, ph = 34.0;
+ const NSRect target = NSMakeRect(round(pt.x - pw * 0.35 - pad), round(pt.y - ph * 0.5 - pad), pw + pad * 2.0, ph + pad * 2.0);
+ const BOOL morphing = (self.mode != SlateDragGhostModePill);
+ self.mode = SlateDragGhostModePill;
+ self.hideGen += 1;
+ if(morphing && !ArdiaReduceMotion()) {
+  [self orderFrontRegardless];
+  [self applyVisualStyleForMode:SlateDragGhostModePill cardBounds:NSMakeRect(pad, pad, pw, ph)];
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = 0.10;
+   ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+   [self.animator setFrame:target display:YES];
+   self.animator.alphaValue = 0.96;
+  } completionHandler:nil];
+ } else {
+  [self setFrame:target display:YES];
+  if(morphing) [self applyVisualStyleForMode:SlateDragGhostModePill cardBounds:NSMakeRect(pad, pad, pw, ph)];
+  self.alphaValue = 0.96;
+  if(!self.isVisible) [self orderFrontRegardless];
+ }
+}
+
+- (void)morphToSlotScreenRect:(NSRect)slotScreenRect {
+ const CGFloat pad = 4.0;
+ const NSRect target = NSInsetRect(slotScreenRect, -pad, -pad);
+ const BOOL changed = (self.mode != SlateDragGhostModeSlot) || !NSEqualRects(self.frame, target);
+ self.mode = SlateDragGhostModeSlot;
+ self.hideGen += 1;
+ if(!self.isVisible) [self orderFrontRegardless];
+ if(changed && !ArdiaReduceMotion()) {
+  [self applyVisualStyleForMode:SlateDragGhostModeSlot cardBounds:NSMakeRect(pad, pad, NSWidth(slotScreenRect), NSHeight(slotScreenRect))];
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = 0.10; // Critically damped 0.1s response feel
+   ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+   [self.animator setFrame:target display:YES];
+   self.animator.alphaValue = 1.0;
+  } completionHandler:nil];
+ } else {
+  [self setFrame:target display:YES];
+  [self applyVisualStyleForMode:SlateDragGhostModeSlot cardBounds:NSMakeRect(pad, pad, NSWidth(slotScreenRect), NSHeight(slotScreenRect))];
+  self.alphaValue = 1.0;
+ }
+}
+
+- (void)morphToPageCardAtScreenPoint:(NSPoint)pt {
+ const CGFloat pad = 16.0;
+ const CGFloat cw = 209.0, ch = 110.0;
+ const NSRect target = NSMakeRect(round(pt.x - cw * 0.5 - pad), round(pt.y - ch * 0.42 - pad), cw + pad * 2.0, ch + pad * 2.0);
+ const BOOL morphing = (self.mode != SlateDragGhostModePageCard);
+ self.mode = SlateDragGhostModePageCard;
+ self.hideGen += 1;
+ if(!self.isVisible) [self orderFrontRegardless];
+ if(morphing && !ArdiaReduceMotion()) {
+  [self applyVisualStyleForMode:SlateDragGhostModePageCard cardBounds:NSMakeRect(pad, pad, cw, ch)];
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = 0.06; // 60ms cubic ease-out pill -> page card morph
+   ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+   [self.animator setFrame:target display:YES];
+   self.animator.alphaValue = 0.96;
+  } completionHandler:nil];
+ } else {
+  [self setFrame:target display:YES];
+  if(morphing) [self applyVisualStyleForMode:SlateDragGhostModePageCard cardBounds:NSMakeRect(pad, pad, cw, ch)];
+  self.alphaValue = 0.96;
+ }
+}
+
+- (void)hideAnimated:(BOOL)animated {
+ const NSUInteger gen = ++self.hideGen;
+ self.mode = SlateDragGhostModeHidden;
+ if(!self.isVisible) return;
+ if(!animated || ArdiaReduceMotion()) {
+  [self orderOut:nil];
+  self.alphaValue = 0.0;
+  return;
+ }
+ __weak SlateDragGhostPanel* weakSelf = self;
+ [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+  ctx.duration = 0.10;
+  ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+  self.animator.alphaValue = 0.0;
+ } completionHandler:^{
+  SlateDragGhostPanel* s = weakSelf;
+  if(!s || s.hideGen != gen) return;
+  [s orderOut:nil];
+ }];
+}
+@end
+
+@interface SlateSidebarSplitPreviewView : NSView
+@property(weak) SlateDelegate* owner;
+@property(strong) NSArray<NSNumber*>* existingTabIds;
+@property NSInteger side; // 1 = Left, 2 = Right
+@property BOOL maxed;
+@property(strong) NSMutableArray<NSView*>* panePills;
+@property(strong) NSView* emptySlotView;
+@property(strong) NSView* maxLeftHalf;
+@property(strong) NSView* maxRightHalf;
+- (void)configureWithTabs:(NSArray<NSNumber*>*)tabs side:(NSInteger)side maxed:(BOOL)maxed animated:(BOOL)animated;
+- (NSRect)emptySlotFrameInSelf;
+@end
+
+@implementation SlateSidebarSplitPreviewView
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.panePills = [NSMutableArray array];
+  self.emptySlotView = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.emptySlotView.wantsLayer = YES;
+  self.emptySlotView.layer.cornerRadius = 6.0;
+  if(@available(macOS 11.0, *)) self.emptySlotView.layer.cornerCurve = kCACornerCurveContinuous;
+  [self addSubview:self.emptySlotView];
+
+  self.maxLeftHalf = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.maxLeftHalf.wantsLayer = YES;
+  self.maxLeftHalf.layer.cornerRadius = 10.0;
+  if(@available(macOS 11.0, *)) self.maxLeftHalf.layer.cornerCurve = kCACornerCurveContinuous;
+  self.maxLeftHalf.hidden = YES;
+  [self addSubview:self.maxLeftHalf];
+
+  self.maxRightHalf = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.maxRightHalf.wantsLayer = YES;
+  self.maxRightHalf.layer.cornerRadius = 10.0;
+  if(@available(macOS 11.0, *)) self.maxRightHalf.layer.cornerCurve = kCACornerCurveContinuous;
+  self.maxRightHalf.hidden = YES;
+  [self addSubview:self.maxRightHalf];
+ }
+ return self;
+}
+- (NSView*)hitTest:(NSPoint)point { (void)point; return nil; }
+- (NSRect)emptySlotFrameInSelf {
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ const CGFloat inset = 4.0, gap = 4.0;
+ const NSUInteger existing = MAX((NSUInteger)1, self.existingTabIds.count);
+ const NSUInteger slots = existing + 1;
+ const CGFloat slotW = MAX(20.0, (w - inset * 2.0 - gap * (CGFloat)(slots - 1)) / (CGFloat)slots);
+ const CGFloat paneH = MAX(18.0, h - inset * 2.0);
+ const CGFloat pitch = slotW + gap;
+ const CGFloat x = (self.side == 1) ? inset : (inset + (CGFloat)existing * pitch);
+ return NSMakeRect(round(x), round((h - paneH) * 0.5), round(slotW), round(paneH));
+}
+- (void)configureWithTabs:(NSArray<NSNumber*>*)tabs side:(NSInteger)side maxed:(BOOL)maxed animated:(BOOL)animated {
+ self.existingTabIds = tabs ?: @[];
+ self.side = (side == 1) ? 1 : 2;
+ self.maxed = maxed;
+
+ const BOOL dark = self.owner ? [self.owner isDarkAppearance] : YES;
+ NSColor* ink = self.owner.accentInk ?: NSColor.labelColor;
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+
+ if(maxed) {
+  self.emptySlotView.hidden = YES;
+  for(NSView* v in self.panePills) v.hidden = YES;
+  self.maxLeftHalf.hidden = NO;
+  self.maxRightHalf.hidden = NO;
+  const CGFloat gap = 14.0;
+  const CGFloat halfW = MAX(10.0, (w - gap) * 0.5);
+  self.maxLeftHalf.frame = NSMakeRect(0.0, 2.0, halfW, MAX(0.0, h - 4.0));
+  self.maxRightHalf.frame = NSMakeRect(halfW + gap, 2.0, halfW, MAX(0.0, h - 4.0));
+  NSColor* hotFill = dark ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.30] : [NSColor colorWithCalibratedWhite:0.0 alpha:0.09];
+  NSColor* idleFill = dark ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.08] : [NSColor colorWithCalibratedWhite:0.0 alpha:0.03];
+  self.maxLeftHalf.layer.backgroundColor = (self.side == 1 ? hotFill : idleFill).CGColor;
+  self.maxRightHalf.layer.backgroundColor = (self.side == 2 ? hotFill : idleFill).CGColor;
+  return;
+ }
+
+ self.maxLeftHalf.hidden = YES;
+ self.maxRightHalf.hidden = YES;
+ self.emptySlotView.hidden = NO;
+
+ const NSUInteger existing = self.existingTabIds.count;
+ while(self.panePills.count < existing) {
+  NSView* pill = [[NSView alloc] initWithFrame:NSZeroRect];
+  pill.wantsLayer = YES;
+  pill.layer.cornerRadius = 6.0;
+  if(@available(macOS 11.0, *)) pill.layer.cornerCurve = kCACornerCurveContinuous;
+  NSImageView* ic = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  ic.identifier = @"pv-icon";
+  ic.imageScaling = NSImageScaleProportionallyDown;
+  [pill addSubview:ic];
+  NSTextField* lbl = [NSTextField labelWithString:@""];
+  lbl.identifier = @"pv-label";
+  lbl.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+  lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+  [pill addSubview:lbl];
+  [self addSubview:pill];
+  [self.panePills addObject:pill];
+ }
+
+ const CGFloat inset = 4.0, gap = 4.0;
+ const NSUInteger slots = existing + 1;
+ const CGFloat slotW = MAX(20.0, (w - inset * 2.0 - gap * (CGFloat)(slots - 1)) / (CGFloat)slots);
+ const CGFloat paneH = MAX(18.0, h - inset * 2.0);
+ const CGFloat paneY = round((h - paneH) * 0.5);
+ const CGFloat pitch = slotW + gap;
+ const CGFloat shift = (self.side == 1) ? pitch : 0.0;
+
+ NSColor* emptyFill = [ink colorWithAlphaComponent:dark ? 0.14 : 0.09];
+ NSColor* restFill = [ink colorWithAlphaComponent:dark ? 0.09 : 0.06];
+ self.emptySlotView.layer.backgroundColor = emptyFill.CGColor;
+
+ const BOOL runAnim = animated && !ArdiaReduceMotion();
+ if(runAnim) {
+  [NSAnimationContext beginGrouping];
+  NSAnimationContext.currentContext.duration = 0.10;
+  NSAnimationContext.currentContext.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+ }
+ const NSRect emptyRect = [self emptySlotFrameInSelf];
+ if(runAnim) self.emptySlotView.animator.frame = emptyRect;
+ else self.emptySlotView.frame = emptyRect;
+
+ for(NSUInteger i = 0; i < self.panePills.count; ++i) {
+  NSView* pill = self.panePills[i];
+  if(i >= existing) { pill.hidden = YES; continue; }
+  pill.hidden = NO;
+  pill.layer.backgroundColor = restFill.CGColor;
+  const TabId tid = self.existingTabIds[i].unsignedLongLongValue;
+  const auto* t = model.find(tid);
+  const NSRect targetF = NSMakeRect(round(inset + (CGFloat)i * pitch + shift), paneY, round(slotW), round(paneH));
+  if(runAnim) pill.animator.frame = targetF;
+  else pill.frame = targetF;
+  NSImageView* ic = (NSImageView*)SplitChild(pill, @"pv-icon");
+  NSTextField* lbl = (NSTextField*)SplitChild(pill, @"pv-label");
+  if(ic) {
+   ic.image = (t && self.owner) ? [self.owner iconForTab:*t] : nil;
+   ic.frame = NSMakeRect(6.0, round((paneH - 15.0) * 0.5), 15.0, 15.0);
+  }
+  if(lbl) {
+   lbl.stringValue = t ? TabSidebarTitle(*t) : @"";
+   lbl.textColor = [ink colorWithAlphaComponent:0.86];
+   lbl.frame = NSMakeRect(25.0, round((paneH - 15.0) * 0.5), MAX(0.0, slotW - 29.0), 15.0);
+  }
+ }
+ if(runAnim) [NSAnimationContext endGrouping];
+}
+- (void)layout {
+ [super layout];
+ if(!self.hidden && self.existingTabIds.count > 0) {
+  [self configureWithTabs:self.existingTabIds side:self.side maxed:self.maxed animated:NO];
+ }
+}
+@end
+
+@interface SlateSplitMiniPane : NSView
+@property(weak) SlateDelegate* owner;
+@property TabId tabId;
+@property BOOL activePane;
+@property BOOL rowActive;
+@property BOOL hovered;
+@property(strong) SlateTabBubble* bubble;
+@property(strong) NSTextField* titleLabel;
+@property(strong) SlateTabActionButton* closeButton;
+@property(strong) NSTrackingArea* hoverArea;
+- (void)configureWithTab:(const slate::Tab&)tab activePane:(BOOL)activePane rowActive:(BOOL)rowActive;
+@end
+
+@implementation SlateSplitMiniPane
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 6.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+
+  self.bubble = [[SlateTabBubble alloc] initWithFrame:NSMakeRect(6, 5, 16, 16)];
+  [self addSubview:self.bubble];
+
+  self.titleLabel = [NSTextField labelWithString:@""];
+  self.titleLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+  self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.titleLabel.maximumNumberOfLines = 1;
+  self.titleLabel.usesSingleLineMode = YES;
+  self.titleLabel.cell.wraps = NO;
+  self.titleLabel.cell.scrollable = NO;
+  [self addSubview:self.titleLabel];
+
+  self.closeButton = [[SlateTabActionButton alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
+  self.closeButton.image = SlateCachedSymbol(@"xmark", @"Close Pane", 9.0, NSFontWeightSemibold);
+  self.closeButton.toolTip = @"Close Pane (⌥-click to detach)";
+  self.closeButton.target = self;
+  self.closeButton.action = @selector(closePaneClicked:);
+  self.closeButton.hidden = YES;
+  [self addSubview:self.closeButton];
+ }
+ return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.hoverArea) [self removeTrackingArea:self.hoverArea];
+ self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.hoverArea];
+}
+- (void)viewDidHide {
+ [super viewDidHide];
+ self.hovered = NO;
+ [self updateVisualsAnimated:NO];
+}
+- (void)mouseEntered:(NSEvent*)event {
+ (void)event;
+ self.hovered = YES;
+ [self updateVisualsAnimated:YES];
+}
+- (void)mouseExited:(NSEvent*)event {
+ (void)event;
+ self.hovered = NO;
+ [self updateVisualsAnimated:YES];
+}
+- (void)closePaneClicked:(id)sender {
+ (void)sender;
+ if(!self.owner || !self.tabId) return;
+ const BOOL optHeld = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
+ if(optHeld) [self.owner detachTabFromSplit:self.tabId];
+ else [self.owner closeTabWithId:self.tabId];
+}
+- (void)otherMouseDown:(NSEvent*)event {
+ if(event.buttonNumber == 2 && self.owner && self.tabId) {
+  [self.owner closeTabWithId:self.tabId];
+  return;
+ }
+ [super otherMouseDown:event];
+}
+- (void)configureWithTab:(const slate::Tab&)tab activePane:(BOOL)activePane rowActive:(BOOL)rowActive {
+ self.tabId = tab.id;
+ self.activePane = activePane;
+ self.rowActive = rowActive;
+ self.bubble.owner = self.owner;
+ self.bubble.tabId = tab.id;
+ self.bubble.selectedTab = activePane;
+ auto loadIt = runtimes.find(tab.id);
+ self.bubble.loading = (loadIt != runtimes.end() && loadIt->second.loading);
+ const BOOL asleep = !model.live(tab.id) && !activePane && tab.url != "about:blank";
+ self.bubble.asleep = asleep;
+ self.bubble.mark = self.owner ? [self.owner iconForTab:tab] : nil;
+ NSString* title = TabSidebarTitle(tab);
+ self.titleLabel.stringValue = title;
+ self.titleLabel.alphaValue = asleep ? 0.60 : 1.0;
+ self.toolTip = title;
+ self.closeButton.contentTintColor = self.owner.accentMuted ?: NSColor.secondaryLabelColor;
+ [self.bubble setNeedsDisplay:YES];
+ [self updateVisualsAnimated:NO];
+}
+- (void)updateVisualsAnimated:(BOOL)animated {
+ [CATransaction begin];
+ const BOOL runAnim = animated && !ArdiaReduceMotion();
+ [CATransaction setDisableActions:!runAnim];
+ if(runAnim) {
+  [CATransaction setAnimationDuration:(self.hovered ? 0.05 : 0.20)];
+  [CATransaction setAnimationTimingFunction:ArdiaCurveHoverFade()];
+ }
+ const BOOL dark = self.owner ? [self.owner isDarkAppearance] : YES;
+ NSColor* ink = self.owner.accentInk ?: NSColor.labelColor;
+ NSColor* bg = NSColor.clearColor;
+ if(self.rowActive) {
+  if(self.activePane) {
+   bg = dark ? [NSColor colorWithCalibratedWhite:1.0 alpha:(self.hovered ? 0.20 : 0.16)]
+             : [NSColor colorWithCalibratedWhite:1.0 alpha:(self.hovered ? 0.96 : 0.88)];
+  } else {
+   bg = dark ? [NSColor colorWithCalibratedWhite:1.0 alpha:(self.hovered ? 0.11 : 0.05)]
+             : [NSColor colorWithCalibratedWhite:0.0 alpha:(self.hovered ? 0.07 : 0.03)];
+  }
+ } else if(self.hovered) {
+  bg = [ink colorWithAlphaComponent:(dark ? 0.10 : 0.07)];
+ }
+ self.layer.backgroundColor = bg.CGColor;
+ [CATransaction commit];
+
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ const BOOL showClose = self.hovered && w >= 34.0;
+ const BOOL iconGivesWay = showClose && w < 52.0;
+
+ self.bubble.hidden = iconGivesWay;
+ if(!iconGivesWay) {
+  self.bubble.frame = NSMakeRect(6.0, round((h - 15.0) * 0.5), 15.0, 15.0);
+ }
+ self.closeButton.hidden = !showClose;
+ if(showClose) {
+  self.closeButton.frame = NSMakeRect(w - 22.0, round((h - 20.0) * 0.5), 20.0, 20.0);
+ }
+ const CGFloat labelX = iconGivesWay ? 6.0 : 25.0;
+ const CGFloat rightLimit = showClose ? (w - 24.0) : (w - 5.0);
+ self.titleLabel.hidden = (rightLimit - labelX) < 12.0;
+ self.titleLabel.frame = NSMakeRect(labelX, round((h - 15.0) * 0.5), MAX(0.0, rightLimit - labelX), 15.0);
+ self.titleLabel.font = [NSFont systemFontOfSize:12.0 weight:(self.activePane ? NSFontWeightMedium : NSFontWeightRegular)];
+ self.titleLabel.textColor = self.activePane ? ink : [ink colorWithAlphaComponent:(self.hovered ? 0.90 : 0.76)];
+}
+- (void)layout {
+ [super layout];
+ [self updateVisualsAnimated:NO];
+}
+@end
+
+@interface SlateSplitSideRowCell : NSView
+@property(weak) SlateDelegate* owner;
+@property(strong) NSMutableArray<SlateSplitMiniPane*>* panes;
+@property(strong) NSArray<NSNumber*>* tabIds;
+- (void)configureWithTabs:(const std::vector<TabId>&)tabs activeTab:(TabId)activeId;
+- (TabId)tabIdAtPointInRow:(NSPoint)pt;
+@end
+
+@implementation SlateSplitSideRowCell
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.panes = [NSMutableArray array];
+ }
+ return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (void)configureWithTabs:(const std::vector<TabId>&)tabs activeTab:(TabId)activeId {
+ NSMutableArray<NSNumber*>* ids = [NSMutableArray arrayWithCapacity:tabs.size()];
+ BOOL rowActive = NO;
+ for(TabId tid : tabs) {
+  [ids addObject:@(tid)];
+  if(tid == activeId) rowActive = YES;
+ }
+ self.tabIds = ids;
+ while(self.panes.count < tabs.size()) {
+  SlateSplitMiniPane* mp = [[SlateSplitMiniPane alloc] initWithFrame:NSZeroRect];
+  mp.owner = self.owner;
+  [self addSubview:mp];
+  [self.panes addObject:mp];
+ }
+ for(NSUInteger i = 0; i < self.panes.count; ++i) {
+  SlateSplitMiniPane* mp = self.panes[i];
+  if(i >= tabs.size()) { mp.hidden = YES; continue; }
+  mp.hidden = NO;
+  mp.owner = self.owner;
+  if(const auto* t = model.find(tabs[i])) {
+   [mp configureWithTab:*t activePane:(tabs[i] == activeId) rowActive:rowActive];
+  }
+ }
+ [self layoutPanes];
+}
+- (void)layoutPanes {
+ const NSUInteger count = self.tabIds.count;
+ if(count == 0) return;
+ const CGFloat w = NSWidth(self.bounds);
+ const CGFloat h = NSHeight(self.bounds);
+ const CGFloat insetX = 4.0;
+ const CGFloat gap = 4.0;
+ const CGFloat paneH = MAX(18.0, MIN(26.0, h - 8.0));
+ const CGFloat paneY = round((h - paneH) * 0.5);
+ const CGFloat paneW = MAX(16.0, (w - insetX * 2.0 - gap * (CGFloat)(count - 1)) / (CGFloat)count);
+ for(NSUInteger i = 0; i < count && i < self.panes.count; ++i) {
+  self.panes[i].frame = NSMakeRect(round(insetX + (CGFloat)i * (paneW + gap)), paneY, round(paneW), paneH);
+ }
+}
+- (void)layout {
+ [super layout];
+ [self layoutPanes];
+}
+- (TabId)tabIdAtPointInRow:(NSPoint)pt {
+ for(NSUInteger i = 0; i < self.tabIds.count && i < self.panes.count; ++i) {
+  SlateSplitMiniPane* mp = self.panes[i];
+  if(!mp.hidden && NSPointInRect(pt, NSInsetRect(mp.frame, -2.0, -4.0))) return mp.tabId;
+ }
+ return self.tabIds.firstObject ? self.tabIds.firstObject.unsignedLongLongValue : 0;
+}
+@end
+
+@interface SlateSplitToastPanel : NSPanel
+@property(strong) NSView* pillView;
+@property(strong) NSImageView* iconView;
+@property(strong) NSTextField* titleLabel;
+@property(strong) NSTextField* subLabel;
+@property NSUInteger dismissGen;
+- (void)showInWindow:(NSWindow*)parent title:(NSString*)title message:(NSString*)message symbol:(NSString*)symbol dark:(BOOL)dark;
+@end
+
+@implementation SlateSplitToastPanel
+- (instancetype)init {
+ self = [super initWithContentRect:NSMakeRect(0, 0, 340, 56)
+                         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                           backing:NSBackingStoreBuffered defer:NO];
+ if(self) {
+  self.opaque = NO;
+  self.backgroundColor = NSColor.clearColor;
+  self.hasShadow = NO;
+  self.ignoresMouseEvents = YES;
+  self.releasedWhenClosed = NO;
+  self.level = NSFloatingWindowLevel;
+  self.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+  NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 340, 56)];
+  root.wantsLayer = YES;
+  self.contentView = root;
+
+  self.pillView = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.pillView.wantsLayer = YES;
+  self.pillView.layer.cornerRadius = 14.0;
+  if(@available(macOS 11.0, *)) self.pillView.layer.cornerCurve = kCACornerCurveContinuous;
+  self.pillView.layer.borderWidth = 0.75;
+  self.pillView.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.pillView.layer.shadowRadius = 14.0;
+  self.pillView.layer.shadowOffset = CGSizeMake(0.0, -4.0);
+  [root addSubview:self.pillView];
+
+  self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(14, 14, 20, 20)];
+  self.iconView.imageScaling = NSImageScaleProportionallyDown;
+  [self.pillView addSubview:self.iconView];
+
+  self.titleLabel = [NSTextField labelWithString:@""];
+  self.titleLabel.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+  [self.pillView addSubview:self.titleLabel];
+
+  self.subLabel = [NSTextField labelWithString:@""];
+  self.subLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  [self.pillView addSubview:self.subLabel];
+ }
+ return self;
+}
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)showInWindow:(NSWindow*)parent title:(NSString*)title message:(NSString*)message symbol:(NSString*)symbol dark:(BOOL)dark {
+ if(!parent) return;
+ const NSUInteger gen = ++self.dismissGen;
+ self.titleLabel.stringValue = title ?: @"";
+ self.subLabel.stringValue = message ?: @"";
+ if(@available(macOS 11.0, *)) {
+  NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:15.0 weight:NSFontWeightMedium];
+  self.iconView.image = [[NSImage imageWithSystemSymbolName:(symbol.length ? symbol : @"rectangle.split.3x1") accessibilityDescription:nil] imageWithSymbolConfiguration:cfg];
+ }
+ const CGFloat tw = ceil([self.titleLabel.stringValue sizeWithAttributes:@{NSFontAttributeName: self.titleLabel.font}].width);
+ const CGFloat sw = ceil([self.subLabel.stringValue sizeWithAttributes:@{NSFontAttributeName: self.subLabel.font}].width);
+ const CGFloat pillW = MIN(400.0, MAX(230.0, 46.0 + MAX(tw, sw) + 18.0));
+ const CGFloat pillH = 48.0;
+ const CGFloat pad = 16.0;
+ const NSRect pf = parent.frame;
+ const NSRect wf = NSMakeRect(round(NSMidX(pf) - (pillW + pad * 2.0) * 0.5),
+                              round(NSMaxY(pf) - 96.0 - pillH - pad),
+                              pillW + pad * 2.0, pillH + pad * 2.0);
+ [self setFrame:wf display:NO];
+ self.pillView.frame = NSMakeRect(pad, pad, pillW, pillH);
+ self.pillView.layer.backgroundColor = (dark
+  ? [NSColor colorWithSRGBRed:0.13 green:0.13 blue:0.15 alpha:0.95]
+  : [NSColor colorWithSRGBRed:0.99 green:0.99 blue:1.0 alpha:0.97]).CGColor;
+ self.pillView.layer.borderColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.16 : 0.10)].CGColor;
+ self.pillView.layer.shadowOpacity = dark ? 0.42 : 0.18;
+ self.iconView.contentTintColor = dark ? [NSColor colorWithCalibratedWhite:0.95 alpha:0.92] : [NSColor colorWithCalibratedWhite:0.15 alpha:0.88];
+ self.titleLabel.textColor = dark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.98] : [NSColor colorWithCalibratedWhite:0.10 alpha:0.96];
+ self.subLabel.textColor = dark ? [NSColor colorWithCalibratedWhite:0.78 alpha:0.82] : [NSColor colorWithCalibratedWhite:0.35 alpha:0.86];
+ self.iconView.frame = NSMakeRect(14.0, round((pillH - 20.0) * 0.5), 20.0, 20.0);
+ self.titleLabel.frame = NSMakeRect(42.0, pillH - 21.0, pillW - 54.0, 16.0);
+ self.subLabel.frame = NSMakeRect(42.0, 8.0, pillW - 54.0, 15.0);
+
+ self.alphaValue = 0.0;
+ [self orderFrontRegardless];
+ [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+  ctx.duration = 0.14;
+  ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+  self.animator.alphaValue = 1.0;
+ } completionHandler:nil];
+
+ __weak SlateSplitToastPanel* weakSelf = self;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  SlateSplitToastPanel* s = weakSelf;
+  if(!s || s.dismissGen != gen) return;
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = 0.18;
+   ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+   s.animator.alphaValue = 0.0;
+  } completionHandler:^{
+   if(s.dismissGen == gen) [s orderOut:nil];
+  }];
+ });
+}
+@end
+
+@interface SlateSplitDropPreviewCard : NSView
+@property(strong) NSImageView* iconView;
+@property(strong) NSTextField* labelView;
+@property slate::SplitDropSide currentSide;
+- (void)configureForSide:(slate::SplitDropSide)side verticalSwap:(BOOL)verticalSwap inRect:(NSRect)rect animated:(BOOL)animated;
+@end
+
+@implementation SlateSplitDropPreviewCard
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 20.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+  self.layer.backgroundColor = [NSColor colorWithSRGBRed:18.0/255.0 green:20.0/255.0 blue:28.0/255.0 alpha:0.58].CGColor;
+  self.layer.borderWidth = 1.5;
+  self.layer.borderColor = [NSColor colorWithCalibratedWhite:1.0 alpha:0.85].CGColor;
+  self.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.layer.shadowOpacity = 0.30;
+  self.layer.shadowRadius = 12.0;
+  self.layer.shadowOffset = CGSizeMake(0.0, -2.0);
+
+  self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 22, 18)];
+  self.iconView.imageScaling = NSImageScaleProportionallyDown;
+  self.iconView.contentTintColor = NSColor.whiteColor;
+  [self addSubview:self.iconView];
+
+  self.labelView = [NSTextField labelWithString:@""];
+  self.labelView.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
+  self.labelView.textColor = NSColor.whiteColor;
+  self.labelView.lineBreakMode = NSLineBreakByTruncatingTail;
+  [self addSubview:self.labelView];
+ }
+ return self;
+}
+- (NSView*)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)layoutContentForWidth:(CGFloat)w height:(CGFloat)h {
+ const BOOL showLabel = (w >= 96.0 && h >= 40.0 && self.labelView.stringValue.length > 0);
+ self.labelView.hidden = !showLabel;
+ if(showLabel) {
+  const CGFloat lw = MIN(w - 48.0, ceil([self.labelView.stringValue sizeWithAttributes:@{NSFontAttributeName: self.labelView.font}].width) + 4.0);
+  const CGFloat totalW = 22.0 + 6.0 + lw;
+  const CGFloat sx = round((w - totalW) * 0.5);
+  self.iconView.frame = NSMakeRect(sx, round((h - 18.0) * 0.5), 22.0, 18.0);
+  self.labelView.frame = NSMakeRect(sx + 28.0, round((h - 17.0) * 0.5), lw, 17.0);
+ } else {
+  self.iconView.frame = NSMakeRect(round((w - 22.0) * 0.5), round((h - 18.0) * 0.5), 22.0, 18.0);
+ }
+}
+- (void)configureForSide:(slate::SplitDropSide)side verticalSwap:(BOOL)verticalSwap inRect:(NSRect)rect animated:(BOOL)animated {
+ self.currentSide = side;
+ const BOOL compact = NSWidth(rect) < 160.0;
+ NSString* sym = @"rectangle.righthalf.filled";
+ NSString* text = @"Add right split";
+ switch(side) {
+  case slate::SplitDropSide::Left:
+   sym = @"rectangle.lefthalf.filled";
+   text = compact ? @"Left" : @"Add left split";
+   break;
+  case slate::SplitDropSide::Right:
+   sym = @"rectangle.righthalf.filled";
+   text = compact ? @"Right" : @"Add right split";
+   break;
+  case slate::SplitDropSide::Top:
+   sym = @"rectangle.tophalf.filled";
+   text = compact ? @"Top" : @"Add top split";
+   break;
+  case slate::SplitDropSide::Bottom:
+   sym = @"rectangle.bottomhalf.filled";
+   text = compact ? @"Bottom" : @"Add bottom split";
+   break;
+  case slate::SplitDropSide::Center:
+   sym = verticalSwap ? @"arrow.up.arrow.down" : @"arrow.left.arrow.right";
+   text = compact ? @"Swap" : @"Swap panes";
+   break;
+  default: break;
+ }
+ if(@available(macOS 11.0, *)) {
+  NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:16.0 weight:NSFontWeightMedium];
+  self.iconView.image = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:text] imageWithSymbolConfiguration:cfg];
+ }
+ self.labelView.stringValue = text;
+ if(animated && !ArdiaReduceMotion()) {
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+   ctx.duration = 0.10;
+   ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+   self.animator.frame = rect;
+  } completionHandler:nil];
+ } else {
+  self.frame = rect;
+ }
+ [self layoutContentForWidth:NSWidth(rect) height:NSHeight(rect)];
+}
+- (void)layout {
+ [super layout];
+ [self layoutContentForWidth:NSWidth(self.bounds) height:NSHeight(self.bounds)];
+}
+@end
+
+@interface SlateSplitPaneHandleButton : NSButton
+@property(weak) SlateDelegate* owner;
+@property TabId tabId;
+@property CFTimeInterval lastDragEndedAt;
+@end
+@implementation SlateSplitPaneHandleButton
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (void)mouseDown:(NSEvent*)event {
+ if(!self.owner || !self.tabId || !self.window) return;
+ const NSPoint startScreen = [self.window convertPointToScreen:event.locationInWindow];
+ BOOL dragged = NO;
+ while(YES) {
+  NSEvent* next = [self.window nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
+   untilDate:NSDate.distantFuture inMode:NSEventTrackingRunLoopMode dequeue:YES];
+  if(!next) break;
+  const NSPoint cur = [self.window convertPointToScreen:next.locationInWindow];
+  if(next.type == NSEventTypeLeftMouseDragged) {
+   if(hypot(cur.x - startScreen.x, cur.y - startScreen.y) > 10.0) {
+    dragged = YES;
+    [self.owner beginPaneDragForTab:self.tabId fromEvent:next];
+    self.lastDragEndedAt = CACurrentMediaTime();
+    break;
+   }
+  } else {
+   break;
+  }
+ }
+ if(!dragged && (CACurrentMediaTime() - self.lastDragEndedAt) > 0.30) {
+  [self.owner showSplitMenuForTab:self.tabId anchor:self];
+ }
+}
+@end
+
+@interface SlateSplitPaneBar : NSView
+@property(weak) SlateDelegate* owner;
+@property TabId tabId;
+@property(strong) SlateSplitPaneHandleButton* splitButton;
+@property(strong) NSButton* closeButton;
+- (void)configureForTab:(TabId)tabId verticalSplit:(BOOL)verticalSplit focused:(BOOL)focused dark:(BOOL)dark;
+@end
+@implementation SlateSplitPaneBar
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 11.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+  self.layer.borderWidth = 0.5;
+  self.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.layer.shadowRadius = 6.0;
+  self.layer.shadowOffset = CGSizeMake(0.0, -2.0);
+
+  self.splitButton = [[SlateSplitPaneHandleButton alloc] initWithFrame:NSMakeRect(4, 2, 22, 20)];
+  self.splitButton.bordered = NO;
+  self.splitButton.imagePosition = NSImageOnly;
+  self.splitButton.refusesFirstResponder = YES;
+  self.splitButton.toolTip = @"Split View (click for menu, drag to move/swap)";
+  [self addSubview:self.splitButton];
+
+  self.closeButton = [NSButton buttonWithImage:SlateCachedSymbol(@"xmark", @"Close Pane", 9.5, NSFontWeightMedium)
+                                        target:self action:@selector(closeClicked:)];
+  self.closeButton.frame = NSMakeRect(28, 2, 22, 20);
+  self.closeButton.bordered = NO;
+  self.closeButton.imagePosition = NSImageOnly;
+  self.closeButton.refusesFirstResponder = YES;
+  self.closeButton.toolTip = @"Close Pane (⌥-click to detach)";
+  [self addSubview:self.closeButton];
+ }
+ return self;
+}
+- (void)closeClicked:(id)sender {
+ (void)sender;
+ if(!self.owner || !self.tabId) return;
+ const BOOL optHeld = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
+ if(optHeld) [self.owner detachTabFromSplit:self.tabId];
+ else [self.owner closeTabWithId:self.tabId];
+}
+- (void)configureForTab:(TabId)tabId verticalSplit:(BOOL)verticalSplit focused:(BOOL)focused dark:(BOOL)dark {
+ self.tabId = tabId;
+ self.splitButton.owner = self.owner;
+ self.splitButton.tabId = tabId;
+ NSString* sym = verticalSplit ? @"rectangle.split.1x2" : @"rectangle.split.2x1";
+ self.splitButton.image = SlateCachedSymbol(sym, @"Split View", 11.0, NSFontWeightRegular);
+ self.layer.backgroundColor = (dark
+  ? [NSColor colorWithSRGBRed:0.13 green:0.13 blue:0.15 alpha:0.90]
+  : [NSColor colorWithSRGBRed:0.99 green:0.99 blue:1.0 alpha:0.92]).CGColor;
+ self.layer.borderColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.16 : 0.10)].CGColor;
+ self.layer.shadowOpacity = dark ? 0.30 : 0.12;
+ NSColor* tint = dark ? [NSColor colorWithCalibratedWhite:0.92 alpha:0.88] : [NSColor colorWithCalibratedWhite:0.18 alpha:0.85];
+ self.splitButton.contentTintColor = tint;
+ self.closeButton.contentTintColor = tint;
+ self.alphaValue = focused ? 0.96 : 0.62;
+}
+@end
+
+@interface SlateSplitEmptyCard : NSView <NSTextFieldDelegate>
+@property(weak) SlateDelegate* owner;
+@property TabId emptyTabId;
+@property(strong) NSTextField* headerLabel;
+@property(strong) NSView* searchBox;
+@property(strong) NSImageView* searchIcon;
+@property(strong) NSTextField* searchField;
+@property(strong) NSView* listContainer;
+- (void)rebuildForEmptyTab:(TabId)emptyTabId dark:(BOOL)dark;
+- (void)focusSearch;
+@end
+@implementation SlateSplitEmptyCard
+- (instancetype)initWithFrame:(NSRect)frame {
+ if(self = [super initWithFrame:frame]) {
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 16.0;
+  if(@available(macOS 11.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+  self.layer.borderWidth = 0.75;
+  self.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.layer.shadowRadius = 16.0;
+  self.layer.shadowOffset = CGSizeMake(0.0, -6.0);
+
+  self.headerLabel = [NSTextField labelWithString:@"Add a tab to this Split View"];
+  self.headerLabel.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+  [self addSubview:self.headerLabel];
+
+  self.searchBox = [[NSView alloc] initWithFrame:NSZeroRect];
+  self.searchBox.wantsLayer = YES;
+  self.searchBox.layer.cornerRadius = 10.0;
+  if(@available(macOS 11.0, *)) self.searchBox.layer.cornerCurve = kCACornerCurveContinuous;
+  [self addSubview:self.searchBox];
+
+  self.searchIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(10, 10, 15, 15)];
+  self.searchIcon.image = SlateCachedSymbol(@"magnifyingglass", @"Search", 12.0, NSFontWeightMedium);
+  [self.searchBox addSubview:self.searchIcon];
+
+  self.searchField = [[NSTextField alloc] initWithFrame:NSZeroRect];
+  self.searchField.bordered = NO;
+  self.searchField.bezeled = NO;
+  self.searchField.drawsBackground = NO;
+  self.searchField.focusRingType = NSFocusRingTypeNone;
+  self.searchField.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+  self.searchField.placeholderString = @"Search or enter address";
+  self.searchField.delegate = self;
+  self.searchField.target = self;
+  self.searchField.action = @selector(submitSearch:);
+  [self.searchBox addSubview:self.searchField];
+
+  self.listContainer = [[NSView alloc] initWithFrame:NSZeroRect];
+  [self addSubview:self.listContainer];
+ }
+ return self;
+}
+- (void)focusSearch {
+ if(self.window && !self.hidden) {
+  [self.window makeFirstResponder:self.searchField];
+ }
+}
+- (void)submitSearch:(id)sender {
+ (void)sender;
+ NSString* q = [self.searchField.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ if(!q.length || !self.owner || !self.emptyTabId) return;
+ self.searchField.stringValue = @"";
+ const auto target = ResolveSearchAddress(q.UTF8String ?: "");
+ if(target.url.empty()) return;
+ model.update(self.emptyTabId, target.url, {});
+ [self.owner activateTab:self.emptyTabId];
+ if(auto it = runtimes.find(self.emptyTabId); it != runtimes.end() && it->second.engine) {
+  it->second.engine->navigate(target.url);
+ }
+ [self.owner refresh];
+ [self.owner scheduleSave];
+}
+- (BOOL)control:(NSControl*)control textView:(NSTextView*)textView doCommandBySelector:(SEL)commandSelector {
+ (void)control; (void)textView;
+ if(commandSelector == @selector(cancelOperation:)) {
+  if(self.searchField.stringValue.length > 0) {
+   self.searchField.stringValue = @"";
+  } else if(self.owner && self.emptyTabId) {
+   [self.owner closeTabWithId:self.emptyTabId];
+  }
+  return YES;
+ }
+ return NO;
+}
+- (void)pickSuggestion:(NSButton*)sender {
+ const TabId openId = (TabId)sender.tag;
+ if(openId && self.owner && self.emptyTabId) {
+  [self.owner replaceEmptySplitTab:self.emptyTabId withTab:openId];
+ }
+}
+- (void)rebuildForEmptyTab:(TabId)emptyTabId dark:(BOOL)dark {
+ self.emptyTabId = emptyTabId;
+ for(NSView* sub in [self.listContainer.subviews copy]) [sub removeFromSuperview];
+
+ NSMutableArray<NSNumber*>* candidates = [NSMutableArray array];
+ for(const auto& t : model.tabs()) {
+  if(t.url == "about:blank" || t.url == "about:blank#popup" || (self.owner && [self.owner tabInVisibleSplit:t.id]) || model.closing(t.id)) continue;
+  [candidates addObject:@(t.id)];
+  if(candidates.count >= 5) break;
+ }
+
+ const CGFloat cardW = MIN(420.0, MAX(240.0, NSWidth(self.frame) > 40.0 ? NSWidth(self.frame) : 380.0));
+ const CGFloat rowH = 34.0;
+ const CGFloat listH = candidates.count * rowH;
+ const CGFloat topSection = 14.0 + 20.0 + 10.0 + 36.0 + (candidates.count ? 10.0 : 12.0);
+ const CGFloat totalH = topSection + listH + (candidates.count ? 10.0 : 0.0);
+
+ NSRect f = self.frame;
+ f.size = NSMakeSize(cardW, totalH);
+ self.frame = f;
+
+ self.layer.backgroundColor = (dark
+  ? [NSColor colorWithSRGBRed:34.0/255.0 green:32.0/255.0 blue:33.0/255.0 alpha:0.94]
+  : [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.95]).CGColor;
+ self.layer.borderColor = (dark
+  ? [NSColor colorWithSRGBRed:120.0/255.0 green:125.0/255.0 blue:134.0/255.0 alpha:0.32]
+  : [NSColor colorWithCalibratedWhite:0.0 alpha:0.08]).CGColor;
+ self.layer.shadowOpacity = dark ? 0.40 : 0.144;
+
+ NSColor* ink = dark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.96] : [NSColor colorWithCalibratedWhite:0.10 alpha:0.94];
+ NSColor* muted = dark ? [NSColor colorWithCalibratedWhite:0.74 alpha:0.76] : [NSColor colorWithCalibratedWhite:0.40 alpha:0.80];
+
+ self.headerLabel.textColor = ink;
+ self.headerLabel.frame = NSMakeRect(16.0, totalH - 34.0, cardW - 32.0, 20.0);
+
+ self.searchBox.layer.backgroundColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.08 : 0.05)].CGColor;
+ self.searchBox.frame = NSMakeRect(10.0, totalH - 80.0, cardW - 20.0, 36.0);
+ self.searchIcon.contentTintColor = muted;
+ self.searchIcon.frame = NSMakeRect(10.0, 10.0, 15.0, 15.0);
+ self.searchField.textColor = ink;
+ self.searchField.frame = NSMakeRect(32.0, 7.0, MAX(40.0, cardW - 60.0), 22.0);
+
+ self.listContainer.frame = NSMakeRect(10.0, 10.0, cardW - 20.0, listH);
+ const CGFloat lw = NSWidth(self.listContainer.bounds);
+ for(NSUInteger i = 0; i < candidates.count; ++i) {
+  const TabId tid = candidates[i].unsignedLongLongValue;
+  const auto* t = model.find(tid);
+  if(!t) continue;
+  const CGFloat ry = listH - (CGFloat)(i + 1) * rowH;
+  NSButton* row = [[NSButton alloc] initWithFrame:NSMakeRect(0.0, ry + 1.0, lw, rowH - 2.0)];
+  row.bordered = NO;
+  row.wantsLayer = YES;
+  row.layer.cornerRadius = 8.0;
+  if(@available(macOS 11.0, *)) row.layer.cornerCurve = kCACornerCurveContinuous;
+  row.layer.backgroundColor = [NSColor colorWithCalibratedWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.05 : 0.035)].CGColor;
+  row.title = @"";
+  row.tag = (NSInteger)tid;
+  row.target = self;
+  row.action = @selector(pickSuggestion:);
+
+  NSImageView* ic = [[NSImageView alloc] initWithFrame:NSMakeRect(10.0, 8.0, 16.0, 16.0)];
+  ic.image = self.owner ? [self.owner iconForTab:*t] : nil;
+  ic.imageScaling = NSImageScaleProportionallyDown;
+  [row addSubview:ic];
+
+  NSTextField* lbl = [NSTextField labelWithString:TabSidebarTitle(*t)];
+  lbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+  lbl.textColor = ink;
+  lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+  lbl.frame = NSMakeRect(34.0, 8.0, MAX(40.0, lw - 44.0), 16.0);
+  [row addSubview:lbl];
+  [self.listContainer addSubview:row];
+ }
+}
+@end
+
 @class SlateGroupHeader;
 @interface SlateCapsuleRow : NSTableRowView
 @property(weak) SlateDelegate* owner;
 @property TabId tabId;
+@property BOOL isSplitRow;
+@property(strong) NSArray<NSNumber*>* splitTabIds;
+@property(strong) SlateSidebarSplitPreviewView* sidebarSplitPreview;
 @property(strong) NSString* groupId;
 @property(copy) NSString* containerGroupId;
 @property NSInteger groupPos; // 0=none, 1=expanded header, 2=middle member, 3=last member, 4=collapsed/solo header
@@ -3465,7 +4789,51 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
 }
 - (void)prepareForReuse {
  [super prepareForReuse];
+ [self hideSplitPreview];
  [self setRowHovered:NO animated:NO];
+}
+- (void)showSplitPreviewWithTabs:(NSArray<NSNumber*>*)tabs side:(NSInteger)side maxed:(BOOL)maxed {
+ const BOOL newlyShown = (!self.sidebarSplitPreview || self.sidebarSplitPreview.hidden);
+ if(!self.sidebarSplitPreview) {
+  self.sidebarSplitPreview = [[SlateSidebarSplitPreviewView alloc] initWithFrame:self.bounds];
+  self.sidebarSplitPreview.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [self addSubview:self.sidebarSplitPreview];
+ }
+ self.sidebarSplitPreview.owner = self.owner;
+ self.sidebarSplitPreview.frame = self.bounds;
+ self.sidebarSplitPreview.hidden = NO;
+ for(NSView* sub in self.subviews) {
+  if(sub != self.sidebarSplitPreview) sub.alphaValue = 0.0;
+ }
+ [self.sidebarSplitPreview configureWithTabs:tabs side:side maxed:maxed animated:!newlyShown];
+ if(newlyShown) {
+  if(!ArdiaReduceMotion()) {
+   self.sidebarSplitPreview.alphaValue = 0.0;
+   [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+    ctx.duration = 0.10;
+    ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+    self.sidebarSplitPreview.animator.alphaValue = 1.0;
+   } completionHandler:nil];
+  } else {
+   self.sidebarSplitPreview.alphaValue = 1.0;
+  }
+ }
+ [self updateLayer];
+}
+- (void)hideSplitPreview {
+ if(self.sidebarSplitPreview && !self.sidebarSplitPreview.hidden) {
+  self.sidebarSplitPreview.hidden = YES;
+  for(NSView* sub in self.subviews) {
+   if(sub != self.sidebarSplitPreview) sub.alphaValue = 1.0;
+  }
+  [self updateLayer];
+ }
+}
+- (NSRect)emptySplitPreviewSlotScreenRect {
+ if(!self.sidebarSplitPreview || self.sidebarSplitPreview.hidden || !self.window) return NSZeroRect;
+ const NSRect localSlot = [self.sidebarSplitPreview emptySlotFrameInSelf];
+ const NSRect winRect = [self.sidebarSplitPreview convertRect:localSlot toView:nil];
+ return [self.window convertRectToScreen:winRect];
 }
 - (void)setRowHovered:(BOOL)hovered animated:(BOOL)animated {
  const BOOL rowChanged = (self.hovered != hovered);
@@ -3638,11 +5006,33 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
   return;
  }
 
- const NSInteger splitPos = self.owner ? [self.owner splitGroupPositionForTab:self.tabId] : 0;
- const BOOL inActiveSplit = self.owner && [self.owner tabInVisibleSplit:self.tabId];
+ const NSInteger splitPos = self.isSplitRow ? 0 : (self.owner ? [self.owner splitGroupPositionForTab:self.tabId] : 0);
+ const BOOL inActiveSplit = self.isSplitRow
+  ? (self.owner && self.splitTabIds.count > 0 && [self.owner tabInVisibleSplit:self.splitTabIds.firstObject.unsignedLongLongValue])
+  : (self.owner && [self.owner tabInVisibleSplit:self.tabId]);
  if(@available(macOS 11.0, *)) self.pillLayer.cornerCurve = kCACornerCurveContinuous;
 
- if(splitPos > 0) {
+ if(self.isSplitRow) {
+  // Unified side-by-side Split Row outer capsule (radius 10, active highlight + hairline border).
+  const BOOL previewActive = (self.sidebarSplitPreview && !self.sidebarSplitPreview.hidden);
+  self.pillLayer.cornerRadius = kArdiaRowRadius;
+  self.pillLayer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+  if(inActiveSplit || previewActive) {
+   self.pillLayer.backgroundColor = (dark
+    ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.10]
+    : [NSColor colorWithCalibratedWhite:0.0 alpha:0.06]).CGColor;
+   self.pillLayer.borderWidth = 0.75;
+   self.pillLayer.borderColor = [ink colorWithAlphaComponent:dark ? 0.16 : 0.12].CGColor;
+  } else if(self.hovered) {
+   self.pillLayer.backgroundColor = [ink colorWithAlphaComponent:dark ? 0.08 : 0.05].CGColor;
+   self.pillLayer.borderWidth = 0.0;
+   self.pillLayer.borderColor = NSColor.clearColor.CGColor;
+  } else {
+   self.pillLayer.backgroundColor = [ink colorWithAlphaComponent:dark ? 0.04 : 0.03].CGColor;
+   self.pillLayer.borderWidth = 0.0;
+   self.pillLayer.borderColor = NSColor.clearColor.CGColor;
+  }
+ } else if(splitPos > 0) {
   // Stacked vertical card for Split View panes
   NSColor* accentOuter = SplitAccentBorderColor(self.owner.accentId, self.owner.accentHex, dark);
   if(splitPos == 1) {
@@ -8508,6 +9898,37 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    return;
   }
 
+  // Split View keyboard shortcuts:
+  // Ctrl+Shift+= (add horizontal split), Ctrl+Shift+- (add vertical split),
+  // Ctrl+Shift+] / [ (focus next / previous pane), Ctrl+Option+Arrows (move/swap pane).
+  if((flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagShift) &&
+     !(flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption))) {
+   if(event.keyCode == 24) { // '=' / '+'
+    [delegate addBlankSplitPaneSide:slate::SplitDropSide::Right];
+    return;
+   }
+   if(event.keyCode == 27) { // '-' / '_'
+    [delegate addBlankSplitPaneSide:slate::SplitDropSide::Bottom];
+    return;
+   }
+   if(event.keyCode == 30) { // ']'
+    [delegate focusSplitPaneDelta:1];
+    return;
+   }
+   if(event.keyCode == 33) { // '['
+    [delegate focusSplitPaneDelta:-1];
+    return;
+   }
+  }
+  if((flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption) &&
+     !(flags & (NSEventModifierFlagCommand | NSEventModifierFlagShift))) {
+   const TabId activeId = model.selected();
+   if(event.keyCode == 123) { [delegate moveSplitPane:activeId direction:slate::SplitDropSide::Left]; return; }
+   if(event.keyCode == 124) { [delegate moveSplitPane:activeId direction:slate::SplitDropSide::Right]; return; }
+   if(event.keyCode == 126) { [delegate moveSplitPane:activeId direction:slate::SplitDropSide::Top]; return; }
+   if(event.keyCode == 125) { [delegate moveSplitPane:activeId direction:slate::SplitDropSide::Bottom]; return; }
+  }
+
   // Control + 1..9 for Spaces switching
   if((flags & NSEventModifierFlagControl) && !(flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagShift))) {
    NSString* chars = event.charactersIgnoringModifiers;
@@ -10482,40 +11903,67 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  for(const auto& tab:model.tabs()) {
   if(tab.pinned && !self.detachedTabs[@(tab.id)]) placed.insert(tab.id);
  }
+ auto emitTabOrSplitRow = [&](TabId tid, const std::string& expectedGroup) {
+  if(placed.contains(tid)) return;
+  if(!rail) {
+   if(const auto pair = workspace.pair_for(tid); pair && pair->tabs.size() >= 2) {
+    std::vector<TabId> splitTabs;
+    for(TabId pid : pair->tabs) {
+     const auto* pt = model.find(pid);
+     if(pt && !pt->pinned && !self.detachedTabs[@(pid)] && !placed.contains(pid) && pt->group_id == expectedGroup) {
+      splitTabs.push_back(pid);
+     }
+    }
+    if(splitTabs.size() >= 2) {
+     TabId rep = splitTabs[0];
+     if(pair->contains(activeId) && std::find(splitTabs.begin(), splitTabs.end(), activeId) != splitTabs.end()) {
+      rep = activeId;
+     } else if(pair->focused && std::find(splitTabs.begin(), splitTabs.end(), pair->focused) != splitTabs.end()) {
+      rep = pair->focused;
+     }
+     for(TabId pid : splitTabs) placed.insert(pid);
+     rows.push_back({SideRow::Kind::Tab, rep, expectedGroup, std::move(splitTabs)});
+     return;
+    }
+   }
+  }
+  placed.insert(tid);
+  rows.push_back({SideRow::Kind::Tab, tid, expectedGroup, {}});
+ };
  for(const auto& tab:model.tabs()) {
   if(self.detachedTabs[@(tab.id)] || placed.contains(tab.id)) continue;
   const auto* group = !tab.group_id.empty() ? model.find_group(tab.group_id) : nullptr;
   if(group) {
    if(!emittedGroups.insert(group->id).second) continue;
-   if(!rail) rows.push_back({SideRow::Kind::Group,0,group->id});
+   if(!rail) rows.push_back({SideRow::Kind::Group,0,group->id,{}});
    std::vector<TabId> members;
    for(const auto& m:model.tabs()) {
     if(!self.detachedTabs[@(m.id)] && !m.pinned && !placed.contains(m.id) && m.group_id==group->id) {
      members.push_back(m.id);
-     placed.insert(m.id);
     }
    }
    if(group->collapsed && !rail) {
-    // Keep the active tab (and its visible split partner if in this group) visible beneath a collapsed header.
+    // Keep the active tab (and its visible split partners if in this group) visible beneath a collapsed header.
     for(TabId mid : members) {
+     if(placed.contains(mid)) continue;
      const BOOL isShownActive = (mid == activeId) || (activePair && activePair->contains(mid));
-     if(isShownActive) rows.push_back({SideRow::Kind::Tab,mid,{}});
+     if(isShownActive) emitTabOrSplitRow(mid, group->id);
+     else placed.insert(mid);
     }
    } else {
-    for(TabId mid : members) rows.push_back({SideRow::Kind::Tab,mid,{}});
+    for(TabId mid : members) emitTabOrSplitRow(mid, group->id);
    }
   } else {
-   rows.push_back({SideRow::Kind::Tab,tab.id,{}});
-   placed.insert(tab.id);
+   emitTabOrSplitRow(tab.id, {});
   }
  }
  // Preserve any newly-created empty group headers (e.g., while inline renaming).
  if(!rail) {
   for(const auto& group:model.groups()) {
-   if(!emittedGroups.contains(group.id)) rows.push_back({SideRow::Kind::Group,0,group.id});
+   if(!emittedGroups.contains(group.id)) rows.push_back({SideRow::Kind::Group,0,group.id,{}});
   }
  }
- rows.push_back({SideRow::Kind::NewTab,0,{}});
+ rows.push_back({SideRow::Kind::NewTab,0,{},{}});
  return rows;
 }
 - (const std::vector<SideRow>&)sidebarRows {
@@ -12937,14 +14385,17 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  if(workspace.member(identifier)) {
   const auto pair=workspace.pair_for(identifier);
-  if(pair && !pair->is_full() && workspace.visible_for(model.selected()) && workspace.contains(identifier)) {
-   NSMenuItem* addBlank=[menu addItemWithTitle:@"Add Blank Pane to Split" action:@selector(addBlankPaneToSplit:) keyEquivalent:@""];
+  const BOOL isVert = pair && pair->orientation == slate::SplitOrientation::Vertical;
+  if(pair && pair->tabs.size() < slate::WorkspaceLayout::kUiMaxPanes && workspace.visible_for(model.selected()) && workspace.contains(identifier)) {
+   NSMenuItem* addBlank=[menu addItemWithTitle:@"Add Pane to Split View" action:@selector(addBlankPaneToSplit:) keyEquivalent:@""];
    addBlank.target=self;
   }
+  NSMenuItem* orient=[menu addItemWithTitle:(isVert ? @"Switch to Side-by-Side" : @"Switch to Top & Bottom") action:@selector(toggleSplitOrientation:) keyEquivalent:@""];
+  orient.target=self;
+  NSMenuItem* flip=[menu addItemWithTitle:@"Reverse Pane Order" action:@selector(flipActiveSplit:) keyEquivalent:@""];
+  flip.target=self;
   NSMenuItem* even=[menu addItemWithTitle:@"Make Panes Even" action:@selector(evenSplitPanes:) keyEquivalent:@""];
   even.target=self;
-  NSMenuItem* swap=[menu addItemWithTitle:@"Swap Split Sides" action:@selector(swapSplitSides:) keyEquivalent:@""];
-  swap.target=self; swap.representedObject=@(identifier);
   NSMenuItem* detach=[menu addItemWithTitle:@"Separate Pane from Split" action:@selector(detachSplitPane:) keyEquivalent:@""];
   detach.target=self; detach.representedObject=@(identifier);
   NSMenuItem* exit=[menu addItemWithTitle:@"Exit Split View" action:@selector(exitSplitView:) keyEquivalent:@""];
@@ -14903,35 +16354,40 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  return pair ? (NSInteger)pair->tabs.size() : 0;
 }
 - (BOOL)tabInVisibleSplit:(TabId)tab { return workspace.visible_for(model.selected()) && workspace.contains(tab); }
+- (BOOL)isTabInAnySplit:(TabId)tab { return workspace.member(tab); }
+- (BOOL)isActiveSplitFull { return workspace.is_ui_full(); }
+- (BOOL)isActiveSplitVertical { return workspace.active_orientation == slate::SplitOrientation::Vertical; }
 - (NSString*)currentSplitSignature {
  if(!workspace.split()) return @"";
- NSMutableString* sig=[NSMutableString string];
- for(TabId tid : workspace.active_tabs()) [sig appendFormat:@"%llu,",(unsigned long long)tid];
+ const auto& pair = workspace.foreground_pair();
+ NSMutableString* sig=[NSMutableString stringWithFormat:@"%d:",(int)pair.orientation];
+ for(const auto& slot : pair.slots) {
+  if(slot.is_stack()) {
+   [sig appendFormat:@"[%llu+%llu],",(unsigned long long)slot.stack[0],(unsigned long long)slot.stack[1]];
+  } else {
+   [sig appendFormat:@"%llu,",(unsigned long long)slot.tab];
+  }
+ }
  return sig;
 }
 - (void)setupSplitViews {
- // Give each live WebKit surface its own rounded card pane (up to 4 panes, lovesea PaneStage parity).
+ // Give each live WebKit surface its own unmasked pane container (up to 4 panes, 2D split engine).
  self.content.wantsLayer=YES;
  NSMutableArray<NSView*>* panes=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  NSMutableArray<CALayer*>* shadows=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  NSMutableArray<NSTextField*>* hostPills=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
+ NSMutableArray<SlateSplitPaneBar*>* paneBars=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  for(size_t i=0;i<slate::WorkspaceLayout::kMaxPanes;++i) {
   CALayer* shadow=[CALayer layer];
-  shadow.cornerRadius=10;
-  shadow.backgroundColor=NSColor.windowBackgroundColor.CGColor;
-  shadow.shadowColor=NSColor.blackColor.CGColor;
-  shadow.shadowOpacity=0.14;
-  shadow.shadowRadius=6;
-  shadow.shadowOffset=CGSizeMake(0,-2);
   shadow.hidden=YES;
   [self.content.layer insertSublayer:shadow atIndex:0];
   [shadows addObject:shadow];
 
   NSView* pane=[[NSView alloc] initWithFrame:NSZeroRect];
   pane.wantsLayer=YES;
-  pane.clipsToBounds=YES;
+  pane.clipsToBounds=NO;
   pane.layer.cornerRadius=0;
-  pane.layer.masksToBounds=YES;
+  pane.layer.masksToBounds=NO;
   pane.layer.borderWidth=0;
   pane.hidden=YES;
   [self.content addSubview:pane positioned:NSWindowBelow relativeTo:self.homeView];
@@ -14948,10 +16404,17 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   pill.hidden=YES;
   [self.content addSubview:pill];
   [hostPills addObject:pill];
+
+  SlateSplitPaneBar* bar=[[SlateSplitPaneBar alloc] initWithFrame:NSMakeRect(0, 0, 54, 24)];
+  bar.owner=self;
+  bar.hidden=YES;
+  [self.content addSubview:bar];
+  [paneBars addObject:bar];
  }
  self.splitPanes=panes;
  self.splitPaneShadows=shadows;
  self.splitHostPills=hostPills;
+ self.splitPaneBars=paneBars;
  self.splitLeftPane=panes[0];
  self.splitRightPane=panes[1];
  self.splitHoveredPaneIndex=-1;
@@ -14961,6 +16424,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   SlateSplitDivider* divider=[[SlateSplitDivider alloc] initWithFrame:NSZeroRect];
   divider.owner=self;
   divider.dividerIndex=(NSInteger)i;
+  divider.stackSlot=-1;
+  divider.isVerticalLine=YES;
   divider.hidden=YES;
   divider.accessibilityLabel=@"Split divider";
   [self.content addSubview:divider];
@@ -14983,7 +16448,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [self.content addSubview:self.splitFocusRing];
  }
 
- // Faint edge drop bands shown when carrying a tab over a page (lovesea SplitDropHint).
+ // Legacy edge drop hint container (kept hidden by default; 4-side + center card handles drop previews).
  self.splitHintOverlay=[[SlateSplitOverlay alloc] initWithFrame:NSZeroRect];
  self.splitHintOverlay.wantsLayer=YES;
  self.splitHintOverlay.hidden=YES;
@@ -15003,11 +16468,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   else self.splitHintRight=band;
  }
 
- // Multi-pane drop preview overlay (lovesea SplitDropPreview).
+ // 2D drop preview overlay (4-side + center frosted dark card).
  self.splitOverlay=[[SlateSplitOverlay alloc] initWithFrame:NSZeroRect];
  self.splitOverlay.wantsLayer=YES;
  self.splitOverlay.hidden=YES;
  [self.content addSubview:self.splitOverlay];
+
+ self.splitDropCard=[[SlateSplitDropPreviewCard alloc] initWithFrame:NSZeroRect];
+ self.splitDropCard.hidden=YES;
+ [self.splitOverlay addSubview:self.splitDropCard];
+
  NSMutableArray<NSView*>* previewCards=[NSMutableArray arrayWithCapacity:slate::WorkspaceLayout::kMaxPanes];
  for(size_t i=0;i<slate::WorkspaceLayout::kMaxPanes;++i) {
   NSView* card=[[NSView alloc] initWithFrame:NSZeroRect];
@@ -15052,11 +16522,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.splitPreviewTitle.lineBreakMode=NSLineBreakByTruncatingTail;
  [self.splitPreview addSubview:self.splitPreviewTitle];
 
- // Blank split pane "Or bring in an open tab" picker (lovesea OpenTabs).
+ // Blank split pane frosted "Add a tab to this Split View" card.
+ self.splitEmptyCard=[[SlateSplitEmptyCard alloc] initWithFrame:NSMakeRect(0, 0, 380, 140)];
+ self.splitEmptyCard.owner=self;
+ self.splitEmptyCard.hidden=YES;
+ [self.content addSubview:self.splitEmptyCard];
+
+ // Legacy blank picker kept hidden (superseded by splitEmptyCard).
  self.splitBlankPicker=[[NSView alloc] initWithFrame:NSZeroRect];
  self.splitBlankPicker.wantsLayer=YES;
- self.splitBlankPicker.layer.cornerRadius=14;
- self.splitBlankPicker.layer.borderWidth=1.0;
  self.splitBlankPicker.hidden=YES;
  [self.content addSubview:self.splitBlankPicker];
 }
@@ -15099,40 +16573,46 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const size_t paneCount=isSplit ? activeTabs.size() : 0;
  const BOOL narrowCollapse=isSplit && workspace.collapsed_for_width(NSWidth(fill));
  const TabId selected=model.selected();
- const CGFloat gutter=7.0;
+ const CGFloat gutter=9.0;
  const CGFloat inset=6.0;
  NSColor* accentOuter=SplitAccentBorderColor(self.accentId, self.accentHex, dark);
  NSColor* inactiveHairline=[NSColor.labelColor colorWithAlphaComponent:dark ? 0.16 : 0.12];
 
+ const CGFloat availW=MAX(0.0, NSWidth(fill) - 2.0*inset);
+ const CGFloat availH=MAX(0.0, NSHeight(fill) - 2.0*inset);
  std::vector<NSRect> paneRects(paneCount, NSZeroRect);
+ std::vector<slate::SplitDividerBox> divBoxes;
+ BOOL isVerticalSplit = NO;
  if(isSplit && paneCount >= 2) {
+  const auto& pair = workspace.foreground_pair();
+  isVerticalSplit = (pair.orientation == slate::SplitOrientation::Vertical);
   if(narrowCollapse) {
    for(size_t i=0;i<paneCount;++i) {
     paneRects[i]=(activeTabs[i]==selected) ? fill : NSZeroRect;
    }
   } else {
-   const auto shares=workspace.clamped_sizes(NSWidth(fill));
-   const CGFloat totalGutters=gutter * static_cast<CGFloat>(paneCount - 1);
-   const CGFloat availW=MAX(0, NSWidth(fill) - 2*inset - totalGutters);
-   const CGFloat cardH=MAX(0, NSHeight(fill) - 2*inset);
-   CGFloat cursorX=inset;
-   for(size_t i=0;i<paneCount;++i) {
-    const CGFloat w=(i + 1 == paneCount)
-     ? MAX(0, NSWidth(fill) - inset - cursorX)
-     : round(availW * shares[i]);
-    paneRects[i]=NSMakeRect(cursorX, inset, w, cardH);
-    cursorX += w + gutter;
+   std::vector<slate::SplitPaneBox> paneBoxes;
+   pair.compute_geometry(availW, availH, gutter, paneBoxes, divBoxes);
+   for(const auto& pb : paneBoxes) {
+    const int idx = pair.index_of(pb.tab);
+    if(idx >= 0 && static_cast<size_t>(idx) < paneCount) {
+     paneRects[idx] = NSMakeRect(inset + pb.rect.x,
+                                 inset + (availH - (pb.rect.y + pb.rect.h)),
+                                 pb.rect.w, pb.rect.h);
+    }
    }
   }
  }
 
  NSRect focusedRect=fill;
  NSRect blankPaneRect=fill;
+ TabId blankPaneTab=0;
  BOOL foundBlankPane=NO;
  for(size_t i=0;i<self.splitPanes.count;++i) {
   NSView* pane=self.splitPanes[i];
   CALayer* shadow=self.splitPaneShadows[i];
   NSTextField* pill=self.splitHostPills[i];
+  SlateSplitPaneBar* bar=(i < self.splitPaneBars.count) ? self.splitPaneBars[i] : nil;
   const BOOL showPane=isSplit && i < paneCount && (!narrowCollapse || activeTabs[i]==selected);
   pane.hidden=!showPane;
   // Never place shadow layers or rounded masks on WKWebView containers: macOS WindowServer
@@ -15146,8 +16626,17 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    const TabId tid=activeTabs[i];
    if(tid==selected) focusedRect=r;
    const auto* t=model.find(tid);
-   if(t && t->url=="about:blank" && !foundBlankPane) { blankPaneRect=r; foundBlankPane=YES; }
-   // Unfocused pane hover host pill (lovesea `whose`).
+   if(t && t->url=="about:blank" && !foundBlankPane) { blankPaneRect=r; blankPaneTab=tid; foundBlankPane=YES; }
+   if(bar) {
+    if(!narrowCollapse && NSWidth(r) >= 96.0 && NSHeight(r) >= 64.0) {
+     bar.hidden=NO;
+     bar.frame=NSMakeRect(round(NSMaxX(r) - 62.0), round(NSMaxY(r) - 32.0), 54.0, 24.0);
+     [bar configureForTab:tid verticalSplit:isVerticalSplit focused:(tid == selected) dark:dark];
+    } else {
+     bar.hidden=YES;
+    }
+   }
+   // Unfocused pane hover host pill (positioned left of pane bar so they never overlap).
    const BOOL showPill=!narrowCollapse && tid!=selected && self.splitHoveredPaneIndex==(NSInteger)i && t && t->url!="about:blank";
    if(showPill) {
     NSURL* u=[NSURL URLWithString:Text(t->url)];
@@ -15158,19 +16647,20 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      pill.textColor=NSColor.secondaryLabelColor;
      pill.layer.backgroundColor=[(dark ? [NSColor colorWithCalibratedWhite:0.14 alpha:0.92] : [NSColor colorWithCalibratedWhite:0.98 alpha:0.94]) CGColor];
      pill.layer.borderColor=inactiveHairline.CGColor;
-     const CGFloat pw=MIN(NSWidth(r)-24, MAX(64, [host sizeWithAttributes:@{NSFontAttributeName:pill.font}].width + 22));
-     pill.frame=NSMakeRect(NSMaxX(r)-pw-10, NSMaxY(r)-32, pw, 22);
-     pill.hidden=NO;
+     const CGFloat pw=MIN(MAX(0, NSWidth(r)-86), MAX(64, [host sizeWithAttributes:@{NSFontAttributeName:pill.font}].width + 22));
+     pill.frame=NSMakeRect(NSMaxX(r)-pw-68, NSMaxY(r)-31, pw, 22);
+     pill.hidden=(pw < 40);
     } else { pill.hidden=YES; }
    } else {
     pill.hidden=YES;
    }
   } else {
    pill.hidden=YES;
+   if(bar) bar.hidden=YES;
   }
  }
 
- const NSRect homeFrame=(isSplit && foundBlankPane) ? blankPaneRect : fill;
+ const NSRect homeFrame=fill;
  const NSRect placeholderFrame=isSplit ? focusedRect : fill;
  if(self.homeView && !NSEqualRects(self.homeView.frame,homeFrame)) {
   self.homeView.frame=homeFrame;
@@ -15182,19 +16672,25 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    [self.homeBoard setNeedsLayout:YES];
   }
  }
- if(self.splitBlankPicker) {
-  if(isSplit && foundBlankPane && !narrowCollapse) {
-   const CGFloat pw=MIN(300, MAX(180, NSWidth(blankPaneRect) - 32));
-   const CGFloat ph=NSHeight(self.splitBlankPicker.frame);
-   if(ph > 10) {
-    self.splitBlankPicker.frame=NSMakeRect(round(NSMidX(blankPaneRect) - pw/2),
-                                           MAX(24, round(NSMinY(blankPaneRect) + 34)),
-                                           pw, ph);
+ if(self.splitEmptyCard) {
+  if(isSplit && foundBlankPane && !narrowCollapse && blankPaneTab) {
+   const CGFloat cw=MIN(420.0, MAX(200.0, NSWidth(blankPaneRect) - 32.0));
+   if(!self.splitEmptyCard.searchField.currentEditor) {
+    NSRect pre = self.splitEmptyCard.frame;
+    pre.size.width = cw;
+    self.splitEmptyCard.frame = pre;
+    [self.splitEmptyCard rebuildForEmptyTab:blankPaneTab dark:dark];
    }
+   const CGFloat fittedH=MAX(116.0, NSHeight(self.splitEmptyCard.frame));
+   self.splitEmptyCard.frame=NSMakeRect(round(NSMidX(blankPaneRect) - cw * 0.5),
+                                        round(NSMidY(blankPaneRect) - fittedH * 0.5),
+                                        cw, fittedH);
+   self.splitEmptyCard.hidden=NO;
   } else {
-   self.splitBlankPicker.hidden=YES;
+   self.splitEmptyCard.hidden=YES;
   }
  }
+ if(self.splitBlankPicker) self.splitBlankPicker.hidden=YES;
  if(self.placeholder && !NSEqualRects(self.placeholder.frame,placeholderFrame)) self.placeholder.frame=placeholderFrame;
  for(auto& [identifier,item]:runtimes) {
   if(!item.host || (!isSplit && identifier!=selected) ||
@@ -15207,12 +16703,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   if(item.engine) item.engine->host_geometry_changed();
  }
  for(size_t i=0;i<self.splitDividers.count;++i) {
-  NSView* div=self.splitDividers[i];
-  const BOOL showDiv=isSplit && !narrowCollapse && (i + 1 < paneCount);
+  SlateSplitDivider* div=(SlateSplitDivider*)self.splitDividers[i];
+  const BOOL showDiv=isSplit && !narrowCollapse && i < divBoxes.size();
   div.hidden=!showDiv;
   if(showDiv) {
-   const CGFloat divX=NSMaxX(paneRects[i]);
-   div.frame=NSMakeRect(divX - 1, inset, gutter + 2, MAX(0, NSHeight(fill) - 2*inset));
+   const auto& db = divBoxes[i];
+   const BOOL orientChanged = (div.isVerticalLine != (db.vertical_line ? YES : NO));
+   div.dividerIndex = db.index;
+   div.stackSlot = db.stack_slot;
+   div.isVerticalLine = db.vertical_line ? YES : NO;
+   const CGFloat dx = inset + db.rect.x;
+   const CGFloat dy = inset + (availH - (db.rect.y + db.rect.h));
+   NSRect hitFrame = db.vertical_line
+    ? NSMakeRect(dx - 2.0, dy, db.rect.w + 4.0, db.rect.h)
+    : NSMakeRect(dx, dy - 2.0, db.rect.w, db.rect.h + 4.0);
+   div.frame = hitFrame;
+   if(orientChanged && div.window) [div.window invalidateCursorRectsForView:div];
    [div setNeedsDisplay:YES];
   }
  }
@@ -15814,13 +17320,24 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  rowView.containerGroupId=nil;
  rowView.groupPos=0;
  rowView.isNewTabRow=NO;
+ rowView.isSplitRow=NO;
+ rowView.splitTabIds=nil;
  rowView.hovered=NO;
+ [rowView hideSplitPreview];
  const auto& rows=[self sidebarRows];
  if(row>=0 && static_cast<size_t>(row)<rows.size()) {
   NSString* gid=nil;
   rowView.groupPos=[self groupRowPositionForRow:row outGroupId:&gid];
   rowView.containerGroupId=gid;
-  if(rows[row].kind==SideRow::Kind::Tab) rowView.tabId=rows[row].tab;
+  if(rows[row].kind==SideRow::Kind::Tab) {
+   rowView.tabId=rows[row].tab;
+   rowView.isSplitRow=rows[row].is_split();
+   if(rows[row].is_split()) {
+    NSMutableArray<NSNumber*>* ids=[NSMutableArray arrayWithCapacity:rows[row].split_tabs.size()];
+    for(TabId pid : rows[row].split_tabs) [ids addObject:@(pid)];
+    rowView.splitTabIds=ids;
+   }
+  }
   else if(rows[row].kind==SideRow::Kind::Group) rowView.groupId=Text(rows[row].group);
   else if(rows[row].kind==SideRow::Kind::NewTab) rowView.isNewTabRow=YES;
  }
@@ -15830,6 +17347,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(![rowView isKindOfClass:SlateCapsuleRow.class]) return;
  SlateCapsuleRow* capsule = (SlateCapsuleRow*)rowView;
  capsule.owner=self;
+ [capsule hideSplitPreview];
  const auto& rows=[self sidebarRows];
  if(row<0 || static_cast<size_t>(row)>=rows.size()) return;
  NSString* gid=nil;
@@ -15839,14 +17357,26 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   capsule.tabId=rows[row].tab;
   capsule.groupId=nil;
   capsule.isNewTabRow=NO;
+  capsule.isSplitRow=rows[row].is_split();
+  if(rows[row].is_split()) {
+   NSMutableArray<NSNumber*>* ids=[NSMutableArray arrayWithCapacity:rows[row].split_tabs.size()];
+   for(TabId pid : rows[row].split_tabs) [ids addObject:@(pid)];
+   capsule.splitTabIds=ids;
+  } else {
+   capsule.splitTabIds=nil;
+  }
  } else if(rows[row].kind==SideRow::Kind::Group) {
   capsule.tabId=0;
   capsule.groupId=Text(rows[row].group);
   capsule.isNewTabRow=NO;
+  capsule.isSplitRow=NO;
+  capsule.splitTabIds=nil;
  } else if(rows[row].kind==SideRow::Kind::NewTab) {
   capsule.tabId=0;
   capsule.groupId=nil;
   capsule.isNewTabRow=YES;
+  capsule.isSplitRow=NO;
+  capsule.splitTabIds=nil;
  }
  [capsule setNeedsDisplay:YES];
 }
@@ -15889,8 +17419,20 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   }
   return cell;
  }
- const auto* tab=model.find(rows[row].tab); if(!tab) return [NSTextField labelWithString:@""];
  const BOOL rail=[self sidebarIconRail];
+ if(!rail && rows[row].is_split()) {
+  static NSUserInterfaceItemIdentifier const kSplitCellId = @"SlateSplitSideRowCell";
+  SlateSplitSideRowCell* cell=(SlateSplitSideRowCell*)[table makeViewWithIdentifier:kSplitCellId owner:self];
+  if(![cell isKindOfClass:SlateSplitSideRowCell.class]) {
+   cell=[[SlateSplitSideRowCell alloc] initWithFrame:NSZeroRect];
+   cell.identifier=kSplitCellId;
+  }
+  cell.owner=self;
+  cell.autoresizingMask=NSViewWidthSizable | NSViewHeightSizable;
+  [cell configureWithTabs:rows[row].split_tabs activeTab:model.selected()];
+  return cell;
+ }
+ const auto* tab=model.find(rows[row].tab); if(!tab) return [NSTextField labelWithString:@""];
  static NSUserInterfaceItemIdentifier const kTabCellId = @"SlateSideRowCell";
  SlateSideRowCell* cell=(SlateSideRowCell*)[table makeViewWithIdentifier:kTabCellId owner:self];
  if(![cell isKindOfClass:SlateSideRowCell.class]) {
@@ -15907,7 +17449,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.updatingList || self.quitting || self.splitDragCandidateTab) return;
  const auto rows=[self sidebarRows];
  const NSInteger row=self.tabList.selectedRow;
- if(row>=0 && static_cast<size_t>(row)<rows.size() && rows[row].kind==SideRow::Kind::Tab && rows[row].tab!=model.selected())
+ if(row>=0 && static_cast<size_t>(row)<rows.size() && rows[row].kind==SideRow::Kind::Tab && !rows[row].contains_tab(model.selected()))
   [self activateTab:rows[row].tab];
 }
 - (void)menuNeedsUpdate:(NSMenu*)menu {
@@ -15918,11 +17460,20 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(menu!=self.tabList.menu) return;
  const auto rows=[self sidebarRows];
  const NSInteger row=self.tabList.clickedRow>=0 ? self.tabList.clickedRow : self.tabList.selectedRow;
+ TabId clickedTab = (row>=0 && static_cast<size_t>(row)<rows.size() && rows[row].kind==SideRow::Kind::Tab) ? rows[row].tab : 0;
+ if(row>=0 && static_cast<size_t>(row)<rows.size() && rows[row].is_split() && self.window) {
+  NSView* cv=[self.tabList viewAtColumn:0 row:row makeIfNecessary:NO];
+  if([cv isKindOfClass:SlateSplitSideRowCell.class]) {
+   const NSPoint winPt=[self.window convertPointFromScreen:NSEvent.mouseLocation];
+   const NSPoint cellPt=[cv convertPoint:winPt fromView:nil];
+   const TabId hit=[(SlateSplitSideRowCell*)cv tabIdAtPointInRow:cellPt];
+   if(hit) clickedTab=hit;
+  }
+ }
  [menu removeAllItems];
  NSMenu* source=(row>=0 && static_cast<size_t>(row)<rows.size() && rows[row].kind==SideRow::Kind::Group)
   ? [self groupMenu:Text(rows[row].group)] :
-    (row>=0 && static_cast<size_t>(row)<rows.size() && rows[row].kind==SideRow::Kind::Tab
-      ? [self tabMenuForTab:rows[row].tab] : [self tabMenu]);
+    (clickedTab ? [self tabMenuForTab:clickedTab] : [self tabMenu]);
  while(source.numberOfItems) {
   NSMenuItem* item=[source itemAtIndex:0];
   [source removeItem:item];
@@ -17484,8 +19035,11 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   return std::min(a.left,a.right)<std::min(b.left,b.right);
  });
  for(const auto& pair:stripPairs) {
-  [stripId appendFormat:@"split|%llu|%llu\n",static_cast<unsigned long long>(pair.left),static_cast<unsigned long long>(pair.right)];
-  [structure appendFormat:@"split|%llu|%llu\n",static_cast<unsigned long long>(pair.left),static_cast<unsigned long long>(pair.right)];
+  NSMutableString* pSig=[NSMutableString stringWithFormat:@"split|%d|",(int)pair.orientation];
+  for(TabId pid : pair.tabs) [pSig appendFormat:@"%llu,",static_cast<unsigned long long>(pid)];
+  [pSig appendString:@"\n"];
+  [stripId appendString:pSig];
+  [structure appendString:pSig];
  }
  self.updatingList=YES;
  const BOOL listChanged=![self.tabListSignature isEqualToString:structure];
@@ -17621,11 +19175,13 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   const auto& curRows=[self sidebarRows];
   for(size_t i=0;i<curRows.size();++i) {
    if(curRows[i].kind!=SideRow::Kind::Tab) continue;
-   if(curRows[i].tab!=self.displayedTab && curRows[i].tab!=model.selected()) continue;
+   if(!curRows[i].contains_tab(self.displayedTab) && !curRows[i].contains_tab(model.selected())) continue;
    NSTableRowView* rv=[self.tabList rowViewAtRow:(NSInteger)i makeIfNecessary:NO];
    if([rv isKindOfClass:SlateCapsuleRow.class]) [(SlateCapsuleRow*)rv updateLayer];
    NSView* cv=[self.tabList viewAtColumn:0 row:(NSInteger)i makeIfNecessary:NO];
-   if([cv isKindOfClass:SlateSideRowCell.class]) {
+   if([cv isKindOfClass:SlateSplitSideRowCell.class]) {
+    [(SlateSplitSideRowCell*)cv configureWithTabs:curRows[i].split_tabs activeTab:model.selected()];
+   } else if([cv isKindOfClass:SlateSideRowCell.class]) {
     if(const auto* t=model.find(curRows[i].tab)) [(SlateSideRowCell*)cv configureWithTab:*t isRail:[self sidebarIconRail]];
    }
   }
@@ -17653,7 +19209,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  const auto& rows=[self sidebarRows];
  BOOL foundSelectedRow=NO;
  for(size_t i=0;i<rows.size();++i) {
-  if(rows[i].kind==SideRow::Kind::Tab && rows[i].tab==model.selected()) {
+  if(rows[i].kind==SideRow::Kind::Tab && rows[i].contains_tab(model.selected())) {
    foundSelectedRow=YES;
    if(self.tabList.selectedRow!=static_cast<NSInteger>(i))
     [self.tabList selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
@@ -17694,7 +19250,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
    if(pt && pt->url=="about:blank") { anyBlankSplit=YES; break; }
   }
  }
- const BOOL anyHome=(tab && tab->url=="about:blank") || anyBlankSplit;
+ const BOOL anyHome = !splitVisible && (tab && tab->url=="about:blank");
  const BOOL homeChanged=self.homeView.hidden==anyHome;
  if(!listChanged && !stripChanged && !tabChanged && !selectChanged && !homeChanged && !splitChanged) {
   if(tab) {
@@ -17778,7 +19334,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
    if(pt && pt->url=="about:blank") { anyBlankSplit=YES; break; }
   }
  }
- const BOOL showHome = (tab && tab->url=="about:blank") || anyBlankSplit;
+ const BOOL showHome = !splitVisible && (tab && tab->url=="about:blank");
  if(showHome) {
   [self ensureHomeView];
   if(self.homeView) {
@@ -17917,6 +19473,24 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  if(self.splitFocusRing && [order containsObject:self.splitFocusRing]) {
   [order removeObjectIdenticalTo:self.splitFocusRing];
   [order insertObject:self.splitFocusRing atIndex:0];
+ }
+ // Keep split dividers, per-pane handle bars, empty split card, and drop overlay above panes.
+ for(NSView* div in self.splitDividers) {
+  if([order containsObject:div]) { [order removeObjectIdenticalTo:div]; [order addObject:div]; }
+ }
+ for(NSView* bar in self.splitPaneBars) {
+  if([order containsObject:bar]) { [order removeObjectIdenticalTo:bar]; [order addObject:bar]; }
+ }
+ for(NSView* pill in self.splitHostPills) {
+  if([order containsObject:pill]) { [order removeObjectIdenticalTo:pill]; [order addObject:pill]; }
+ }
+ if(self.splitEmptyCard && [order containsObject:self.splitEmptyCard]) {
+  [order removeObjectIdenticalTo:self.splitEmptyCard];
+  [order addObject:self.splitEmptyCard];
+ }
+ if(self.splitOverlay && [order containsObject:self.splitOverlay]) {
+  [order removeObjectIdenticalTo:self.splitOverlay];
+  [order addObject:self.splitOverlay];
  }
  if(![order isEqualToArray:self.content.subviews]) {
   [self.content sortSubviewsUsingFunction:[](__kindof NSView* _Nonnull a,__kindof NSView* _Nonnull b,void* _Nullable context) -> NSComparisonResult {
@@ -18499,7 +20073,394 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  [self setSplitDivider:0 atWindowPoint:point];
 }
 - (void)finishSplitResize { [self scheduleSave]; }
-- (void)hideSplitDrag {
+- (void)showSplitToastWithTitle:(NSString*)title message:(NSString*)message symbol:(NSString*)symbol {
+ if(!self.window) return;
+ if(!self.splitToast) self.splitToast = [[SlateSplitToastPanel alloc] init];
+ [self.splitToast showInWindow:self.window title:title message:message symbol:symbol dark:[self isDarkAppearance]];
+}
+- (void)syncSplitTabAdjacency {
+ if(!workspace.split()) return;
+ const auto tabs = workspace.active_tabs();
+ if(tabs.size() < 2) return;
+ const auto* firstTab = model.find(tabs.front());
+ if(!firstTab || firstTab->pinned) return;
+ const std::string grp = firstTab->group_id;
+ for(size_t i = 1; i < tabs.size(); ++i) {
+  const auto* pt = model.find(tabs[i]);
+  if(!pt || pt->pinned || pt->group_id != grp) continue;
+  // Place tabs[i] right after tabs[i-1] in model order.
+  TabId afterPrev = 0;
+  BOOL passedPrev = NO;
+  for(const auto& t : model.tabs()) {
+   if(t.id == tabs[i - 1]) { passedPrev = YES; continue; }
+   if(passedPrev && t.id != tabs[i] && !t.pinned && t.group_id == grp) { afterPrev = t.id; break; }
+  }
+  model.move_tab_before(tabs[i], afterPrev);
+ }
+}
+- (BOOL)openSplitOrientedWithTab:(TabId)identifier side:(slate::SplitDropSide)side base:(TabId)base {
+ if(self.quitting || !model.find(identifier) || model.closing(identifier)) return NO;
+ [self hideSplitDrag];
+ const auto action = workspace.open_action(identifier, base);
+ if(action == slate::SplitOpenAction::ShowExisting) {
+  [self activateTab:identifier];
+  return YES;
+ }
+ if(action != slate::SplitOpenAction::PairWithBase || !model.find(base) || model.closing(base)) {
+  NSBeep();
+  return NO;
+ }
+ if(!workspace.open_oriented(base, identifier, side)) {
+  NSBeep();
+  return NO;
+ }
+ [self syncSplitTabAdjacency];
+ self.splitInstalling = YES;
+ for(TabId pid : workspace.active_tabs()) {
+  if(pid == identifier) continue;
+  const auto* pt = model.find(pid);
+  if(pt && pt->url != "about:blank" && !model.closing(pid) && !runtimes.contains(pid)) {
+   [self activateTab:pid];
+  }
+ }
+ [self activateTab:identifier];
+ self.splitInstalling = NO;
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self refresh];
+ [self scheduleSave];
+ return YES;
+}
+- (BOOL)addTabToActiveSplit2D:(TabId)identifier anchor:(TabId)anchor side:(slate::SplitDropSide)side {
+ if(self.quitting || !model.find(identifier) || model.closing(identifier)) return NO;
+ [self hideSplitDrag];
+ if(!workspace.visible_for(model.selected())) return NO;
+ if(workspace.is_ui_full()) {
+  [self showSplitToastWithTitle:@"Cannot Add New Pane"
+                        message:@"Split View can show up to 3 tabs at once."
+                         symbol:@"rectangle.split.3x1"];
+  return NO;
+ }
+ if(workspace.member(identifier)) {
+  if(workspace.contains(identifier)) {
+   return [self moveSplitPane:identifier toAnchor:anchor side:side];
+  }
+  workspace.remove(identifier);
+ }
+ if(!workspace.add_pane_2d(identifier, anchor, side)) {
+  [self showSplitToastWithTitle:@"Cannot Add New Pane"
+                        message:@"Split View can show up to 3 tabs at once."
+                         symbol:@"rectangle.split.3x1"];
+  return NO;
+ }
+ [self syncSplitTabAdjacency];
+ self.splitInstalling = YES;
+ for(TabId pid : workspace.active_tabs()) {
+  const auto* pt = model.find(pid);
+  if(pt && pt->url != "about:blank" && !model.closing(pid) && !runtimes.contains(pid)) {
+   [self activateTab:pid];
+  }
+ }
+ [self activateTab:identifier];
+ self.splitInstalling = NO;
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self refresh];
+ [self scheduleSave];
+ return YES;
+}
+- (BOOL)dropTab:(TabId)draggedId ontoSidebarRow:(TabId)targetId side:(slate::SplitDropSide)side {
+ if(self.quitting || !draggedId || !targetId || draggedId == targetId) return NO;
+ if(!model.find(draggedId) || !model.find(targetId) || model.closing(draggedId) || model.closing(targetId)) return NO;
+ [self hideSplitDrag];
+ if(workspace.same_pair(draggedId, targetId)) return NO;
+ if(workspace.member(draggedId)) workspace.remove(draggedId);
+
+ if(const auto targetPair = workspace.pair_for(targetId)) {
+  if(targetPair->tabs.size() >= slate::WorkspaceLayout::kUiMaxPanes) {
+   [self showSplitToastWithTitle:@"Cannot Add New Pane"
+                         message:@"Split View can show up to 3 tabs at once."
+                          symbol:@"rectangle.split.3x1"];
+   return NO;
+  }
+  const slate::SplitDropSide insertSide = (side == slate::SplitDropSide::Left)
+   ? slate::SplitDropSide::Left : slate::SplitDropSide::Right;
+  const TabId anchor = (insertSide == slate::SplitDropSide::Left) ? targetPair->tabs.front() : targetPair->tabs.back();
+  if(!workspace.add_pane_to_split_containing(anchor, draggedId, insertSide)) {
+   [self showSplitToastWithTitle:@"Cannot Add New Pane"
+                         message:@"Split View can show up to 3 tabs at once."
+                          symbol:@"rectangle.split.3x1"];
+   return NO;
+  }
+  // Keep group_id matched so all panes render in one unified sidebar split row.
+  if(const auto* tTab = model.find(targetId)) {
+   model.set_tab_group(draggedId, tTab->group_id);
+  }
+  workspace.select(draggedId);
+  [self syncSplitTabAdjacency];
+  self.splitInstalling = YES;
+  for(TabId pid : workspace.active_tabs()) {
+   const auto* pt = model.find(pid);
+   if(pt && pt->url != "about:blank" && !model.closing(pid) && !runtimes.contains(pid)) {
+    [self activateTab:pid];
+   }
+  }
+  [self activateTab:draggedId];
+  self.splitInstalling = NO;
+  self.displayedSplitLeft = 0;
+  self.displayedSplitRight = 0;
+  self.displayedSplitSignature = @"";
+  [self refresh];
+  [self scheduleSave];
+  return YES;
+ }
+ // Target is a regular single tab: match group_id and open a 2-pane split!
+ if(const auto* tTab = model.find(targetId)) {
+  model.set_tab_group(draggedId, tTab->group_id);
+ }
+ return [self openSplitOrientedWithTab:draggedId side:(side == slate::SplitDropSide::Left ? slate::SplitDropSide::Left : slate::SplitDropSide::Right) base:targetId];
+}
+- (BOOL)moveSplitPane:(TabId)paneId toAnchor:(TabId)anchor side:(slate::SplitDropSide)side {
+ if(self.quitting || !paneId || !anchor || paneId == anchor || !workspace.visible_for(model.selected())) return NO;
+ if(!workspace.contains(paneId) || !workspace.contains(anchor)) return NO;
+ if(!workspace.move_pane_to(paneId, anchor, side)) return NO;
+ [self syncSplitTabAdjacency];
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self activateTab:paneId];
+ [self refresh];
+ [self scheduleSave];
+ return YES;
+}
+- (BOOL)moveSplitPane:(TabId)paneId direction:(slate::SplitDropSide)dir {
+ if(self.quitting || !paneId || !workspace.visible_for(model.selected()) || !workspace.contains(paneId)) return NO;
+ if(!workspace.move_pane_direction(paneId, dir)) return NO;
+ [self syncSplitTabAdjacency];
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self refresh];
+ [self scheduleSave];
+ return YES;
+}
+- (void)detachTabFromSplit:(TabId)identifier {
+ if(self.quitting || !identifier || !workspace.member(identifier)) return;
+ workspace.remove(identifier);
+ workspace.select(model.selected());
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self refresh];
+ [self scheduleSave];
+}
+- (void)flipActiveSplit:(id)sender {
+ (void)sender;
+ if(self.quitting || !workspace.visible_for(model.selected())) return;
+ workspace.flip();
+ [self syncSplitTabAdjacency];
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self refresh];
+ [self scheduleSave];
+}
+- (void)toggleSplitOrientation:(id)sender {
+ (void)sender;
+ if(self.quitting || !workspace.visible_for(model.selected())) return;
+ workspace.toggle_orientation();
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ [self refresh];
+ [self scheduleSave];
+}
+- (void)focusSplitPaneDelta:(NSInteger)delta {
+ if(self.quitting || !workspace.visible_for(model.selected())) return;
+ workspace.select(model.selected());
+ const TabId next = workspace.cycle_focus((int)delta);
+ if(next && next != model.selected()) {
+  [self activateTab:next];
+ }
+}
+- (void)addBlankSplitPaneSide:(slate::SplitDropSide)side {
+ if(self.quitting) return;
+ const TabId current = model.selected();
+ if(!current || !model.find(current)) return;
+ if(workspace.visible_for(current)) {
+  if(workspace.is_ui_full()) {
+   [self showSplitToastWithTitle:@"Cannot Add New Pane"
+                         message:@"Split View can show up to 3 tabs at once."
+                          symbol:@"rectangle.split.3x1"];
+   return;
+  }
+  try {
+   const TabId empty = model.add("about:blank");
+   if(const auto* cur = model.find(current); cur && !cur->pinned) {
+    model.set_tab_group(empty, cur->group_id);
+   }
+   [self addTabToActiveSplit2D:empty anchor:current side:side];
+   dispatch_async(dispatch_get_main_queue(), ^{
+    [self.splitEmptyCard focusSearch];
+   });
+  } catch(const std::exception&) { NSBeep(); }
+ } else {
+  try {
+   const TabId empty = model.add("about:blank");
+   if(const auto* cur = model.find(current); cur && !cur->pinned) {
+    model.set_tab_group(empty, cur->group_id);
+   }
+   [self openSplitOrientedWithTab:empty side:side base:current];
+   dispatch_async(dispatch_get_main_queue(), ^{
+    [self.splitEmptyCard focusSearch];
+   });
+  } catch(const std::exception&) { NSBeep(); }
+ }
+}
+- (void)splitMenuAddPane:(NSMenuItem*)sender {
+ [self addBlankSplitPaneSide:(slate::SplitDropSide)sender.tag];
+}
+- (void)showSplitMenuForTab:(TabId)identifier anchor:(NSView*)anchor {
+ if(!identifier || !anchor || !workspace.member(identifier)) return;
+ workspace.select(identifier);
+ const auto pair = workspace.pair_for(identifier);
+ if(!pair) return;
+ const BOOL isVertical = (pair->orientation == slate::SplitOrientation::Vertical);
+ const BOOL canAdd = (pair->tabs.size() < slate::WorkspaceLayout::kUiMaxPanes);
+
+ NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Split View"];
+ NSMenuItem* addH = [menu addItemWithTitle:@"Add Split Side-by-Side" action:@selector(splitMenuAddPane:) keyEquivalent:@""];
+ addH.target = self;
+ addH.tag = (NSInteger)slate::SplitDropSide::Right;
+ addH.enabled = canAdd;
+ if(@available(macOS 11.0, *)) addH.image = SlateCachedSymbol(@"rectangle.split.2x1", nil, 12.0, NSFontWeightMedium);
+
+ NSMenuItem* addV = [menu addItemWithTitle:@"Add Split Top & Bottom" action:@selector(splitMenuAddPane:) keyEquivalent:@""];
+ addV.target = self;
+ addV.tag = (NSInteger)slate::SplitDropSide::Bottom;
+ addV.enabled = canAdd;
+ if(@available(macOS 11.0, *)) addV.image = SlateCachedSymbol(@"rectangle.split.1x2", nil, 12.0, NSFontWeightMedium);
+
+ [menu addItem:[NSMenuItem separatorItem]];
+
+ NSMenuItem* orient = [menu addItemWithTitle:(isVertical ? @"Switch to Side-by-Side" : @"Switch to Top & Bottom")
+                                      action:@selector(toggleSplitOrientation:) keyEquivalent:@""];
+ orient.target = self;
+ if(@available(macOS 11.0, *)) orient.image = SlateCachedSymbol(isVertical ? @"rectangle.split.2x1" : @"rectangle.split.1x2", nil, 12.0, NSFontWeightMedium);
+
+ NSMenuItem* flip = [menu addItemWithTitle:@"Reverse Pane Order" action:@selector(flipActiveSplit:) keyEquivalent:@""];
+ flip.target = self;
+ if(@available(macOS 11.0, *)) flip.image = SlateCachedSymbol(@"arrow.left.arrow.right", nil, 12.0, NSFontWeightMedium);
+
+ NSMenuItem* even = [menu addItemWithTitle:@"Even Pane Sizes" action:@selector(evenSplitPanes:) keyEquivalent:@""];
+ even.target = self;
+ if(@available(macOS 11.0, *)) even.image = SlateCachedSymbol(@"equal", nil, 12.0, NSFontWeightMedium);
+
+ [menu addItem:[NSMenuItem separatorItem]];
+
+ NSMenuItem* detach = [menu addItemWithTitle:@"Separate This Tab" action:@selector(detachSplitPane:) keyEquivalent:@""];
+ detach.target = self;
+ detach.representedObject = @(identifier);
+ if(@available(macOS 11.0, *)) detach.image = SlateCachedSymbol(@"arrow.up.right.square", nil, 12.0, NSFontWeightMedium);
+
+ NSMenuItem* exitAll = [menu addItemWithTitle:@"Exit Split View" action:@selector(exitSplitView:) keyEquivalent:@""];
+ exitAll.target = self;
+ exitAll.representedObject = @(identifier);
+ if(@available(macOS 11.0, *)) exitAll.image = SlateCachedSymbol(@"rectangle", nil, 12.0, NSFontWeightMedium);
+
+ [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
+}
+- (void)setSplitDivider:(NSInteger)dividerIndex stackSlot:(NSInteger)stackSlot delta:(CGFloat)delta {
+ if(!workspace.visible_for(model.selected()) || !self.content) return;
+ const NSRect fill = WebFillRect(self.content);
+ const CGFloat inset = 6.0;
+ const CGFloat gutter = 9.0;
+ const CGFloat availW = MAX(1.0, NSWidth(fill) - 2.0 * inset);
+ const CGFloat availH = MAX(1.0, NSHeight(fill) - 2.0 * inset);
+ workspace.resize_divider((int)dividerIndex, (int)stackSlot, (double)delta, availW, availH, gutter);
+ [self syncPageGeometry];
+}
+- (void)evenSplitDivider:(NSInteger)dividerIndex stackSlot:(NSInteger)stackSlot {
+ if(!workspace.visible_for(model.selected())) return;
+ workspace.even_divider((int)dividerIndex, (int)stackSlot);
+ [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                  performanceTime:NSHapticFeedbackPerformanceTimeNow];
+ [self syncPageGeometry];
+ [self scheduleSave];
+}
+- (void)beginPaneDragForTab:(TabId)tabId fromEvent:(NSEvent*)event {
+ if(self.quitting || !tabId || !model.find(tabId) || !self.window || !workspace.visible_for(model.selected())) return;
+ NSWindow* dragWindow = self.window;
+ self.splitSourceTab = tabId;
+ self.splitDragBaseTab = model.selected();
+ self.splitDragCancelled = NO;
+ [NSCursor.closedHandCursor push];
+
+ const NSPoint initialScreen = [dragWindow convertPointToScreen:event.locationInWindow];
+ if(const auto* draggedTab = model.find(tabId)) {
+  if(!self.splitDragGhost) self.splitDragGhost = [[SlateDragGhostPanel alloc] init];
+  [self.splitDragGhost showPillForTab:*draggedTab icon:[self iconForTab:*draggedTab]
+                        atScreenPoint:initialScreen dark:[self isDarkAppearance]
+                               accent:SplitAccentBorderColor(self.accentId, self.accentHex, [self isDarkAppearance])];
+  [self.splitDragGhost morphToPageCardAtScreenPoint:initialScreen];
+ }
+
+ BOOL cancelled = NO;
+ while(YES) {
+  NSEvent* next = [dragWindow nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown)
+                                          untilDate:NSDate.distantFuture
+                                             inMode:NSEventTrackingRunLoopMode
+                                            dequeue:YES];
+  if(!next) break;
+  if(next.type == NSEventTypeKeyDown) {
+   if(next.keyCode == 53) { cancelled = YES; break; }
+   continue;
+  }
+  const NSPoint curScreen = [dragWindow convertPointToScreen:next.locationInWindow];
+  if(next.type == NSEventTypeLeftMouseDragged) {
+   const NSPoint winPt = [dragWindow convertPointFromScreen:curScreen];
+   const NSPoint pagePt = [self.content convertPoint:winPt fromView:nil];
+   const BOOL overPage = self.content && NSPointInRect(pagePt, self.content.bounds);
+   if(overPage) {
+    [self updateSplitDragAtScreenPoint:curScreen tab:tabId base:tabId];
+    if(self.splitDropSide != 0) {
+     [self.splitDragGhost hideAnimated:NO];
+    } else {
+     [self.splitDragGhost morphToPageCardAtScreenPoint:curScreen];
+    }
+   } else {
+    [self hideSplitDrag];
+    [self.splitDragGhost morphToPageCardAtScreenPoint:curScreen];
+   }
+  } else if(next.type == NSEventTypeLeftMouseUp) {
+   [self.splitDragGhost hideAnimated:YES];
+   if(!cancelled) {
+    const NSPoint winPt = [dragWindow convertPointFromScreen:curScreen];
+    const NSPoint pagePt = [self.content convertPoint:winPt fromView:nil];
+    const BOOL overPage = self.content && NSPointInRect(pagePt, self.content.bounds);
+    if(overPage) {
+     [self finishSplitDragAtScreenPoint:curScreen tab:tabId base:tabId];
+    } else {
+     const BOOL outsideWindow = !NSPointInRect(curScreen, NSInsetRect(dragWindow.frame, -16, -16));
+     [self hideSplitDrag];
+     if(outsideWindow) {
+      [self detachTabFromSplit:tabId];
+      [self tearOffTab:tabId atScreenPoint:curScreen];
+     }
+    }
+   }
+   break;
+  }
+ }
+ [NSCursor pop];
+ [self.splitDragGhost hideAnimated:YES];
+ self.splitSourceTab = 0;
+ self.splitDragBaseTab = 0;
+ [self hideSplitDrag];
+}
+- (void)hideSplitDragAnimated:(BOOL)animated {
  splitIntent.reset();
  if(self.splitHoveredTab) {
   SlateTabPill* pill=[self pillViewForTabId:self.splitHoveredTab];
@@ -18509,11 +20470,31 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  self.splitDraggedTab=0;
  self.splitDropSide=0;
  self.splitPreviewTarget=0;
- self.splitOverlay.hidden=YES;
- self.splitOverlay.alphaValue=1;
  if(self.splitHintOverlay) self.splitHintOverlay.hidden=YES;
  for(NSView* card in self.splitPreviewCards) card.hidden=YES;
  if(self.splitPreview) self.splitPreview.hidden=YES;
+ const NSUInteger gen = ++self.splitDropFadeGen;
+ if(!self.splitOverlay || self.splitOverlay.hidden) return;
+ if(!animated || ArdiaReduceMotion() || !self.splitDropCard || self.splitDropCard.hidden) {
+  if(self.splitDropCard) { self.splitDropCard.hidden=YES; self.splitDropCard.alphaValue=0.0; }
+  self.splitOverlay.hidden=YES;
+  self.splitOverlay.alphaValue=1.0;
+  return;
+ }
+ __weak SlateDelegate* weakSelf = self;
+ [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+  ctx.duration = 0.10; // 100ms quad ease-in fade-out
+  ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.55 :0.085 :0.68 :0.53];
+  self.splitDropCard.animator.alphaValue = 0.0;
+ } completionHandler:^{
+  SlateDelegate* s = weakSelf;
+  if(!s || s.splitDropFadeGen != gen) return;
+  s.splitDropCard.hidden = YES;
+  s.splitOverlay.hidden = YES;
+ }];
+}
+- (void)hideSplitDrag {
+ [self hideSplitDragAnimated:NO];
 }
 - (BOOL)updateTabSplitIntent:(TabId)source target:(TabId)target side:(slate::SplitSide)side atWindowPoint:(NSPoint)point {
  [self hideSplitDrag]; return NO;
@@ -18530,163 +20511,153 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  self.splitEscapeMonitor=nil;
 }
 - (void)updateSplitDragAtScreenPoint:(NSPoint)screenPoint tab:(TabId)identifier base:(TabId)base {
- if(self.splitDragCancelled || !identifier || !model.find(identifier) || model.closing(identifier) || workspace.member(identifier) ||
-    !self.window || !self.content) { [self hideSplitDrag]; return; }
+ if(self.splitDragCancelled || !identifier || !model.find(identifier) || model.closing(identifier) ||
+    !self.window || !self.content) { [self hideSplitDragAnimated:YES]; return; }
  for(NSWindow* window in NSApp.orderedWindows) {
   if(window.visible && !window.miniaturized && NSPointInRect(screenPoint,window.frame) &&
      (window==self.window || [self detachedTabForWindow:window])) {
-   if(window!=self.window) { [self hideSplitDrag]; return; }
+   if(window!=self.window) { [self hideSplitDragAnimated:YES]; return; }
    break;
   }
  }
  const NSPoint windowPoint=[self.window convertPointFromScreen:screenPoint];
  const NSPoint point=[self.content convertPoint:windowPoint fromView:nil];
- if(!NSPointInRect(point,self.content.bounds)) { [self hideSplitDrag]; return; }
- TabId target=base;
- NSInteger candidate=0;
- int zone=1;
- BOOL addingToExistingSplit=NO;
- NSRect page=self.content.bounds;
- if(workspace.visible_for(model.selected())) {
-  // Find which existing split pane the pointer is over.
-  const auto activeTabs=workspace.active_tabs();
-  NSRect hitRect=page;
-  TabId hitTab=0;
-  for(size_t i=0;i<activeTabs.size() && i<self.splitPanes.count;++i) {
-   NSView* pv=self.splitPanes[i];
-   if(!pv.hidden && NSPointInRect(point, pv.frame)) { hitTab=activeTabs[i]; hitRect=pv.frame; break; }
-  }
-  if(!hitTab && !activeTabs.empty()) hitTab=activeTabs.front();
-  target=hitTab;
-  if([self isSplitPlaceholderTab:target]) {
-   const int shown=self.splitPreviewTarget==target ? (int)self.splitDropSide : 0;
-   if(slate::SplitDragIntent::edge_side(NSWidth(hitRect), point.x - NSMinX(hitRect), shown)) {
-    candidate=(point.x < NSMidX(hitRect)) ? 1 : 2;
-   }
-   zone=3;
-  } else if(!workspace.is_full()) {
-   // lovesea parity: dragging a tab onto the edge of an active 2- or 3-pane split adds a 3rd/4th pane!
-   const int shown=self.splitDraggedTab==identifier && self.splitPreviewTarget==target ? (int)self.splitDropSide : 0;
-   candidate=slate::SplitDragIntent::edge_side(NSWidth(hitRect), point.x - NSMinX(hitRect), shown);
-   addingToExistingSplit=YES;
-   zone=2;
-  } else {
-   [self hideSplitDrag]; return;
-  }
- } else if(model.find(base) && !model.closing(base) && workspace.open_action(identifier,base)==slate::SplitOpenAction::PairWithBase) {
-  const int shown=self.splitDraggedTab==identifier && self.splitPreviewTarget==target ? (int)self.splitDropSide : 0;
-  candidate=slate::SplitDragIntent::edge_side(NSWidth(page),point.x,shown);
- } else { [self hideSplitDrag]; return; }
+ if(!NSPointInRect(point,self.content.bounds)) { [self hideSplitDragAnimated:YES]; return; }
 
- if(!candidate) {
-  // Over the middle of a splittable page: show faint edge drop hints (lovesea SplitDropHint).
-  self.splitOverlay.hidden=YES;
-  self.splitDropSide=0;
-  self.splitPreviewTarget=0;
-  if(self.splitHintOverlay) {
-   [self layoutSplitOverlay];
-   self.splitHintOverlay.hidden=NO;
-  }
-  return;
- }
- // For interactive sidebar drags (splitSourceTab == identifier), arm the edge preview immediately
- // so dragging a tab from the vertical sidebar onto a page edge works smoothly without dwelling.
- const BOOL sidebarLiveDrag = (self.splitSourceTab == identifier);
- const BOOL armed = sidebarLiveDrag || splitIntent.update(identifier,target,zone,(int)candidate,point.x,point.y,CACurrentMediaTime());
- if(!armed) {
-  self.splitOverlay.hidden=YES; self.splitDropSide=0; self.splitPreviewTarget=0;
-  if(self.splitHintOverlay) { [self layoutSplitOverlay]; self.splitHintOverlay.hidden=NO; }
-  return;
- }
- const BOOL changed=self.splitOverlay.hidden || self.splitDropSide!=candidate || self.splitPreviewTarget!=target;
- self.splitDraggedTab=identifier; self.splitPreviewTarget=target;
- self.splitDragBaseTab=base; self.splitDropSide=candidate;
- if(self.splitHintOverlay) self.splitHintOverlay.hidden=YES;
- self.splitOverlay.hidden=NO; self.splitOverlay.alphaValue=1;
+ const BOOL splitVisible = workspace.visible_for(model.selected());
+ const BOOL ownPane = splitVisible && workspace.contains(identifier);
+ // Don't allow dragging a tab that belongs to a *different* hidden split directly without detaching unless it's the active split.
+ if(!ownPane && workspace.member(identifier)) { [self hideSplitDragAnimated:YES]; return; }
 
- // Build live multi-pane drop preview (lovesea SplitDropPreview) with Settings accent outer line!
- const BOOL dark=[self isDarkAppearance];
- NSColor* accent=SplitAccentBorderColor(self.accentId, self.accentHex, dark);
- const auto* carriedTab=model.find(identifier);
- NSString* carriedTitle=carriedTab ? TabLabel(*carriedTab) : @"New Tab";
- NSMutableArray<NSDictionary*>* slots=[NSMutableArray array];
- if(workspace.visible_for(model.selected()) && addingToExistingSplit) {
-  for(TabId pid : workspace.active_tabs()) {
-   const auto* pt=model.find(pid);
-   NSString* title=pt ? TabLabel(*pt) : @"Page";
-   if(pid == target && candidate == 1) [slots addObject:@{@"title":carriedTitle, @"proposed":@YES}];
-   [slots addObject:@{@"title":title, @"proposed":@NO}];
-   if(pid == target && candidate == 2) [slots addObject:@{@"title":carriedTitle, @"proposed":@YES}];
+ const NSRect page = self.content.bounds;
+ TabId target = base;
+ NSRect hitRect = page;
+ NSRect srcRect = NSZeroRect;
+
+ if(splitVisible) {
+  const auto activeTabs = workspace.active_tabs();
+  TabId hitTab = 0;
+  for(size_t i = 0; i < activeTabs.size() && i < self.splitPanes.count; ++i) {
+   NSView* pv = self.splitPanes[i];
+   if(pv.hidden) continue;
+   if(activeTabs[i] == identifier) srcRect = pv.frame;
+   if(NSPointInRect(point, pv.frame)) { hitTab = activeTabs[i]; hitRect = pv.frame; }
   }
- } else if(workspace.visible_for(model.selected())) {
-  for(TabId pid : workspace.active_tabs()) {
-   const auto* pt=model.find(pid);
-   if(pid == target) [slots addObject:@{@"title":carriedTitle, @"proposed":@YES}];
-   else [slots addObject:@{@"title":pt ? TabLabel(*pt) : @"Page", @"proposed":@NO}];
+  if(!hitTab && !activeTabs.empty()) {
+   hitTab = activeTabs.front();
+   if(self.splitPanes.count > 0 && !self.splitPanes[0].hidden) hitRect = self.splitPanes[0].frame;
+  }
+  target = hitTab;
+  // Cannot drop an own split pane onto itself.
+  if(ownPane && target == identifier) { [self hideSplitDragAnimated:YES]; return; }
+  // External tab dragged over an already-full (3-pane) split unless targeting an empty placeholder.
+  if(!ownPane && ![self isSplitPlaceholderTab:target] && workspace.is_ui_full()) {
+   [self hideSplitDragAnimated:YES];
+   return;
   }
  } else {
-  const auto* baseTab=model.find(target);
-  NSString* baseTitle=baseTab ? TabLabel(*baseTab) : @"Page";
-  if(candidate == 1) {
-   [slots addObject:@{@"title":carriedTitle, @"proposed":@YES}];
-   [slots addObject:@{@"title":baseTitle, @"proposed":@NO}];
-  } else {
-   [slots addObject:@{@"title":baseTitle, @"proposed":@NO}];
-   [slots addObject:@{@"title":carriedTitle, @"proposed":@YES}];
+  if(!model.find(base) || model.closing(base) || base == identifier) {
+   [self hideSplitDragAnimated:YES];
+   return;
   }
+  target = base;
+  hitRect = page;
  }
 
- const NSRect bounds=self.splitOverlay.bounds;
- const CGFloat margin=10.0;
- const CGFloat gap=7.0;
- const NSUInteger count=MIN(slots.count, self.splitPreviewCards.count);
- const CGFloat slotW=count > 0 ? MAX(0, (NSWidth(bounds) - 2*margin - gap*(count - 1)) / (CGFloat)count) : 0;
- const CGFloat slotH=MAX(0, NSHeight(bounds) - 2*margin);
- for(NSUInteger i=0;i<self.splitPreviewCards.count;++i) {
-  NSView* card=self.splitPreviewCards[i];
-  if(i >= count) { card.hidden=YES; continue; }
-  NSDictionary* info=slots[i];
-  const BOOL proposed=[info[@"proposed"] boolValue];
-  card.hidden=NO;
-  card.frame=NSMakeRect(margin + i*(slotW + gap), margin, slotW, slotH);
-  card.layer.cornerRadius=12;
-  if(proposed) {
-   card.layer.backgroundColor=[accent colorWithAlphaComponent:dark ? 0.22 : 0.14].CGColor;
-   card.layer.borderWidth=2.0;
-   card.layer.borderColor=accent.CGColor;
-  } else {
-   card.layer.backgroundColor=[(dark ? [NSColor colorWithCalibratedWhite:0.12 alpha:0.55] : [NSColor colorWithCalibratedWhite:1.0 alpha:0.55]) CGColor];
-   card.layer.borderWidth=1.0;
-   card.layer.borderColor=[NSColor.labelColor colorWithAlphaComponent:0.16].CGColor;
-  }
-  NSImageView* icon=(NSImageView*)SplitChild(card,@"split-icon");
-  NSTextField* label=(NSTextField*)SplitChild(card,@"split-label");
-  icon.hidden=!proposed;
-  icon.frame=NSMakeRect(round((slotW - 22)/2), round(slotH/2 + 8), 22, 22);
-  icon.contentTintColor=accent;
-  label.stringValue=info[@"title"];
-  label.textColor=proposed ? NSColor.labelColor : NSColor.secondaryLabelColor;
-  label.frame=NSMakeRect(12, round(slotH/2 - 18), MAX(0, slotW - 24), 20);
+ const slate::SplitDropSide held = (self.splitDraggedTab == identifier && self.splitPreviewTarget == target)
+  ? static_cast<slate::SplitDropSide>(self.splitDropSide) : slate::SplitDropSide::None;
+
+ // Convert AppKit bottom-up point inside hitRect to top-down (relX, relY) for 2D edge + center resolution.
+ const double relX = point.x - NSMinX(hitRect);
+ const double relY = NSMaxY(hitRect) - point.y;
+ const BOOL allowCenter = ownPane || (splitVisible && [self isSplitPlaceholderTab:target]);
+ const slate::SplitDropSide side = slate::SplitDragIntent::resolve_pane_drop(
+  NSWidth(hitRect), NSHeight(hitRect), relX, relY, allowCenter, held);
+
+ if(side == slate::SplitDropSide::None) {
+  [self hideSplitDragAnimated:YES];
+  return;
  }
- if(self.splitPreview) self.splitPreview.hidden=YES;
- if(changed) [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment performanceTime:NSHapticFeedbackPerformanceTimeNow];
+
+ const BOOL wasHidden = self.splitOverlay.hidden || !self.splitDropCard || self.splitDropCard.hidden;
+ const BOOL changed = wasHidden || self.splitDropSide != (NSInteger)side || self.splitPreviewTarget != target;
+ self.splitDraggedTab = identifier;
+ self.splitPreviewTarget = target;
+ self.splitDragBaseTab = base;
+ self.splitDropSide = (NSInteger)side;
+ ++self.splitDropFadeGen;
+
+ if(self.splitHintOverlay) self.splitHintOverlay.hidden = YES;
+ for(NSView* card in self.splitPreviewCards) card.hidden = YES;
+ if(self.splitPreview) self.splitPreview.hidden = YES;
+ self.splitOverlay.frame = self.content.bounds;
+ self.splitOverlay.hidden = NO;
+ self.splitOverlay.alphaValue = 1.0;
+
+ const slate::SplitRect hitBox{NSMinX(hitRect), NSMinY(hitRect), NSWidth(hitRect), NSHeight(hitRect)};
+ const slate::SplitRect pr = slate::SplitDragIntent::preview_rect_appkit(hitBox, side, 6.0);
+ const NSRect cardRect = NSMakeRect(round(pr.x), round(pr.y), round(pr.w), round(pr.h));
+ const BOOL verticalSwap = (side == slate::SplitDropSide::Center && ownPane &&
+                            NSWidth(srcRect) > 1.0 &&
+                            fabs(NSMidX(srcRect) - NSMidX(hitRect)) < fabs(NSMidY(srcRect) - NSMidY(hitRect)));
+
+ if(self.splitDropCard) {
+  if(wasHidden) {
+   self.splitDropCard.hidden = NO;
+   self.splitDropCard.alphaValue = 0.0;
+   [self.splitDropCard configureForSide:side verticalSwap:verticalSwap inRect:cardRect animated:NO];
+   if(!ArdiaReduceMotion()) {
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+     ctx.duration = 0.10; // 100ms cubic ease-out fade-in
+     ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+     self.splitDropCard.animator.alphaValue = 1.0;
+    } completionHandler:nil];
+   } else {
+    self.splitDropCard.alphaValue = 1.0;
+   }
+  } else if(changed) {
+   [self.splitDropCard configureForSide:side verticalSwap:verticalSwap inRect:cardRect animated:YES];
+   self.splitDropCard.alphaValue = 1.0;
+  }
+ }
+ if(changed) {
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+ }
 }
 - (BOOL)finishSplitDragAtScreenPoint:(NSPoint)screenPoint tab:(TabId)identifier base:(TabId)base {
- const BOOL shown=!self.splitOverlay.hidden && self.splitDraggedTab==identifier && self.splitDropSide!=0;
- const NSInteger previousSide=self.splitDropSide;
- const TabId previousTarget=self.splitPreviewTarget;
  [self updateSplitDragAtScreenPoint:screenPoint tab:identifier base:base];
- const NSInteger side=self.splitDropSide;
- const TabId target=self.splitPreviewTarget;
- const BOOL valid=shown && side==previousSide && target==previousTarget;
+ const slate::SplitDropSide side = static_cast<slate::SplitDropSide>(self.splitDropSide);
+ const TabId target = self.splitPreviewTarget;
+ const BOOL splitVisible = workspace.visible_for(model.selected());
+ const BOOL ownPane = splitVisible && workspace.contains(identifier);
  [self hideSplitDrag];
- if(!valid || !side) return NO;
- if(workspace.visible_for(model.selected())) {
-  if([self isSplitPlaceholderTab:target]) return [self replaceEmptySplitTab:target withTab:identifier];
-  if(!workspace.is_full()) return [self addTabToActiveSplit:identifier neighbour:target before:(side==1)];
+
+ if(side == slate::SplitDropSide::None) {
+  // If user dropped an external tab onto a full 3-pane split edge, surface the max-3 toast!
+  if(splitVisible && !ownPane && workspace.is_ui_full()) {
+   const NSPoint winPt = [self.window convertPointFromScreen:screenPoint];
+   const NSPoint pagePt = [self.content convertPoint:winPt fromView:nil];
+   if(NSPointInRect(pagePt, self.content.bounds)) {
+    const double relX = pagePt.x - NSMinX(self.content.bounds);
+    const double relY = NSMaxY(self.content.bounds) - pagePt.y;
+    if(slate::SplitDragIntent::resolve_pane_drop(NSWidth(self.content.bounds), NSHeight(self.content.bounds), relX, relY, false, slate::SplitDropSide::None) != slate::SplitDropSide::None) {
+     [self showSplitToastWithTitle:@"Cannot Add New Pane"
+                           message:@"Split View can show up to 3 tabs at once."
+                            symbol:@"rectangle.split.3x1"];
+    }
+   }
+  }
   return NO;
  }
- return [self openSplitWithTab:identifier side:side==1 ? slate::SplitSide::Left : slate::SplitSide::Right base:target];
+ if(ownPane) {
+  return [self moveSplitPane:identifier toAnchor:target side:side];
+ }
+ if(splitVisible) {
+  if([self isSplitPlaceholderTab:target]) return [self replaceEmptySplitTab:target withTab:identifier];
+  return [self addTabToActiveSplit2D:identifier anchor:target side:side];
+ }
+ return [self openSplitOrientedWithTab:identifier side:side base:target];
 }
 // Slate note: Selecting an unloaded tab creates its runtime on demand; selecting an already loaded tab
 // reuses it.
@@ -18707,17 +20678,20 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   return;
  }
  [self dismissOmniboxOverlay];
- // A restored or discarded split partner may not have a WKWebView yet. Load it
- // once before showing the pair; normal tab switches reuse both live views.
+ // Restored or discarded split partners may not have a WKWebView yet. Load them
+ // once before showing the split; normal tab switches reuse all live views.
  if(!self.splitInstalling && workspace.member(identifier)) {
-  const auto pair=workspace.pair_for(identifier);
-  const TabId partner=identifier==pair->left ? pair->right : pair->left;
-  const auto* partnerTab=model.find(partner);
-  if(partnerTab && partnerTab->url!="about:blank" && !model.closing(partner) &&
-     !runtimes.contains(partner)) {
-   self.splitInstalling=YES;
-   [self activateTab:partner];
-   self.splitInstalling=NO;
+  if(const auto pair=workspace.pair_for(identifier)) {
+   for(TabId partner : pair->tabs) {
+    if(partner == identifier) continue;
+    const auto* partnerTab=model.find(partner);
+    if(partnerTab && partnerTab->url!="about:blank" && !model.closing(partner) &&
+       !runtimes.contains(partner)) {
+     self.splitInstalling=YES;
+     [self activateTab:partner];
+     self.splitInstalling=NO;
+    }
+   }
   }
  }
  // If we're switching TO the floating tab and it was entered automatically, bring it back inline.
@@ -18781,7 +20755,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
    }
    const auto& rows=[strong sidebarRows];
    for(size_t row=0;row<rows.size();++row) {
-    if(rows[row].kind==SideRow::Kind::Tab && rows[row].tab==identifier) {
+    if(rows[row].kind==SideRow::Kind::Tab && rows[row].contains_tab(identifier)) {
      [strong.tabList scrollRowToVisible:(NSInteger)row];
      break;
     }
@@ -18835,7 +20809,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
   it->second.engine->host_geometry_changed();
  }
  const auto rows=[self sidebarRows];
- for(size_t row=0;row<rows.size();++row) if(rows[row].kind==SideRow::Kind::Tab && rows[row].tab==identifier)
+ for(size_t row=0;row<rows.size();++row) if(rows[row].kind==SideRow::Kind::Tab && rows[row].contains_tab(identifier))
   [self.tabList scrollRowToVisible:row];
 }
 - (BOOL)ensureRuntimeForTab:(TabId)identifier {

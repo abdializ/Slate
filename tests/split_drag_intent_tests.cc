@@ -32,4 +32,28 @@ int main() {
  assert(!intent.update(3,4,1,2,900,100,12));
  assert(intent.update(3,4,1,2,900,100,12.10));
  assert(!intent.update(3,4,1,2,900,100,1)); // Time reset cannot inherit a preview.
+
+ // 2D 4-side + center drop resolution with 16pt spatial hysteresis.
+ using Side = slate::SplitDropSide;
+ assert(Intent::edge_band_2d(1000.0) == 180.0);
+ assert(Intent::edge_band_2d(400.0) == 100.0);
+ assert(Intent::edge_band_2d(120.0) == 48.0);
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 40.0, 400.0, false, Side::None) == Side::Left);
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 960.0, 400.0, false, Side::None) == Side::Right);
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 500.0, 40.0, false, Side::None) == Side::Top);
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 500.0, 760.0, false, Side::None) == Side::Bottom);
+ // Center returns None for external tabs, Center for own-pane swaps.
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 500.0, 400.0, false, Side::None) == Side::None);
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 500.0, 400.0, true, Side::None) == Side::Center);
+ // Held Left edge retains 16pt hysteresis slack past 180px (e.g. x=192 still stays Left, x=200 releases).
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 192.0, 400.0, false, Side::Left) == Side::Left);
+ assert(Intent::resolve_pane_drop(1000.0, 800.0, 200.0, 400.0, false, Side::Left) == Side::None);
+
+ // AppKit preview card geometry (bottom-up Y): Top sits in upper half, Bottom in lower half, Center fills inset pane.
+ const slate::SplitRect pane{10.0, 20.0, 1000.0, 800.0};
+ const auto topRect = Intent::preview_rect_appkit(pane, Side::Top, 6.0);
+ const auto botRect = Intent::preview_rect_appkit(pane, Side::Bottom, 6.0);
+ const auto ctrRect = Intent::preview_rect_appkit(pane, Side::Center, 6.0);
+ assert(topRect.y > botRect.y);
+ assert(ctrRect.x == 16.0 && ctrRect.y == 26.0 && ctrRect.w == 988.0 && ctrRect.h == 788.0);
 }

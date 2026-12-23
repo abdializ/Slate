@@ -102,7 +102,7 @@ int main() {
  assert(placeholders.same_pair(20,22) && placeholders.same_pair(10,11));
  assert(!placeholders.member(21) && placeholders.pairs().size()==2);
 
- // Multi-pane splits (3–4 panes, lovesea TabSplit parity).
+ // Multi-pane splits (3-4 panes).
  slate::WorkspaceLayout quad;
  assert(quad.open(100,101,slate::SplitSide::Right));
  assert(quad.pane_count()==2 && !quad.is_full());
@@ -127,4 +127,76 @@ int main() {
  assert(quad.split() && quad.pane_count()==2);
  assert(quad.remove(100) == 102);
  assert(!quad.split());
+
+ // 2D split engine: vertical splits, 3-pane L-shape hybrid splits, pixel geometry,
+ // 4-way moves/swaps, divider clamping to 220px, flip, orientation toggle, and focus cycling.
+ slate::WorkspaceLayout grid;
+ assert(grid.open_oriented(200, 201, slate::SplitDropSide::Bottom));
+ assert(grid.active_orientation == slate::SplitOrientation::Vertical);
+ assert(grid.pane_count() == 2 && !grid.is_ui_full());
+ {
+  std::vector<slate::SplitPaneBox> boxes;
+  std::vector<slate::SplitDividerBox> divs;
+  grid.foreground_pair().compute_geometry(1000.0, 800.0, 9.0, boxes, divs);
+  assert(boxes.size() == 2 && divs.size() == 1);
+  assert(!divs[0].vertical_line); // Horizontal divider line separates top & bottom panes.
+  assert(boxes[0].tab == 200 && boxes[1].tab == 201);
+  assert(boxes[0].rect.y < boxes[1].rect.y);
+  assert(std::abs((boxes[0].rect.h + boxes[1].rect.h + 9.0) - 800.0) < 1.5);
+ }
+
+ // Add a 3rd pane perpendicular (Right of bottom pane 201) -> 3-pane L-shape!
+ assert(grid.add_pane_2d(202, 201, slate::SplitDropSide::Right));
+ assert(grid.pane_count() == 3 && grid.is_ui_full());
+ {
+  std::vector<slate::SplitPaneBox> boxes;
+  std::vector<slate::SplitDividerBox> divs;
+  grid.foreground_pair().compute_geometry(1000.0, 800.0, 9.0, boxes, divs);
+  assert(boxes.size() == 3 && divs.size() == 2);
+  assert(!divs[0].vertical_line && divs[0].stack_slot == -1);
+  assert(divs[1].vertical_line && divs[1].stack_slot == 1);
+  // Top pane spans full width; bottom two panes split width side-by-side.
+  assert(std::abs(boxes[0].rect.w - 1000.0) < 1.0);
+  assert(boxes[1].tab == 201 && boxes[2].tab == 202);
+  assert(boxes[1].rect.x < boxes[2].rect.x);
+  assert(std::abs(boxes[1].rect.y - boxes[2].rect.y) < 1.0);
+ }
+
+ // 4-way spatial neighbor lookup & Center swap
+ assert(grid.neighbor_for(201, slate::SplitDropSide::Right) == 202);
+ assert(grid.neighbor_for(202, slate::SplitDropSide::Left) == 201);
+ assert(grid.neighbor_for(201, slate::SplitDropSide::Top) == 200);
+ assert(grid.move_pane_to(201, 202, slate::SplitDropSide::Center));
+ assert(grid.neighbor_for(202, slate::SplitDropSide::Right) == 201);
+
+ // Move 201 via directional arrow back left (swaps with 202)
+ assert(grid.move_pane_direction(201, slate::SplitDropSide::Left));
+ assert(grid.neighbor_for(201, slate::SplitDropSide::Right) == 202);
+
+ // Divider drag respects 220px minimum pane size and double-click evens back to 50/50.
+ grid.resize_divider(0, 1, -400.0, 1000.0, 800.0, 9.0);
+ {
+  std::vector<slate::SplitPaneBox> boxes;
+  std::vector<slate::SplitDividerBox> divs;
+  grid.foreground_pair().compute_geometry(1000.0, 800.0, 9.0, boxes, divs);
+  assert(boxes[1].rect.w >= 219.0);
+ }
+ grid.even_divider(0, 1);
+ {
+  std::vector<slate::SplitPaneBox> boxes;
+  std::vector<slate::SplitDividerBox> divs;
+  grid.foreground_pair().compute_geometry(1000.0, 800.0, 9.0, boxes, divs);
+  assert(std::abs(boxes[1].rect.w - boxes[2].rect.w) <= 1.0);
+ }
+
+ // Focus cycling wraps around all 3 panes; toggle orientation flips H<->V; flip reverses slots.
+ grid.select(200);
+ assert(grid.cycle_focus(+1) == 201);
+ assert(grid.cycle_focus(+1) == 202);
+ assert(grid.cycle_focus(+1) == 200);
+ assert(grid.cycle_focus(-1) == 202);
+ grid.toggle_orientation();
+ assert(grid.active_orientation == slate::SplitOrientation::Horizontal);
+ grid.flip();
+ assert(grid.foreground_pair().slots.back().tab == 200);
 }
