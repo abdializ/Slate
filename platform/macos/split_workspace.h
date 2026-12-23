@@ -614,6 +614,21 @@ struct WorkspaceLayout {
   return true;
  }
 
+ // Restore a complete 2D split layout (orientation, root slots, perpendicular stacks, and focus).
+ bool restore_pair(const SplitPair& raw) {
+  SplitPair norm = raw;
+  if (norm.slots.empty() && !norm.tabs.empty()) norm.rebuild_slots_from_flat();
+  norm.normalize_slots();
+  if (!norm.valid() || norm.total_panes() > kMaxPanes) return false;
+  for (size_t i = 0; i < norm.tabs.size(); ++i) {
+   if (!norm.tabs[i] || member(norm.tabs[i])) return false;
+   for (size_t j = i + 1; j < norm.tabs.size(); ++j) if (norm.tabs[i] == norm.tabs[j]) return false;
+  }
+  if (split()) parked.push_back(foreground_pair());
+  load_foreground(norm);
+  return true;
+ }
+
  // Insert a 3rd (or legacy 4th) pane along the main axis.
  bool add_pane(TabId added, TabId neighbour = 0, bool before = false, size_t limit = kMaxPanes) {
   if (!split() || !added || pane_count() >= limit || member(added)) return false;

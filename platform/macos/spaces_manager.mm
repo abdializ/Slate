@@ -244,6 +244,7 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
 @property (nonatomic, strong) NSMutableArray<SlateSpace*>* spaces;
 @property (nonatomic, strong) NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* parkedTabs;
 @property (nonatomic, strong) NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* parkedGroups;
+@property (nonatomic, strong) NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* parkedSplits;
 @property (nonatomic, strong) NSMutableDictionary<NSString*, WKWebsiteDataStore*>* stores;
 @end
 
@@ -263,6 +264,7 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
         _spaces = [NSMutableArray array];
         _parkedTabs = [NSMutableDictionary dictionary];
         _parkedGroups = [NSMutableDictionary dictionary];
+        _parkedSplits = [NSMutableDictionary dictionary];
         _stores = [NSMutableDictionary dictionary];
         _currentSpaceId = kFirstSpaceUUID;
         _defaultSpaceId = kFirstSpaceUUID;
@@ -520,6 +522,7 @@ static NSString* AccentIdForLegacyColour(NSInteger colour) {
     [self.spaces removeObjectAtIndex:idx];
     [self.parkedTabs removeObjectForKey:identifier];
     [self.parkedGroups removeObjectForKey:identifier];
+    [self.parkedSplits removeObjectForKey:identifier];
     if ([self.defaultSpaceId isEqualToString:identifier]) {
         self.defaultSpaceId = self.spaces.firstObject.identifier ?: kFirstSpaceUUID;
     }
@@ -751,6 +754,7 @@ static NSString* SpacesFilePath() {
     [self.spaces removeAllObjects];
     [self.parkedTabs removeAllObjects];
     [self.parkedGroups removeAllObjects];
+    [self.parkedSplits removeAllObjects];
 
     NSString* path = SpacesFilePath();
     NSData* data = [NSData dataWithContentsOfFile:path];
@@ -788,6 +792,14 @@ static NSString* SpacesFilePath() {
                     id list = json[@"parkedGroups"][key];
                     if ([list isKindOfClass:NSArray.class]) {
                         self.parkedGroups[key] = [NSMutableArray arrayWithArray:list];
+                    }
+                }
+            }
+            if ([json[@"parkedSplits"] isKindOfClass:NSDictionary.class]) {
+                for (NSString* key in json[@"parkedSplits"]) {
+                    id list = json[@"parkedSplits"][key];
+                    if ([list isKindOfClass:NSArray.class]) {
+                        self.parkedSplits[key] = [NSMutableArray arrayWithArray:list];
                     }
                 }
             }
@@ -833,6 +845,7 @@ static NSString* SpacesFilePath() {
     root[@"spaces"] = spacesArray;
     root[@"parkedTabs"] = self.parkedTabs ?: @{};
     root[@"parkedGroups"] = self.parkedGroups ?: @{};
+    root[@"parkedSplits"] = self.parkedSplits ?: @{};
 
     NSData* data = [NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingPrettyPrinted error:nil];
     if (data) {

@@ -60,6 +60,7 @@ typedef NS_ENUM(NSInteger, SlateSpaceIconKind) {
 @property (nonatomic, assign) BOOL showSpaceSwitcher;
 @property (nonatomic, strong, readonly) NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* parkedTabs;
 @property (nonatomic, strong, readonly) NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* parkedGroups;
+@property (nonatomic, strong, readonly) NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* parkedSplits;
 
 + (instancetype)sharedManager;
 

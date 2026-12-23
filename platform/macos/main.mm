@@ -609,6 +609,45 @@ UiPrefs LoadUiPrefs() {
  if([dict[@"split_groups"] isKindOfClass:NSArray.class]) for(id entry in dict[@"split_groups"]) {
   if(![entry isKindOfClass:NSDictionary.class]) continue;
   NSDictionary* group=entry;
+  const slate::SplitOrientation orient = ([group[@"orientation"] isKindOfClass:NSNumber.class] && [group[@"orientation"] intValue] == 1)
+   ? slate::SplitOrientation::Vertical : slate::SplitOrientation::Horizontal;
+  const TabId focused=[group[@"focused"] isKindOfClass:NSNumber.class] ? [group[@"focused"] unsignedLongLongValue] : 0;
+  if([group[@"slots"] isKindOfClass:NSArray.class] && [group[@"slots"] count] > 0) {
+   slate::SplitPair pair;
+   pair.orientation = orient;
+   pair.focused = focused;
+   for(id slotEntry in group[@"slots"]) {
+    if(![slotEntry isKindOfClass:NSDictionary.class]) continue;
+    NSDictionary* sd = slotEntry;
+    slate::SplitSlot slot;
+    slot.size = ([sd[@"size"] isKindOfClass:NSNumber.class] && std::isfinite([sd[@"size"] doubleValue]))
+     ? [sd[@"size"] doubleValue] : 0.5;
+    if([sd[@"stack"] isKindOfClass:NSArray.class] && [sd[@"stack"] count] >= 2) {
+     NSArray* st = sd[@"stack"];
+     TabId t0 = [st[0] isKindOfClass:NSNumber.class] ? [st[0] unsignedLongLongValue] : 0;
+     TabId t1 = [st[1] isKindOfClass:NSNumber.class] ? [st[1] unsignedLongLongValue] : 0;
+     if(t0 && t1 && t0 != t1) {
+      slot.stack = {t0, t1};
+      if([sd[@"stack_sizes"] isKindOfClass:NSArray.class] && [sd[@"stack_sizes"] count] >= 2) {
+       NSArray* ss = sd[@"stack_sizes"];
+       double s0 = [ss[0] isKindOfClass:NSNumber.class] ? [ss[0] doubleValue] : 0.5;
+       double s1 = [ss[1] isKindOfClass:NSNumber.class] ? [ss[1] doubleValue] : 0.5;
+       slot.stack_sizes = {s0, s1};
+      }
+     } else if(t0 || t1) {
+      slot.tab = t0 ? t0 : t1;
+     }
+    } else if([sd[@"tab"] isKindOfClass:NSNumber.class]) {
+     slot.tab = [sd[@"tab"] unsignedLongLongValue];
+    }
+    if(slot.pane_count() > 0) pair.slots.push_back(slot);
+   }
+   pair.normalize_slots();
+   if(pair.valid()) {
+    prefs.splitGroups.push_back(std::move(pair));
+    continue;
+   }
+  }
   if([group[@"tabs"] isKindOfClass:NSArray.class]) {
    std::vector<TabId> tabs;
    for(id tid in group[@"tabs"]) if([tid isKindOfClass:NSNumber.class]) {
@@ -619,9 +658,8 @@ UiPrefs LoadUiPrefs() {
    if([group[@"sizes"] isKindOfClass:NSArray.class]) {
     for(id sz in group[@"sizes"]) if([sz isKindOfClass:NSNumber.class]) sizes.push_back([sz doubleValue]);
    }
-   TabId focused=[group[@"focused"] isKindOfClass:NSNumber.class] ? [group[@"focused"] unsignedLongLongValue] : 0;
    if(tabs.size() >= 2) {
-    prefs.splitGroups.emplace_back(std::move(tabs), std::move(sizes), focused);
+    prefs.splitGroups.emplace_back(std::move(tabs), std::move(sizes), focused, orient);
     continue;
    }
   }
@@ -631,7 +669,7 @@ UiPrefs LoadUiPrefs() {
   double ratio=[group[@"ratio"] isKindOfClass:NSNumber.class] ? [group[@"ratio"] doubleValue] : 0.5;
   if(!std::isfinite(ratio)) ratio=0.5;
   prefs.splitGroups.push_back({left,right,std::clamp(ratio,0.2,0.8),
-   [group[@"active_right"] boolValue] ? slate::SplitSide::Right : slate::SplitSide::Left});
+   [group[@"active_right"] boolValue] ? slate::SplitSide::Right : slate::SplitSide::Left, orient});
  }
  return prefs;
 }
@@ -12819,7 +12857,32 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   savedPairs.push_back({prefs.splitLeft,prefs.splitRight,prefs.splitRatio,
    prefs.splitRightActive ? slate::SplitSide::Right : slate::SplitSide::Left});
  for(const auto& pair:savedPairs) {
-  if(pair.tabs.size() >= 2) {
+  if(!pair.slots.empty()) {
+   slate::SplitPair filtered;
+   filtered.orientation = pair.orientation;
+   filtered.focused = model.find(pair.focused) ? pair.focused : 0;
+   for(const auto& s : pair.slots) {
+    slate::SplitSlot ns;
+    ns.size = s.size;
+    if(s.is_stack()) {
+     const BOOL has0 = (model.find(s.stack[0]) != nullptr);
+     const BOOL has1 = (model.find(s.stack[1]) != nullptr);
+     if(has0 && has1) {
+      ns.stack = s.stack;
+      ns.stack_sizes = s.stack_sizes;
+     } else if(has0) {
+      ns.tab = s.stack[0];
+     } else if(has1) {
+      ns.tab = s.stack[1];
+     }
+    } else if(s.tab && model.find(s.tab)) {
+     ns.tab = s.tab;
+    }
+    if(ns.pane_count() > 0) filtered.slots.push_back(ns);
+   }
+   filtered.normalize_slots();
+   if(filtered.valid()) workspace.restore_pair(filtered);
+  } else if(pair.tabs.size() >= 2) {
    std::vector<TabId> liveTabs;
    std::vector<double> liveSizes;
    for(size_t i=0;i<pair.tabs.size();++i) {
@@ -12828,7 +12891,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
      liveSizes.push_back(i < pair.sizes.size() ? pair.sizes[i] : 1.0);
     }
    }
-   if(liveTabs.size() >= 2) workspace.open_group(liveTabs, liveSizes, pair.focused);
+   if(liveTabs.size() >= 2) workspace.open_group(liveTabs, liveSizes, pair.focused, pair.orientation);
   } else if(model.find(pair.left) && model.find(pair.right)) {
    workspace.open(pair.left,pair.right,slate::SplitSide::Right);
    workspace.ratio=pair.ratio;
@@ -14987,9 +15050,23 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   for(TabId t : pair.tabs) [tabArr addObject:@(t)];
   NSMutableArray* sizeArr=[NSMutableArray arrayWithCapacity:pair.sizes.size()];
   for(double s : pair.sizes) [sizeArr addObject:@(s)];
+  NSMutableArray* slotArr=[NSMutableArray arrayWithCapacity:pair.slots.size()];
+  for(const auto& slot : pair.slots) {
+   if(slot.is_stack()) {
+    [slotArr addObject:@{
+     @"size":@(slot.size),
+     @"stack":@[@(slot.stack[0]), @(slot.stack[1])],
+     @"stack_sizes":@[@(slot.stack_sizes[0]), @(slot.stack_sizes[1])]
+    }];
+   } else if(slot.tab) {
+    [slotArr addObject:@{@"size":@(slot.size), @"tab":@(slot.tab)}];
+   }
+  }
   [splitGroups addObject:@{
    @"left":@(pair.left), @"right":@(pair.right), @"ratio":@(pair.ratio),
    @"active_right":@(pair.active==slate::SplitSide::Right),
+   @"orientation":@(pair.orientation==slate::SplitOrientation::Vertical ? 1 : 0),
+   @"slots":slotArr,
    @"tabs":tabArr, @"sizes":sizeArr, @"focused":@(pair.focused)
   }];
  }
@@ -15600,6 +15677,126 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  return groups;
 }
+- (NSMutableArray<NSDictionary*>*)serializedCurrentSpaceSplits {
+ std::unordered_map<TabId, NSInteger> indexByTab;
+ NSInteger nextIdx = 0;
+ for(const auto& t : model.tabs()) {
+  if(t.incognito) continue;
+  indexByTab[t.id] = nextIdx++;
+ }
+ NSMutableArray<NSDictionary*>* out = [NSMutableArray array];
+ for(const auto& pair : workspace.pairs()) {
+  slate::SplitPair norm = pair;
+  if(norm.slots.empty() && !norm.tabs.empty()) norm.rebuild_slots_from_flat();
+  norm.normalize_slots();
+  NSMutableArray<NSDictionary*>* slotsArr = [NSMutableArray arrayWithCapacity:norm.slots.size()];
+  NSMutableArray<NSNumber*>* tabsArr = [NSMutableArray arrayWithCapacity:norm.tabs.size()];
+  NSMutableArray<NSNumber*>* sizesArr = [NSMutableArray arrayWithCapacity:norm.sizes.size()];
+  NSInteger mappedPanes = 0;
+  for(const auto& slot : norm.slots) {
+   if(slot.is_stack()) {
+    auto it0 = indexByTab.find(slot.stack[0]);
+    auto it1 = indexByTab.find(slot.stack[1]);
+    if(it0 != indexByTab.end() && it1 != indexByTab.end()) {
+     [slotsArr addObject:@{
+      @"size": @(slot.size),
+      @"stack": @[@(it0->second), @(it1->second)],
+      @"stack_sizes": @[@(slot.stack_sizes[0]), @(slot.stack_sizes[1])]
+     }];
+     [tabsArr addObject:@(it0->second)];
+     [tabsArr addObject:@(it1->second)];
+     [sizesArr addObject:@(slot.size * slot.stack_sizes[0])];
+     [sizesArr addObject:@(slot.size * slot.stack_sizes[1])];
+     mappedPanes += 2;
+    } else if(it0 != indexByTab.end() || it1 != indexByTab.end()) {
+     NSInteger idx = (it0 != indexByTab.end()) ? it0->second : it1->second;
+     [slotsArr addObject:@{@"size": @(slot.size), @"tab": @(idx)}];
+     [tabsArr addObject:@(idx)];
+     [sizesArr addObject:@(slot.size)];
+     mappedPanes += 1;
+    }
+   } else if(slot.tab) {
+    auto it = indexByTab.find(slot.tab);
+    if(it != indexByTab.end()) {
+     [slotsArr addObject:@{@"size": @(slot.size), @"tab": @(it->second)}];
+     [tabsArr addObject:@(it->second)];
+     [sizesArr addObject:@(slot.size)];
+     mappedPanes += 1;
+    }
+   }
+  }
+  if(mappedPanes < 2) continue;
+  auto focIt = indexByTab.find(norm.focused);
+  NSInteger focusedIdx = (focIt != indexByTab.end()) ? focIt->second : -1;
+  [out addObject:@{
+   @"orientation": @(norm.orientation == slate::SplitOrientation::Vertical ? 1 : 0),
+   @"focused": @(focusedIdx),
+   @"slots": slotsArr,
+   @"tabs": tabsArr,
+   @"sizes": sizesArr
+  }];
+ }
+ return out;
+}
+- (void)restoreSpaceSplits:(NSArray<NSDictionary*>*)splitDicts forTabOrder:(const std::vector<TabId>&)tabOrder {
+ if(![splitDicts isKindOfClass:NSArray.class] || splitDicts.count == 0 || tabOrder.size() < 2) return;
+ auto resolveIndex = [&](id numObj) -> TabId {
+  if(![numObj isKindOfClass:NSNumber.class]) return 0;
+  const NSInteger idx = [numObj integerValue];
+  if(idx < 0 || static_cast<size_t>(idx) >= tabOrder.size()) return 0;
+  return tabOrder[static_cast<size_t>(idx)];
+ };
+ for(id entry in splitDicts) {
+  if(![entry isKindOfClass:NSDictionary.class]) continue;
+  NSDictionary* sd = entry;
+  slate::SplitPair pair;
+  pair.orientation = ([sd[@"orientation"] isKindOfClass:NSNumber.class] && [sd[@"orientation"] intValue] == 1)
+   ? slate::SplitOrientation::Vertical : slate::SplitOrientation::Horizontal;
+  pair.focused = resolveIndex(sd[@"focused"]);
+  if([sd[@"slots"] isKindOfClass:NSArray.class] && [sd[@"slots"] count] > 0) {
+   for(id slotEntry in sd[@"slots"]) {
+    if(![slotEntry isKindOfClass:NSDictionary.class]) continue;
+    NSDictionary* slotDict = slotEntry;
+    slate::SplitSlot slot;
+    slot.size = ([slotDict[@"size"] isKindOfClass:NSNumber.class] && std::isfinite([slotDict[@"size"] doubleValue]))
+     ? [slotDict[@"size"] doubleValue] : 0.5;
+    if([slotDict[@"stack"] isKindOfClass:NSArray.class] && [slotDict[@"stack"] count] >= 2) {
+     NSArray* st = slotDict[@"stack"];
+     TabId t0 = resolveIndex(st[0]);
+     TabId t1 = resolveIndex(st[1]);
+     if(t0 && t1 && t0 != t1) {
+      slot.stack = {t0, t1};
+      if([slotDict[@"stack_sizes"] isKindOfClass:NSArray.class] && [slotDict[@"stack_sizes"] count] >= 2) {
+       NSArray* ss = slotDict[@"stack_sizes"];
+       double s0 = [ss[0] isKindOfClass:NSNumber.class] ? [ss[0] doubleValue] : 0.5;
+       double s1 = [ss[1] isKindOfClass:NSNumber.class] ? [ss[1] doubleValue] : 0.5;
+       slot.stack_sizes = {s0, s1};
+      }
+     } else if(t0 || t1) {
+      slot.tab = t0 ? t0 : t1;
+     }
+    } else if(slotDict[@"tab"]) {
+     slot.tab = resolveIndex(slotDict[@"tab"]);
+    }
+    if(slot.pane_count() > 0) pair.slots.push_back(slot);
+   }
+  } else if([sd[@"tabs"] isKindOfClass:NSArray.class]) {
+   NSArray* tabsArr = sd[@"tabs"];
+   NSArray* sizesArr = [sd[@"sizes"] isKindOfClass:NSArray.class] ? sd[@"sizes"] : nil;
+   for(NSUInteger i = 0; i < tabsArr.count; ++i) {
+    TabId tid = resolveIndex(tabsArr[i]);
+    if(!tid) continue;
+    slate::SplitSlot slot;
+    slot.tab = tid;
+    slot.size = (sizesArr && i < sizesArr.count && [sizesArr[i] isKindOfClass:NSNumber.class])
+     ? [sizesArr[i] doubleValue] : (1.0 / (double)MAX(1UL, tabsArr.count));
+    pair.slots.push_back(slot);
+   }
+  }
+  pair.normalize_slots();
+  if(pair.valid()) workspace.restore_pair(pair);
+ }
+}
 - (void)syncDownloadsDirectoryForCurrentSpace {
  SlateSpace* curSpace = self.spacesManager.currentSpace;
  if(curSpace && curSpace.downloads.length) {
@@ -15691,10 +15888,6 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(!newSpaceId.length) return;
  if(!self.spacesManager) return;
  if([newSpaceId isEqualToString:self.spacesManager.currentSpaceId]) return;
- workspace.clear_all();
- self.displayedSplitLeft=0;
- self.displayedSplitRight=0;
- [self persistUiPrefs];
 
  NSString* oldSpaceId = self.spacesManager.currentSpaceId;
  const NSInteger oldIdx = [self.spacesManager indexOfSpace:oldSpaceId];
@@ -15718,7 +15911,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   }
  }
 
- // Step 1: Pause media and park outgoing Space tabs & tab groups.
+ // Step 1: Pause media and park outgoing Space tabs, tab groups, and split layouts.
  for(auto& [identifier, item] : runtimes) {
   if(item.engine) {
    item.engine->execute_script("document.querySelectorAll('video, audio').forEach(function(el){ el.pause(); });");
@@ -15730,6 +15923,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
  self.spacesManager.parkedTabs[oldSpaceId] = [self serializedCurrentSpaceTabs];
  self.spacesManager.parkedGroups[oldSpaceId] = [self serializedCurrentSpaceGroups];
+ self.spacesManager.parkedSplits[oldSpaceId] = [self serializedCurrentSpaceSplits];
+
+ workspace.clear_all();
+ self.displayedTab = 0;
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
 
  // Close runtimes from outgoing space.
  for(auto& [identifier, item] : runtimes) {
@@ -15744,7 +15944,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  self.spacesManager.currentSpaceId = newSpaceId;
  [self.spacesManager saveSpaces];
 
- // Step 3: Restore incoming Space tab groups first, then tabs.
+ // Step 3: Restore incoming Space tab groups first, then tabs and split layouts.
  model = slate::TabModel();
  std::map<std::string, std::string> groupIdMap;
  NSArray* incomingGroups = self.spacesManager.parkedGroups[newSpaceId];
@@ -15766,10 +15966,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
  NSArray* incoming = self.spacesManager.parkedTabs[newSpaceId];
  TabId selectedId = 0;
+ std::vector<TabId> restoredOrder;
  if(incoming && incoming.count > 0) {
+  restoredOrder.reserve(incoming.count);
   for(NSDictionary* d in incoming) {
    NSString* u = d[@"url"] ?: @"about:blank";
    TabId tid = model.add(u.UTF8String);
+   restoredOrder.push_back(tid);
    NSString* tit = d[@"title"];
    if(tit.length) model.update(tid, {}, tit.UTF8String);
    if([d[@"pinned"] boolValue]) model.pin(tid, true);
@@ -15787,13 +15990,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   if(!selectedId && !model.tabs().empty()) selectedId = model.tabs().front().id;
  } else {
   selectedId = model.add("about:blank");
+  restoredOrder.push_back(selectedId);
  }
 
  if(selectedId) model.select(selectedId);
- // Tab IDs are local to a space. Never carry a split pair into another model.
+ // Restore incoming Space split layouts mapped onto the newly assigned tab IDs.
  workspace.clear_all();
- self.displayedSplitLeft=0;
- self.displayedSplitRight=0;
+ self.displayedTab = 0;
+ self.displayedSplitLeft = 0;
+ self.displayedSplitRight = 0;
+ self.displayedSplitSignature = @"";
+ NSArray* incomingSplits = self.spacesManager.parkedSplits[newSpaceId];
+ if([incomingSplits isKindOfClass:NSArray.class] && incomingSplits.count > 0) {
+  [self restoreSpaceSplits:incomingSplits forTabOrder:restoredOrder];
+ }
+ if(selectedId) workspace.select(selectedId);
+ [self persistUiPrefs];
  {
   WKWebsiteDataStore* newStore=[self.spacesManager dataStoreForSpace:[self.spacesManager currentSpace]];
   slate::WarmSpareWebView((__bridge void*)newStore);
@@ -20998,6 +21210,7 @@ static BOOL SlateWebViewHasNativeFullscreen(WKWebView* wv) {
  if(self.spacesManager && self.spacesManager.currentSpaceId) {
   self.spacesManager.parkedTabs[self.spacesManager.currentSpaceId] = [self serializedCurrentSpaceTabs];
   self.spacesManager.parkedGroups[self.spacesManager.currentSpaceId] = [self serializedCurrentSpaceGroups];
+  self.spacesManager.parkedSplits[self.spacesManager.currentSpaceId] = [self serializedCurrentSpaceSplits];
   [self.spacesManager saveSpaces];
  }
 }

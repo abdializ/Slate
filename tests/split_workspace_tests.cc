@@ -199,4 +199,51 @@ int main() {
  assert(grid.active_orientation == slate::SplitOrientation::Horizontal);
  grid.flip();
  assert(grid.foreground_pair().slots.back().tab == 200);
+
+ // Restoring 2D splits (vertical + 3-pane L-shape + parked pair) with remapped tab IDs
+ // preserves orientation, slot ratios, perpendicular stack ratios, and selection across Spaces.
+ {
+  slate::WorkspaceLayout spaceA;
+  assert(spaceA.open_oriented(10, 11, slate::SplitDropSide::Right));
+  spaceA.set_sizes({0.35, 0.65});
+  assert(spaceA.open_oriented(12, 13, slate::SplitDropSide::Bottom));
+  assert(spaceA.add_pane_2d(14, 13, slate::SplitDropSide::Right));
+  spaceA.resize_divider(0, 1, 60.0, 1000.0, 800.0, 9.0);
+  spaceA.select(14);
+  const auto savedPairs = spaceA.pairs();
+  assert(savedPairs.size() == 2);
+
+  // Simulate Space switch out and back where restored tabs receive fresh IDs (+1000).
+  slate::WorkspaceLayout restoredA;
+  for (const auto& orig : savedPairs) {
+   slate::SplitPair remapped;
+   remapped.orientation = orig.orientation;
+   remapped.focused = orig.focused + 1000;
+   for (const auto& slot : orig.slots) {
+    slate::SplitSlot ns;
+    ns.size = slot.size;
+    if (slot.is_stack()) {
+     ns.stack = {slot.stack[0] + 1000, slot.stack[1] + 1000};
+     ns.stack_sizes = slot.stack_sizes;
+    } else {
+     ns.tab = slot.tab + 1000;
+    }
+    remapped.slots.push_back(ns);
+   }
+   assert(restoredA.restore_pair(remapped));
+  }
+  restoredA.select(1014);
+  assert(restoredA.visible_for(1014));
+  assert(restoredA.active_orientation == slate::SplitOrientation::Vertical);
+  assert(restoredA.pane_count() == 3);
+  assert(restoredA.has_stack());
+  assert(restoredA.active_tab() == 1014);
+  assert(restoredA.neighbor_for(1013, slate::SplitDropSide::Right) == 1014);
+  assert(restoredA.neighbor_for(1013, slate::SplitDropSide::Top) == 1012);
+  // Parked split from Space A is also preserved with its exact ratio.
+  assert(restoredA.member(1010) && restoredA.member(1011));
+  restoredA.select(1010);
+  assert(restoredA.visible_for(1010) && restoredA.visible_for(1011));
+  assert(std::abs(restoredA.ratio - 0.35) < 1e-6);
+ }
 }
