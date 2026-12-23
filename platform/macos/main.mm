@@ -1100,6 +1100,7 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 @property(copy) NSString* accentHex2;
 @property(strong) CAGradientLayer* chromeGradientLayer;
 @property(strong) CAGradientLayer* homePlateGradientLayer;
+@property(strong) CAGradientLayer* homePlateOverlayLayer;
 @property(strong) NSButton* stealthBadge;
 @property(strong) NSLayoutConstraint* stealthBadgeWidth;
 @property(strong) NSLayoutConstraint* stealthBadgeLeading;
@@ -10091,10 +10092,18 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (void)setWash:(NSColor*)wash {
  _wash=wash;
- if(self.customBgLayer && !self.customBgLayer.hidden) return;
- NSColor* ink = wash ? InkOn(wash) : NSColor.labelColor;
+ const auto* curTab=self.owner ? [self.owner selectedTab] : nullptr;
+ const BOOL isIncog=curTab && curTab->incognito;
+ const BOOL showPhoto=!isIncog && self.customBgLayer && self.customBgLayer.contents != nil;
+ if(self.customBgLayer) self.customBgLayer.hidden = !showPhoto;
+ if(self.customBgScrimLayer) self.customBgScrimLayer.hidden = !showPhoto;
+ if(self.bgPickerButton) self.bgPickerButton.hidden = isIncog;
+ if(showPhoto) return;
+ NSColor* ink = isIncog ? [NSColor colorWithCalibratedRed:0.92 green:0.89 blue:1.0 alpha:1.0] : (wash ? InkOn(wash) : NSColor.labelColor);
  self.brandGlyph.contentTintColor = ink;
+ self.brandGlyph.alphaValue = isIncog ? 0.22 : (wash && ColorIsDark(wash) ? 0.20 : 0.16);
  self.bgPickerButton.contentTintColor = ink;
+ self.bgPickerButton.alphaValue = 0.50;
 }
 - (void)reloadCustomBackground {
  NSString* path = [NSUserDefaults.standardUserDefaults stringForKey:@"SlateNewTabBackgroundPath"];
@@ -10254,6 +10263,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   const auto* curTab = self.owner ? [self.owner selectedTab] : nullptr;
   const BOOL isIncog = curTab && curTab->incognito;
   if (!isIncog && self.customBgLayer && !self.customBgLayer.hidden) return;
+  // When a multi-stop or Incognito gradient is active on the plate itself, let it shine cleanly without a competing blob.
+  if (self.owner && self.owner.homePlateGradientLayer && !self.owner.homePlateGradientLayer.hidden) return;
   const BOOL isDark = isIncog ? YES
     : ((self.owner && self.owner.themeMode == 1) ? NO
     : ((self.owner && self.owner.themeMode == 2) ? YES
@@ -10452,6 +10463,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   self.owner.homePlateGradientLayer.frame = self.bounds;
+  const auto [ex, ey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(self.bounds), NSHeight(self.bounds));
+  self.owner.homePlateGradientLayer.endPoint = CGPointMake(ex, ey);
+  if(self.owner.homePlateOverlayLayer && !self.owner.homePlateOverlayLayer.hidden) {
+   self.owner.homePlateOverlayLayer.frame = self.bounds;
+  }
   [CATransaction commit];
  }
 }
@@ -11848,11 +11864,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  NSColor* muted = MutedInkOn(bar);
  auto rIt = runtimes.find(self.tabId);
  if(isIncog) {
-  bar = home ? ColorSRGB(0.072, 0.064, 0.112) : ColorSRGB(0.095, 0.084, 0.148);
+  bar = home ? ColorSRGB(0.095, 0.082, 0.158) : ColorSRGB(0.095, 0.084, 0.148);
   ink = [NSColor colorWithCalibratedRed:0.95 green:0.93 blue:1.0 alpha:0.96];
   muted = [NSColor colorWithCalibratedRed:0.84 green:0.80 blue:0.96 alpha:0.68];
  } else if(home) {
-  bar = pureExtreme ? fill : (isDark ? ColorSRGB(0.075, 0.077, 0.088) : ColorSRGB(0.980, 0.980, 0.976));
+  bar = pureExtreme ? fill : ([fill blendedColorWithFraction:(isDark ? 0.06 : 0.10) ofColor:NSColor.whiteColor] ?: fill);
   ink = InkOn(bar);
   muted = MutedInkOn(bar);
  } else if(rIt != runtimes.end() && !rIt->second.theme_hex.empty()) {
@@ -11987,8 +12003,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
  if(self.homeBoard) {
   self.homeBoard.wash = bar;
+  self.homeBoard.appearance = isDark
+   ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
+   : [NSAppearance appearanceNamed:NSAppearanceNameAqua];
   self.homeBoard.omniboxCard.accentColor = bar;
   self.homeBoard.omniboxCard.inkColor = ink;
+  self.homeBoard.omniboxCard.isDarkTheme = ColorIsDark(bar);
+  if(isIncog) [self.homeBoard.omniboxCard setOverPhotoBackground:NO photoDark:YES];
   [self.homeBoard.omniboxCard applyTheme];
   [self.homeBoard setNeedsDisplay:YES];
  }
@@ -13906,7 +13927,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.homePlateGradientLayer && !self.homePlateGradientLayer.hidden) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.homePlateGradientLayer.frame = self.stage.bounds;
+  const NSRect sb = self.stage.bounds;
+  self.homePlateGradientLayer.frame = sb;
+  const auto [hex, hey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(sb), NSHeight(sb));
+  self.homePlateGradientLayer.endPoint = CGPointMake(hex, hey);
+  if(self.homePlateOverlayLayer && !self.homePlateOverlayLayer.hidden) {
+   self.homePlateOverlayLayer.frame = sb;
+  }
   [CATransaction commit];
  }
  if(self.chromeGradientLayer && !self.chromeGradientLayer.hidden) {
@@ -14375,9 +14402,21 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.barMuted=MutedInkOn(bar);
  }
  if(home) {
-  bar = isIncog ? ColorSRGB(0.072,0.064,0.112) : (pureExtreme ? fill : (isDark ? ColorSRGB(0.075,0.077,0.088) : ColorSRGB(0.980,0.980,0.976)));
-  self.barInk=InkOn(bar);
-  self.barMuted=MutedInkOn(bar);
+  // Reflect the chosen theme color (or Private Indigo in Incognito) directly on the New Tab Chrome plate,
+  // with subtle elevation contrast so the rounded plate floats cleanly inside the window frame.
+  if(isIncog) {
+   bar = ColorSRGB(0.098, 0.084, 0.162);
+   self.barInk = [NSColor colorWithCalibratedRed:0.95 green:0.93 blue:1.0 alpha:0.96];
+   self.barMuted = [NSColor colorWithCalibratedRed:0.84 green:0.80 blue:0.96 alpha:0.68];
+  } else if(pureExtreme) {
+   bar = fill;
+   self.barInk = InkOn(bar);
+   self.barMuted = MutedInkOn(bar);
+  } else {
+   bar = [fill blendedColorWithFraction:(isDark ? 0.06 : 0.10) ofColor:NSColor.whiteColor] ?: fill;
+   self.barInk = InkOn(bar);
+   self.barMuted = MutedInkOn(bar);
+  }
  }
 
  // Collapse the shared global toolbar & bookmarks bar during Split View so panes get full height + per-pane URL bars.
@@ -14502,7 +14541,6 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   self.window.backgroundColor = fill;
 
   if(home) {
-   if(self.homePlateGradientLayer) self.homePlateGradientLayer.hidden = YES;
    const BOOL peekingOverlay = (self.verticalTabs && self.tabsCollapsed && (self.sidebarPeeking || self.sidebarHidingPeek));
    self.sidebar.layer.backgroundColor = peekingOverlay ? fill.CGColor : NSColor.clearColor.CGColor;
    self.titlebar.wantsLayer = YES;
@@ -14526,8 +14564,79 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.stage.layer.cornerRadius = isFs ? fsRadius : kPlateRadius;
    self.stage.layer.masksToBounds = YES;
    self.stage.layer.backgroundColor = bar.CGColor;
-   self.stage.layer.borderWidth = isIncog ? 1.0 : 0;
-   self.stage.layer.borderColor = isIncog ? [ColorSRGB(0.55,0.45,0.95) colorWithAlphaComponent:0.45].CGColor : NSColor.clearColor.CGColor;
+
+   // Render matching multi-stop Oklab gradient (or Private Indigo gradient in Incognito) directly onto the New Tab plate.
+   const BOOL wantsHomeGradient = isIncog || wantsGradient;
+   if(wantsHomeGradient) {
+    if(!self.homePlateGradientLayer) {
+     self.homePlateGradientLayer = [CAGradientLayer layer];
+     [self.stage.layer insertSublayer:self.homePlateGradientLayer atIndex:0];
+    } else if(self.homePlateGradientLayer.superlayer != self.stage.layer || self.stage.layer.sublayers.firstObject != self.homePlateGradientLayer) {
+     [self.homePlateGradientLayer removeFromSuperlayer];
+     [self.stage.layer insertSublayer:self.homePlateGradientLayer atIndex:0];
+    }
+    const NSRect sb = self.stage.bounds;
+    const auto [hex, hey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(sb), NSHeight(sb));
+    self.homePlateGradientLayer.hidden = NO;
+    self.homePlateGradientLayer.frame = sb;
+    self.homePlateGradientLayer.startPoint = CGPointMake(0.0, 1.0);
+    self.homePlateGradientLayer.endPoint = CGPointMake(hex, hey);
+    if(isIncog) {
+     const slate::ThemeRGBA incTop{0.125, 0.106, 0.208, 1.0};
+     const slate::ThemeRGBA incBot{0.072, 0.060, 0.124, 1.0};
+     const auto samples = slate::ThemeGradientMath::sample_oklab({incTop, incBot}, slate::ThemeGradientMath::kSampleCount);
+     NSMutableArray* cols = [NSMutableArray arrayWithCapacity:samples.size()];
+     for(const auto& s : samples) [cols addObject:(id)[NSColor colorWithSRGBRed:s.r green:s.g blue:s.b alpha:1.0].CGColor];
+     self.homePlateGradientLayer.colors = cols;
+     if(self.homePlateOverlayLayer) self.homePlateOverlayLayer.hidden = YES;
+    } else {
+     // Subtle elevation lift on the plate gradient so the rounded plate reads distinctly over the matching outer shell.
+     auto liftStop = [&](const slate::ThemeRGBA& c) -> slate::ThemeRGBA {
+      const double f = isDark ? 0.055 : 0.09;
+      return {
+       std::clamp(c.r + (1.0 - c.r) * f, 0.0, 1.0),
+       std::clamp(c.g + (1.0 - c.g) * f, 0.0, 1.0),
+       std::clamp(c.b + (1.0 - c.b) * f, 0.0, 1.0),
+       1.0
+      };
+     };
+     const auto samples = slate::ThemeGradientMath::sample_oklab({liftStop(toned[0]), liftStop(toned[1])}, slate::ThemeGradientMath::kSampleCount);
+     NSMutableArray* cols = [NSMutableArray arrayWithCapacity:samples.size()];
+     for(const auto& s : samples) [cols addObject:(id)[NSColor colorWithSRGBRed:s.r green:s.g blue:s.b alpha:1.0].CGColor];
+     self.homePlateGradientLayer.colors = cols;
+     if(toned.size() >= 3) {
+      if(!self.homePlateOverlayLayer) {
+       self.homePlateOverlayLayer = [CAGradientLayer layer];
+       self.homePlateOverlayLayer.startPoint = CGPointMake(0.5, 1.0);
+       self.homePlateOverlayLayer.endPoint = CGPointMake(0.5, 0.0);
+       [self.stage.layer insertSublayer:self.homePlateOverlayLayer above:self.homePlateGradientLayer];
+      } else if(self.homePlateOverlayLayer.superlayer != self.stage.layer) {
+       [self.homePlateOverlayLayer removeFromSuperlayer];
+       [self.stage.layer insertSublayer:self.homePlateOverlayLayer above:self.homePlateGradientLayer];
+      }
+      const auto ov = liftStop(toned[2]);
+      NSMutableArray* ovCols = [NSMutableArray arrayWithCapacity:slate::ThemeGradientMath::kSampleCount];
+      for(int i = 0; i < slate::ThemeGradientMath::kSampleCount; ++i) {
+       const double t = (double)i / (double)(slate::ThemeGradientMath::kSampleCount - 1);
+       const double a = slate::ThemeGradientMath::overlay_opacity(t);
+       [ovCols addObject:(id)[NSColor colorWithSRGBRed:ov.r green:ov.g blue:ov.b alpha:a].CGColor];
+      }
+      self.homePlateOverlayLayer.hidden = NO;
+      self.homePlateOverlayLayer.frame = sb;
+      self.homePlateOverlayLayer.colors = ovCols;
+     } else if(self.homePlateOverlayLayer) {
+      self.homePlateOverlayLayer.hidden = YES;
+     }
+    }
+   } else {
+    if(self.homePlateGradientLayer) self.homePlateGradientLayer.hidden = YES;
+    if(self.homePlateOverlayLayer) self.homePlateOverlayLayer.hidden = YES;
+   }
+
+   self.stage.layer.borderWidth = 1.0;
+   self.stage.layer.borderColor = isIncog
+    ? [ColorSRGB(0.55,0.45,0.95) colorWithAlphaComponent:0.45].CGColor
+    : [InkOn(bar) colorWithAlphaComponent:(ColorIsDark(bar) ? 0.12 : 0.08)].CGColor;
    self.content.layer.backgroundColor = NSColor.clearColor.CGColor;
    self.content.layer.cornerRadius = 0;
    self.content.layer.masksToBounds = NO;
@@ -14535,11 +14644,11 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    if(self.homeView) {
     if([self.homeView isKindOfClass:NSScrollView.class]) {
      NSScrollView* homeScroll = (NSScrollView*)self.homeView;
-     homeScroll.drawsBackground = YES;
-     homeScroll.backgroundColor = bar;
+     homeScroll.drawsBackground = !wantsHomeGradient;
+     homeScroll.backgroundColor = wantsHomeGradient ? NSColor.clearColor : bar;
     }
     self.homeView.wantsLayer = YES;
-    self.homeView.layer.backgroundColor = bar.CGColor;
+    self.homeView.layer.backgroundColor = wantsHomeGradient ? NSColor.clearColor.CGColor : bar.CGColor;
    }
    for(auto& [identifier, item] : runtimes) {
     if(item.host) {
@@ -14552,6 +14661,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
    self.bookmarksBar.layer.backgroundColor = NSColor.clearColor.CGColor;
   } else {
    if(self.homePlateGradientLayer) self.homePlateGradientLayer.hidden = YES;
+   if(self.homePlateOverlayLayer) self.homePlateOverlayLayer.hidden = YES;
    const BOOL peekingOverlay = (self.verticalTabs && self.tabsCollapsed && (self.sidebarPeeking || self.sidebarHidingPeek));
    self.sidebar.layer.backgroundColor = peekingOverlay ? fill.CGColor : NSColor.clearColor.CGColor;
    self.titlebar.wantsLayer = YES;
@@ -14642,13 +14752,29 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if([self stripRevealed]) [self paintTabStripAnimated:NO];
  [self applyChromeInk];
  if(self.homeBoard) {
-  self.homeBoard.wash=fill;
-  self.homeBoard.appearance=isDark
+  // Sample the center of the New Tab plate (including any 2- or 3-color Oklab gradient or Incognito indigo)
+  // so the center Omnibox card and Slate logo always adapt with razor-sharp contrast!
+  NSColor* centerPlateColor = bar;
+  if(isIncog) {
+   centerPlateColor = ColorSRGB(0.098, 0.084, 0.162);
+  } else if(wantsGradient && self.stage) {
+   const NSRect sb = self.stage.bounds;
+   const auto s = slate::ThemeGradientMath::sample_shell_at(NSWidth(sb) * 0.5, NSHeight(sb) * 0.5,
+                                                            MAX(1.0, NSWidth(sb)), MAX(1.0, NSHeight(sb)), toned);
+   centerPlateColor = [NSColor colorWithSRGBRed:s.r green:s.g blue:s.b alpha:1.0];
+  }
+  const BOOL plateDark = ColorIsDark(centerPlateColor);
+  NSColor* plateInk = isIncog
+   ? [NSColor colorWithCalibratedRed:0.95 green:0.93 blue:1.0 alpha:0.96]
+   : (plateDark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.95] : [NSColor colorWithCalibratedWhite:0.10 alpha:0.92]);
+  self.homeBoard.wash = centerPlateColor;
+  self.homeBoard.appearance = plateDark
    ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
    : [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-  self.homeBoard.omniboxCard.accentColor=fill;
-  self.homeBoard.omniboxCard.inkColor=isDark ? [NSColor colorWithCalibratedWhite:0.96 alpha:1.0] : [NSColor colorWithCalibratedWhite:0.12 alpha:1.0];
-  self.homeBoard.omniboxCard.isDarkTheme=isDark;
+  self.homeBoard.omniboxCard.accentColor = centerPlateColor;
+  self.homeBoard.omniboxCard.inkColor = plateInk;
+  self.homeBoard.omniboxCard.isDarkTheme = plateDark;
+  if(isIncog) [self.homeBoard.omniboxCard setOverPhotoBackground:NO photoDark:YES];
   [self.homeBoard.omniboxCard applyTheme];
   [self.homeBoard setNeedsDisplay:YES];
  }
@@ -17771,7 +17897,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.homePlateGradientLayer && !self.homePlateGradientLayer.hidden) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.homePlateGradientLayer.frame = self.stage.bounds;
+  const NSRect sb = self.stage.bounds;
+  self.homePlateGradientLayer.frame = sb;
+  const auto [hex, hey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(sb), NSHeight(sb));
+  self.homePlateGradientLayer.endPoint = CGPointMake(hex, hey);
+  if(self.homePlateOverlayLayer && !self.homePlateOverlayLayer.hidden) {
+   self.homePlateOverlayLayer.frame = sb;
+  }
   [CATransaction commit];
  }
  if([self sidebarRevealed]) {
@@ -17791,7 +17923,13 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(self.homePlateGradientLayer && !self.homePlateGradientLayer.hidden) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.homePlateGradientLayer.frame = self.stage.bounds;
+  const NSRect sb = self.stage.bounds;
+  self.homePlateGradientLayer.frame = sb;
+  const auto [hex, hey] = slate::ThemeGradientMath::unit_end_ca(NSWidth(sb), NSHeight(sb));
+  self.homePlateGradientLayer.endPoint = CGPointMake(hex, hey);
+  if(self.homePlateOverlayLayer && !self.homePlateOverlayLayer.hidden) {
+   self.homePlateOverlayLayer.frame = sb;
+  }
   [CATransaction commit];
  }
  if(self.homeView && !self.homeView.hidden && self.homeBoard) {
@@ -20347,15 +20485,18 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  }
  const BOOL showHome = !splitVisible && (tab && tab->url=="about:blank");
  if(showHome) {
+  const BOOL createdHome = (self.homeView == nil);
   [self ensureHomeView];
+  if(createdHome) [self applyPlateChrome];
   if(self.homeView) {
+   const BOOL homeGradActive = (self.homePlateGradientLayer && !self.homePlateGradientLayer.hidden);
    if([self.homeView isKindOfClass:NSScrollView.class]) {
     NSScrollView* homeScroll=(NSScrollView*)self.homeView;
-    homeScroll.drawsBackground=YES;
-    if(self.barColor) homeScroll.backgroundColor=self.barColor;
+    homeScroll.drawsBackground=!homeGradActive;
+    homeScroll.backgroundColor=homeGradActive ? NSColor.clearColor : (self.barColor ?: NSColor.windowBackgroundColor);
    }
    self.homeView.wantsLayer=YES;
-   if(self.barColor) self.homeView.layer.backgroundColor=self.barColor.CGColor;
+   self.homeView.layer.backgroundColor=homeGradActive ? NSColor.clearColor.CGColor : (self.barColor ? self.barColor.CGColor : NSColor.clearColor.CGColor);
    if(self.homeView.superview==self.content && self.content.subviews.lastObject!=self.homeView) {
     [self.content addSubview:self.homeView positioned:NSWindowAbove relativeTo:nil];
    }

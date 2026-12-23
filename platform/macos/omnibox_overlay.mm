@@ -261,21 +261,44 @@ static NSUInteger CharacterCount(NSString* text) {
  NSAppearance* appearance=self.effectiveAppearance;
  if(_overPhoto) appearance=[NSAppearance appearanceNamed:_photoDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
  else if(_customDarkSet) appearance=[NSAppearance appearanceNamed:_isDarkTheme ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
- NSColor* ink=SlateOmniboxInk(appearance);
- const BOOL isDark=Dark(appearance);
+
+ BOOL isDark=Dark(appearance);
+ BOOL hasTintedPlate=NO;
+ NSColor* plateSrgb=nil;
+ if(!_overPhoto && self.accentColor) {
+  plateSrgb=[self.accentColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  if(plateSrgb) {
+   const double luma=0.2126*plateSrgb.redComponent + 0.7152*plateSrgb.greenComponent + 0.0722*plateSrgb.blueComponent;
+   isDark=(luma < 0.54);
+   CGFloat ph=0, ps=0, pb=0, pa=1;
+   [plateSrgb getHue:&ph saturation:&ps brightness:&pb alpha:&pa];
+   hasTintedPlate=(ps > 0.06);
+  }
+ }
+ NSColor* ink=self.inkColor ?: (isDark ? [NSColor colorWithCalibratedWhite:0.96 alpha:0.95] : [NSColor colorWithCalibratedWhite:0.09 alpha:0.92]);
  NSColor* voiceCoral=[NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:1.0];
  [CATransaction begin]; [CATransaction setDisableActions:YES];
  if(_overPhoto) {
   _surface.backgroundColor=[NSColor colorWithCalibratedWhite:(isDark ? 0.08 : 0.98) alpha:(isDark ? 0.62 : 0.74)].CGColor;
   _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.55] : (_voiceListening ? [voiceCoral colorWithAlphaComponent:0.58] : [ink colorWithAlphaComponent:(isDark ? 0.28 : 0.22)])).CGColor;
   _surface.shadowOpacity=0.28f;
+ } else if(hasTintedPlate && plateSrgb) {
+  // Adaptive frosted card harmonized directly with the New Tab plate's color (regular, gradient, or Incognito).
+  NSColor* lifted=isDark
+   ? ([plateSrgb blendedColorWithFraction:0.15 ofColor:NSColor.whiteColor] ?: plateSrgb)
+   : ([plateSrgb blendedColorWithFraction:0.70 ofColor:NSColor.whiteColor] ?: NSColor.whiteColor);
+  _surface.backgroundColor=[lifted colorWithAlphaComponent:(isDark ? 0.80 : 0.86)].CGColor;
+  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.45] : (_voiceListening ? [voiceCoral colorWithAlphaComponent:0.52] : [ink colorWithAlphaComponent:(isDark ? 0.20 : 0.14)])).CGColor;
+  _surface.shadowOpacity=isDark ? 0.22f : 0.06f;
  } else {
-  _surface.backgroundColor=[ink colorWithAlphaComponent:isDark ? 0.048 : 0.036].CGColor;
-  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.40] : (_voiceListening ? [voiceCoral colorWithAlphaComponent:0.48] : [ink colorWithAlphaComponent:isDark ? 0.14 : 0.11])).CGColor;
+  _surface.backgroundColor=[ink colorWithAlphaComponent:isDark ? 0.068 : 0.042].CGColor;
+  _surface.borderColor=(_refused ? [NSColor.systemRedColor colorWithAlphaComponent:0.40] : (_voiceListening ? [voiceCoral colorWithAlphaComponent:0.48] : [ink colorWithAlphaComponent:isDark ? 0.16 : 0.12])).CGColor;
   _surface.shadowOpacity=isDark ? 0.18f : 0.0f;
  }
  _breath.shadowColor=_voiceListening ? voiceCoral.CGColor : ink.CGColor;
- _siteChip.layer.backgroundColor=[NSColor colorWithWhite:isDark?0.175:0.937 alpha:1].CGColor;
+ _siteChip.layer.backgroundColor=(hasTintedPlate && plateSrgb)
+  ? [ink colorWithAlphaComponent:isDark ? 0.14 : 0.09].CGColor
+  : [NSColor colorWithWhite:isDark?0.175:0.937 alpha:1].CGColor;
  _siteChip.contentTintColor=ink;
  if(_voiceBtn) {
   NSString* symName=_voiceListening ? @"mic.fill" : @"mic";
@@ -288,15 +311,16 @@ static NSUInteger CharacterCount(NSString* text) {
    _voiceBtn.layer.backgroundColor=[voiceCoral colorWithAlphaComponent:_voiceBtn.hovered ? 0.22 : 0.14].CGColor;
    _voicePulseRing.backgroundColor=[voiceCoral colorWithAlphaComponent:0.24].CGColor;
   } else {
-   CGFloat idleAlpha=_overPhoto ? (_voiceBtn.hovered ? 0.95 : 0.74) : (_voiceBtn.hovered ? 0.85 : 0.44);
+   CGFloat idleAlpha=_overPhoto ? (_voiceBtn.hovered ? 0.95 : 0.74) : (_voiceBtn.hovered ? 0.88 : (hasTintedPlate ? 0.62 : 0.46));
    _voiceBtn.contentTintColor=[ink colorWithAlphaComponent:idleAlpha];
-   _voiceBtn.layer.backgroundColor=(_voiceBtn.hovered ? [ink colorWithAlphaComponent:(_overPhoto ? 0.14 : 0.08)] : NSColor.clearColor).CGColor;
+   _voiceBtn.layer.backgroundColor=(_voiceBtn.hovered ? [ink colorWithAlphaComponent:(_overPhoto ? 0.14 : 0.09)] : NSColor.clearColor).CGColor;
   }
  }
  [CATransaction commit];
  self.field.textColor=ink;
  NSString* placeholder=_voiceListening ? (_voiceStatusHint ?: @"Listening…") : (_searchSite ? [@"Search " stringByAppendingString:_searchSite[@"name"]] : (_placeholder ?: @"Search or enter address"));
- self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:(_voiceListening ? 0.64 : (_overPhoto ? 0.68 : 0.30))]}];
+ const CGFloat phAlpha=_voiceListening ? 0.68 : (_overPhoto ? 0.68 : (hasTintedPlate ? 0.48 : 0.34));
+ self.field.placeholderAttributedString=[[NSAttributedString alloc] initWithString:placeholder attributes:@{NSFontAttributeName:self.field.font,NSForegroundColorAttributeName:[ink colorWithAlphaComponent:phAlpha]}];
  [self updateBreath];
 }
 - (void)updateBreath {
