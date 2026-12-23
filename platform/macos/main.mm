@@ -8039,23 +8039,24 @@ static void InstallThemeFrameSwizzle(void) {
 @interface SlateResizeHandle : NSView
 @property(weak) SlateDelegate* owner;
 @property CGFloat startWidth;
-@property CGFloat startX;
-@property BOOL onEdge;
+@property CGFloat startScreenX;
+@property CGFloat lastScreenX;
+@property CGFloat lastProposed;
+@property NSTimeInterval lastTimestamp;
+@property CGFloat velocity;
+@property BOOL dragging;
+@property BOOL canSnap;
+@property BOOL snapped;
 @property(strong) NSTrackingArea* trackingArea;
-@property(strong) CALayer* hairlineLayer;
-- (void)updateHairline;
 @end
 
 @implementation SlateResizeHandle
-- (instancetype)initWithFrame:(NSRect)frame {
- if(self = [super initWithFrame:frame]) {
-  self.wantsLayer = YES;
-  self.hairlineLayer = [CALayer layer];
-  [self.layer addSublayer:self.hairlineLayer];
- }
- return self;
-}
+static constexpr CGFloat kSidebarSnapReach = 14.0;
+static constexpr CGFloat kSidebarSnapMaxSpeed = 50.0;
+
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (NSRect)_opaqueRectForWindowMoveWhenInTitlebar { return self.bounds; }
 - (void)resetCursorRects {
  [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
 }
@@ -8063,58 +8064,87 @@ static void InstallThemeFrameSwizzle(void) {
  [super updateTrackingAreas];
  if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
  self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+  options:NSTrackingMouseEnteredAndExited | NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect
   owner:self userInfo:nil];
  [self addTrackingArea:self.trackingArea];
 }
+- (void)cursorUpdate:(NSEvent*)event {
+ (void)event;
+ [NSCursor.resizeLeftRightCursor set];
+}
 - (void)mouseEntered:(NSEvent*)event {
- self.onEdge = YES;
- [self updateHairline];
+ (void)event;
+ [NSCursor.resizeLeftRightCursor set];
 }
 - (void)mouseExited:(NSEvent*)event {
- self.onEdge = NO;
- [self updateHairline];
+ (void)event;
+ if(!self.dragging) [NSCursor.arrowCursor set];
+}
+- (CGFloat)screenXForEvent:(NSEvent*)event {
+ if(self.window) return [self.window convertPointToScreen:event.locationInWindow].x;
+ return event.locationInWindow.x;
 }
 - (void)mouseDown:(NSEvent*)event {
- if(event.clickCount >= 2) {
+ if(event.clickCount == 2) {
   [self.owner setSidebarWidthLive:kSidebarOpenWidth];
   [self.owner persistSidebarWidth];
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
   return;
  }
- self.startX=event.locationInWindow.x;
- self.startWidth=self.owner.sidebarWidth.constant;
- [self updateHairline];
+ const CGFloat x = [self screenXForEvent:event];
+ self.startScreenX = x;
+ self.lastScreenX = x;
+ self.lastTimestamp = event.timestamp;
+ self.velocity = 0.0;
+ self.startWidth = self.owner.sidebarWidth.constant;
+ self.lastProposed = self.startWidth;
+ self.canSnap = (self.startWidth >= kSidebarOpenWidth);
+ self.snapped = NO;
+ self.dragging = YES;
+ [NSCursor.resizeLeftRightCursor set];
 }
 - (void)mouseDragged:(NSEvent*)event {
- [self.owner setSidebarWidthLive:self.startWidth+(event.locationInWindow.x-self.startX)];
- [self updateHairline];
+ if(!self.dragging) return;
+ const CGFloat x = [self screenXForEvent:event];
+ const NSTimeInterval dt = event.timestamp - self.lastTimestamp;
+ if(dt > 0.0) {
+  self.velocity = self.velocity * 0.5 + ((x - self.lastScreenX) / (CGFloat)dt) * 0.5;
+ }
+ self.lastScreenX = x;
+ self.lastTimestamp = event.timestamp;
+
+ const CGFloat proposed = round(self.startWidth + (x - self.startScreenX));
+ if((self.lastProposed < kSidebarOpenWidth) != (proposed < kSidebarOpenWidth) || proposed == kSidebarOpenWidth) {
+  self.canSnap = YES;
+ }
+ self.lastProposed = proposed;
+
+ const BOOL wasSnapped = self.snapped;
+ const BOOL near = fabs(proposed - kSidebarOpenWidth) < kSidebarSnapReach;
+ CGFloat targetWidth = proposed;
+ if(self.snapped && near) {
+  targetWidth = kSidebarOpenWidth;
+ } else {
+  self.snapped = NO;
+  if(self.canSnap && near && fabs(self.velocity) < kSidebarSnapMaxSpeed) {
+   self.snapped = YES;
+   targetWidth = kSidebarOpenWidth;
+  }
+ }
+ [self.owner setSidebarWidthLive:targetWidth];
+ if(self.snapped && !wasSnapped) {
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+ }
+ [NSCursor.resizeLeftRightCursor set];
 }
 - (void)mouseUp:(NSEvent*)event {
+ if(!self.dragging) return;
+ self.dragging = NO;
  [self.owner persistSidebarWidth];
- [self updateHairline];
-}
-- (void)layout {
- [super layout];
- [self updateHairline];
-}
-- (BOOL)wantsUpdateLayer { return YES; }
-- (void)updateLayer {
- [self updateHairline];
-}
-- (void)updateHairline {
- [CATransaction begin];
- [CATransaction setDisableActions:YES];
- const BOOL active = self.onEdge || (NSEvent.pressedMouseButtons & 1);
- const CGFloat hlWidth = active ? 2.0 : 0.0;
- const CGFloat x = round(NSMidX(self.bounds) - hlWidth / 2.0);
- self.hairlineLayer.frame = NSMakeRect(x, 0, hlWidth, NSHeight(self.bounds));
- NSColor* ink = self.owner.accentInk ?: NSColor.labelColor;
- if(active) {
-  self.hairlineLayer.backgroundColor = [[ink colorWithAlphaComponent:0.18] CGColor];
- } else {
-  self.hairlineLayer.backgroundColor = NSColor.clearColor.CGColor;
- }
- [CATransaction commit];
+ const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+ if(!NSPointInRect(pt, self.bounds)) [NSCursor.arrowCursor set];
 }
 @end
 @interface SlateChromeView : NSView
@@ -10743,6 +10773,8 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
 @interface SlateDetachedResizeHandle : NSView
 @property(weak) SlateDetachedTabWindow* controller;
+@property(strong) NSTrackingArea* trackingArea;
+@property BOOL dragging;
 @end
 
 @interface SlateDetachedTabWindow : NSObject <NSWindowDelegate, SlateOmniboxDelegate>
@@ -10832,28 +10864,84 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
 @implementation SlateDetachedResizeHandle
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (NSRect)_opaqueRectForWindowMoveWhenInTitlebar { return self.bounds; }
 - (void)resetCursorRects {
  [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
 }
+- (void)updateTrackingAreas {
+ [super updateTrackingAreas];
+ if(self.trackingArea) [self removeTrackingArea:self.trackingArea];
+ self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+  options:NSTrackingMouseEnteredAndExited | NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect
+  owner:self userInfo:nil];
+ [self addTrackingArea:self.trackingArea];
+}
+- (void)cursorUpdate:(NSEvent*)event { (void)event; [NSCursor.resizeLeftRightCursor set]; }
+- (void)mouseEntered:(NSEvent*)event { (void)event; [NSCursor.resizeLeftRightCursor set]; }
+- (void)mouseExited:(NSEvent*)event { (void)event; if(!self.dragging) [NSCursor.arrowCursor set]; }
 - (void)mouseDown:(NSEvent*)event {
  SlateDetachedTabWindow* ctrl = self.controller;
  if(!ctrl || !ctrl.window || ctrl.closingWindow) return;
- if(event.clickCount >= 2) {
+ if(event.clickCount == 2) {
   [ctrl setSidebarWidthLive:kSidebarOpenWidth];
+  [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
   return;
  }
  const CGFloat startX = [ctrl.window convertPointToScreen:event.locationInWindow].x;
  const CGFloat startW = ctrl.sidebarUserWidth > 0 ? ctrl.sidebarUserWidth : kSidebarOpenWidth;
+ CGFloat lastX = startX;
+ CGFloat lastProposed = startW;
+ NSTimeInterval lastTime = event.timestamp;
+ CGFloat velocity = 0.0;
+ BOOL canSnap = (startW >= kSidebarOpenWidth);
+ BOOL snapped = NO;
+ self.dragging = YES;
+ [NSCursor.resizeLeftRightCursor set];
  while(YES) {
   NSEvent* next = [ctrl.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp
    untilDate:NSDate.distantFuture inMode:NSEventTrackingRunLoopMode dequeue:YES];
   if(!next) break;
   const CGFloat curX = [ctrl.window convertPointToScreen:next.locationInWindow].x;
-  const CGFloat rawW = startW + (curX - startX);
-  const CGFloat snapped = rawW < 112.0 ? kSidebarBubbleWidth : MIN(440.0, MAX(kSidebarLabelWidth, rawW));
-  [ctrl setSidebarWidthLive:snapped];
-  if(next.type == NSEventTypeLeftMouseUp) break;
+  const NSTimeInterval dt = next.timestamp - lastTime;
+  if(dt > 0.0) velocity = velocity * 0.5 + ((curX - lastX) / (CGFloat)dt) * 0.5;
+  lastX = curX;
+  lastTime = next.timestamp;
+
+  const CGFloat proposed = round(startW + (curX - startX));
+  if((lastProposed < kSidebarOpenWidth) != (proposed < kSidebarOpenWidth) || proposed == kSidebarOpenWidth) {
+   canSnap = YES;
+  }
+  lastProposed = proposed;
+
+  const BOOL wasSnapped = snapped;
+  const BOOL near = fabs(proposed - kSidebarOpenWidth) < kSidebarSnapReach;
+  CGFloat targetW = proposed;
+  if(snapped && near) {
+   targetW = kSidebarOpenWidth;
+  } else {
+   snapped = NO;
+   if(canSnap && near && fabs(velocity) < kSidebarSnapMaxSpeed) {
+    snapped = YES;
+    targetW = kSidebarOpenWidth;
+   }
+  }
+  const CGFloat applied = targetW < 112.0 ? kSidebarBubbleWidth : MIN(440.0, MAX(kSidebarLabelWidth, targetW));
+  [ctrl setSidebarWidthLive:applied];
+  if(snapped && !wasSnapped) {
+   [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                    performanceTime:NSHapticFeedbackPerformanceTimeNow];
+  }
+  [NSCursor.resizeLeftRightCursor set];
+  if(next.type == NSEventTypeLeftMouseUp) {
+   const NSPoint pt = [self convertPoint:next.locationInWindow fromView:nil];
+   self.dragging = NO;
+   if(!NSPointInRect(pt, self.bounds)) [NSCursor.arrowCursor set];
+   break;
+  }
  }
+ self.dragging = NO;
 }
 @end
 
@@ -13623,7 +13711,7 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [root addSubview:self.resizeHandle];
  [NSLayoutConstraint activateConstraints:@[
   [self.resizeHandle.leadingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor constant:-4],
-  [self.resizeHandle.widthAnchor constraintEqualToConstant:9],
+  [self.resizeHandle.widthAnchor constraintEqualToConstant:8],
   [self.resizeHandle.topAnchor constraintEqualToAnchor:self.sidebar.topAnchor],
   [self.resizeHandle.bottomAnchor constraintEqualToAnchor:self.sidebar.bottomAnchor]
  ]];
@@ -15013,9 +15101,6 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [self updateSidebarSpacePill];
  [self refreshTidyDivider];
  if(self.pinnedGrid) [self.pinnedGrid updateLayoutForWidth:self.sidebarUserWidth];
- if([self.resizeHandle isKindOfClass:SlateResizeHandle.class]) {
-  [(SlateResizeHandle*)self.resizeHandle updateHairline];
- }
  static NSColor* lastBarInk;
  static NSColor* lastAccentInk;
  const BOOL stripInkChanged=!ColorsEqual(lastBarInk,self.barInk);
