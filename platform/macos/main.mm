@@ -1051,10 +1051,6 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 @property(strong) NSMutableDictionary<NSString*,NSImage*>* hostIcons;
 @property(strong) NSMutableSet<NSString*>* faviconFetchAttempted;
 @property(strong) NSMutableArray* sidebarRowPool;
-@property(strong) NSMutableArray* sidebarTabCellPool;
-@property(strong) NSMutableArray* sidebarGroupCellPool;
-@property(strong) NSMutableArray* sidebarSplitCellPool;
-@property(strong) NSMutableArray* sidebarAddCellPool;
 @property(copy) NSString* renamingGroupId;
 @property(assign) BOOL groupDragStarted;
 @property(copy) NSString* lastGroupToggleId;
@@ -18935,19 +18931,22 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  return (gPos==3) ? (kArdiaRowPitch + 4.0) : kArdiaRowPitch;
 }
 - (NSTableRowView*)tableView:(NSTableView*)table rowViewForRow:(NSInteger)row {
- static NSUserInterfaceItemIdentifier const kRowReuseId = @"SlateCapsuleRow";
  SlateCapsuleRow* rowView = nil;
- if(self.sidebarRowPool.count > 0) {
-  rowView = self.sidebarRowPool.lastObject;
+ while(self.sidebarRowPool.count > 0) {
+  SlateCapsuleRow* candidate = self.sidebarRowPool.lastObject;
   [self.sidebarRowPool removeLastObject];
-  [rowView prepareForReuse];
+  if([candidate isKindOfClass:SlateCapsuleRow.class] && candidate.superview == nil) {
+   rowView = candidate;
+   [rowView prepareForReuse];
+   rowView.hidden = NO;
+   rowView.alphaValue = 1.0;
+   break;
+  }
  }
- if(![rowView isKindOfClass:SlateCapsuleRow.class]) {
-  rowView = (SlateCapsuleRow*)[table makeViewWithIdentifier:kRowReuseId owner:self];
- }
- if(![rowView isKindOfClass:SlateCapsuleRow.class]) {
+ if(!rowView) {
   rowView=[[SlateCapsuleRow alloc] initWithFrame:NSZeroRect];
-  rowView.identifier=kRowReuseId;
+  // Keep identifier nil so NSTableView never double-pools this row view alongside sidebarRowPool.
+  rowView.identifier=nil;
  }
  rowView.owner=self;
  rowView.tabId=0;
@@ -19022,31 +19021,12 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  [capsule.layer removeAllAnimations];
  [capsule hideSplitPreview];
  [capsule setRowHovered:NO animated:NO];
- // Harvest child cell views into bounded reuse pools so reloadData reuses existing views
- // cleanly without allocating new NSTableRowView/NSView trees or triggering AppKit leaks.
- for(NSView* sub in [capsule.subviews copy]) {
-  if(sub == capsule.sidebarSplitPreview) continue;
-  if([sub isKindOfClass:SlateSideRowCell.class]) {
-   [sub removeFromSuperview];
-   if(!self.sidebarTabCellPool) self.sidebarTabCellPool = [NSMutableArray array];
-   if(self.sidebarTabCellPool.count < 48) [self.sidebarTabCellPool addObject:sub];
-  } else if([sub isKindOfClass:SlateGroupHeader.class]) {
-   [sub removeFromSuperview];
-   if(!self.sidebarGroupCellPool) self.sidebarGroupCellPool = [NSMutableArray array];
-   if(self.sidebarGroupCellPool.count < 16) [self.sidebarGroupCellPool addObject:sub];
-  } else if([sub isKindOfClass:SlateSplitSideRowCell.class]) {
-   [sub removeFromSuperview];
-   if(!self.sidebarSplitCellPool) self.sidebarSplitCellPool = [NSMutableArray array];
-   if(self.sidebarSplitCellPool.count < 16) [self.sidebarSplitCellPool addObject:sub];
-  } else if([sub isKindOfClass:SlateInlineAddRow.class]) {
-   [(SlateInlineAddRow*)sub setAddRowHovered:NO animated:NO];
-   [sub removeFromSuperview];
-   if(!self.sidebarAddCellPool) self.sidebarAddCellPool = [NSMutableArray array];
-   if(self.sidebarAddCellPool.count < 4) [self.sidebarAddCellPool addObject:sub];
-  }
- }
+ // Pool only the row view itself (never detach its column cell subviews behind NSTableRowView's back,
+ // which would desync _columnViews and cause AppKit to rip reused cells out of other visible rows).
  if(!self.sidebarRowPool) self.sidebarRowPool = [NSMutableArray array];
- if(self.sidebarRowPool.count < 48) [self.sidebarRowPool addObject:capsule];
+ if(self.sidebarRowPool.count < 48 && ![self.sidebarRowPool containsObject:capsule]) {
+  [self.sidebarRowPool addObject:capsule];
+ }
 }
 - (BOOL)tableView:(NSTableView*)table shouldSelectRow:(NSInteger)row {
  const auto rows=[self sidebarRows];
@@ -19059,20 +19039,16 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(rows[row].kind==SideRow::Kind::NewTab) {
   const BOOL rail=[self sidebarIconRail];
   static NSUserInterfaceItemIdentifier const kAddRowId = @"SlateInlineAddRow";
-  SlateInlineAddRow* cell=nil;
-  if(self.sidebarAddCellPool.count > 0) {
-   cell = self.sidebarAddCellPool.lastObject;
-   [self.sidebarAddCellPool removeLastObject];
-  }
-  if(![cell isKindOfClass:SlateInlineAddRow.class]) {
-   cell=(SlateInlineAddRow*)[table makeViewWithIdentifier:kAddRowId owner:self];
-  }
+  SlateInlineAddRow* cell=(SlateInlineAddRow*)[table makeViewWithIdentifier:kAddRowId owner:self];
   if(![cell isKindOfClass:SlateInlineAddRow.class]) {
    cell=[[SlateInlineAddRow alloc] initWithFrame:NSZeroRect];
    cell.identifier=kAddRowId;
   }
   cell.owner=self;
   cell.isRail=rail;
+  cell.hidden=NO;
+  cell.alphaValue=1.0;
+  [cell setAddRowHovered:NO animated:NO];
   cell.autoresizingMask=NSViewWidthSizable | NSViewHeightSizable;
   return cell;
  }
@@ -19080,20 +19056,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   const auto* group=model.find_group(rows[row].group);
   const BOOL rail=[self sidebarIconRail];
   static NSUserInterfaceItemIdentifier const kGroupCellId = @"SlateGroupHeader";
-  SlateGroupHeader* cell=nil;
-  if(self.sidebarGroupCellPool.count > 0) {
-   cell = self.sidebarGroupCellPool.lastObject;
-   [self.sidebarGroupCellPool removeLastObject];
-  }
-  if(![cell isKindOfClass:SlateGroupHeader.class]) {
-   cell=(SlateGroupHeader*)[table makeViewWithIdentifier:kGroupCellId owner:self];
-  }
+  SlateGroupHeader* cell=(SlateGroupHeader*)[table makeViewWithIdentifier:kGroupCellId owner:self];
   if(![cell isKindOfClass:SlateGroupHeader.class]) {
    cell=[[SlateGroupHeader alloc] initWithFrame:NSZeroRect];
    cell.identifier=kGroupCellId;
   }
   cell.owner=self;
   cell.hovering=NO;
+  cell.hidden=NO;
+  cell.alphaValue=1.0;
   cell.autoresizingMask=NSViewWidthSizable | NSViewHeightSizable;
   if(group) {
    const BOOL animateChevron = self.pendingFoldGroupId.length && [self.pendingFoldGroupId isEqualToString:Text(group->id)];
@@ -19104,39 +19075,29 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL rail=[self sidebarIconRail];
  if(!rail && rows[row].is_split()) {
   static NSUserInterfaceItemIdentifier const kSplitCellId = @"SlateSplitSideRowCell";
-  SlateSplitSideRowCell* cell=nil;
-  if(self.sidebarSplitCellPool.count > 0) {
-   cell = self.sidebarSplitCellPool.lastObject;
-   [self.sidebarSplitCellPool removeLastObject];
-  }
-  if(![cell isKindOfClass:SlateSplitSideRowCell.class]) {
-   cell=(SlateSplitSideRowCell*)[table makeViewWithIdentifier:kSplitCellId owner:self];
-  }
+  SlateSplitSideRowCell* cell=(SlateSplitSideRowCell*)[table makeViewWithIdentifier:kSplitCellId owner:self];
   if(![cell isKindOfClass:SlateSplitSideRowCell.class]) {
    cell=[[SlateSplitSideRowCell alloc] initWithFrame:NSZeroRect];
    cell.identifier=kSplitCellId;
   }
   cell.owner=self;
+  cell.hidden=NO;
+  cell.alphaValue=1.0;
   cell.autoresizingMask=NSViewWidthSizable | NSViewHeightSizable;
   [cell configureWithTabs:rows[row].split_tabs activeTab:model.selected()];
   return cell;
  }
  const auto* tab=model.find(rows[row].tab); if(!tab) return [NSTextField labelWithString:@""];
  static NSUserInterfaceItemIdentifier const kTabCellId = @"SlateSideRowCell";
- SlateSideRowCell* cell=nil;
- if(self.sidebarTabCellPool.count > 0) {
-  cell = self.sidebarTabCellPool.lastObject;
-  [self.sidebarTabCellPool removeLastObject];
- }
- if(![cell isKindOfClass:SlateSideRowCell.class]) {
-  cell=(SlateSideRowCell*)[table makeViewWithIdentifier:kTabCellId owner:self];
- }
+ SlateSideRowCell* cell=(SlateSideRowCell*)[table makeViewWithIdentifier:kTabCellId owner:self];
  if(![cell isKindOfClass:SlateSideRowCell.class]) {
   cell=[[SlateSideRowCell alloc] initWithFrame:NSZeroRect];
   cell.identifier=kTabCellId;
  }
  cell.owner=self;
  cell.hovering=NO;
+ cell.hidden=NO;
+ cell.alphaValue=1.0;
  cell.autoresizingMask=NSViewWidthSizable | NSViewHeightSizable;
  [cell configureWithTab:*tab isRail:rail];
  return cell;
