@@ -675,18 +675,60 @@ UiPrefs LoadUiPrefs() {
  return prefs;
 }
 NSString* TabHost(const slate::Tab& tab);
+static NSImage* RasterizeTemplateGlyph(NSImage* source, CGFloat maxPointSize) {
+ if(!source) return nil;
+ const NSSize orig = source.size;
+ if(orig.width <= 0 || orig.height <= 0) return source;
+ const CGFloat scale = maxPointSize / MAX(orig.width, orig.height);
+ const CGFloat ptW = MAX(1.0, round(orig.width * scale));
+ const CGFloat ptH = MAX(1.0, round(orig.height * scale));
+ const int pxW = (int)MAX(2, llround(ptW * 2.0));
+ const int pxH = (int)MAX(2, llround(ptH * 2.0));
+ NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
+  initWithBitmapDataPlanes:NULL
+  pixelsWide:pxW
+  pixelsHigh:pxH
+  bitsPerSample:8
+  samplesPerPixel:4
+  hasAlpha:YES
+  isPlanar:NO
+  colorSpaceName:NSCalibratedRGBColorSpace
+  bytesPerRow:pxW * 4
+  bitsPerPixel:32];
+ if(!rep) return source;
+ rep.size = NSMakeSize(ptW, ptH);
+ [NSGraphicsContext saveGraphicsState];
+ NSGraphicsContext* gctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+ gctx.imageInterpolation = NSImageInterpolationHigh;
+ [NSGraphicsContext setCurrentContext:gctx];
+ [source drawInRect:NSMakeRect(0, 0, ptW, ptH) fromRect:NSZeroRect
+          operation:NSCompositingOperationSourceOver fraction:1.0];
+ [NSGraphicsContext restoreGraphicsState];
+ NSImage* out = [[NSImage alloc] initWithSize:NSMakeSize(ptW, ptH)];
+ [out addRepresentation:rep];
+ [out setTemplate:YES];
+ return out;
+}
 NSImage* BrowserGlyphImage() {
  static NSImage* glyph=nil;
  static dispatch_once_t onceToken;
  dispatch_once(&onceToken, ^{
-  glyph=[NSImage imageNamed:@"BrowserGlyph"];
-  if(!glyph) {
+  NSImage* raw=[NSImage imageNamed:@"BrowserGlyph"];
+  if(!raw) {
    NSString* path=[[NSBundle mainBundle] pathForResource:@"BrowserGlyph" ofType:@"png"];
-   if(path) glyph=[[NSImage alloc] initWithContentsOfFile:path];
+   if(path) raw=[[NSImage alloc] initWithContentsOfFile:path];
   }
-  [glyph setTemplate:YES];
+  glyph = RasterizeTemplateGlyph(raw, 58.0);
  });
  return glyph;
+}
+NSImage* BrowserTabGlyphImage() {
+ static NSImage* tabGlyph=nil;
+ static dispatch_once_t onceToken;
+ dispatch_once(&onceToken, ^{
+  tabGlyph = RasterizeTemplateGlyph(BrowserGlyphImage(), 24.0);
+ });
+ return tabGlyph;
 }
 NSString* TabInitial(const slate::Tab& tab) {
  if(tab.incognito) return @"🕶";
@@ -1008,6 +1050,11 @@ typedef NS_ENUM(NSInteger, SlateDragGhostMode) {
 @property(strong) NSMutableDictionary<NSNumber*,NSImage*>* tabIcons;
 @property(strong) NSMutableDictionary<NSString*,NSImage*>* hostIcons;
 @property(strong) NSMutableSet<NSString*>* faviconFetchAttempted;
+@property(strong) NSMutableArray* sidebarRowPool;
+@property(strong) NSMutableArray* sidebarTabCellPool;
+@property(strong) NSMutableArray* sidebarGroupCellPool;
+@property(strong) NSMutableArray* sidebarSplitCellPool;
+@property(strong) NSMutableArray* sidebarAddCellPool;
 @property(copy) NSString* renamingGroupId;
 @property(assign) BOOL groupDragStarted;
 @property(copy) NSString* lastGroupToggleId;
@@ -3454,8 +3501,12 @@ typedef NS_ENUM(NSInteger, SlateRowPillStyle) {
  self.iconLayer.frame = self.bounds;
 
  if(self.mark) {
-  id contents = [self.mark layerContentsForContentsScale:self.window.backingScaleFactor ?: 2.0];
-  if(self.mark.isTemplate) {
+  NSImage* srcMark = self.mark;
+  if(MAX(srcMark.size.width, srcMark.size.height) > 64.0) {
+   srcMark = srcMark.isTemplate ? RasterizeTemplateGlyph(srcMark, 24.0) : ClipMark(srcMark, 32.0);
+  }
+  id contents = [srcMark layerContentsForContentsScale:self.window.backingScaleFactor ?: 2.0];
+  if(srcMark.isTemplate) {
    CALayer* mask=self.iconLayer.mask ?: [CALayer layer];
    mask.frame=self.iconLayer.bounds;
    mask.contentsGravity=kCAGravityResizeAspect;
@@ -5698,8 +5749,12 @@ static inline void ArdiaPinGridMetrics(int count, CGFloat sidebarW, BOOL rail, i
  }
 
  if(self.mark) {
-  id contents=[self.mark layerContentsForContentsScale:self.window.backingScaleFactor ?: 2.0];
-  if(self.mark.isTemplate) {
+  NSImage* srcMark = self.mark;
+  if(MAX(srcMark.size.width, srcMark.size.height) > 64.0) {
+   srcMark = srcMark.isTemplate ? RasterizeTemplateGlyph(srcMark, 24.0) : ClipMark(srcMark, 32.0);
+  }
+  id contents=[srcMark layerContentsForContentsScale:self.window.backingScaleFactor ?: 2.0];
+  if(srcMark.isTemplate) {
    CALayer* mask=self.iconLayer.mask ?: [CALayer layer];
    mask.frame=self.iconLayer.bounds;
    mask.contentsGravity=kCAGravityResizeAspect;
@@ -10407,14 +10462,23 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 
   // Base Canvas Vertical Background Gradient is provided seamlessly by root chromeGradientLayer across the entire window.
 
-  // 2. Progressive Blurred Thermal Heat Map in bottom-right corner (Adaptive to Accent, Dimmed & Ultra-Blurred)
-  const int bw = (int)ceil(w * 0.5);
-  const int bh = (int)ceil(h * 0.5);
+  // 2. Progressive Blurred Thermal Heat Map in bottom-right corner (capped & cached tiny 256px bitmap)
+  const int bw = MIN(256, MAX(12, (int)ceil(w * 0.25)));
+  const int bh = MIN(256, MAX(12, (int)ceil(h * 0.25)));
+  NSString* glowKey = [NSString stringWithFormat:@"%d|%d|%d|%d|%d",
+                       isDark ? 1 : 0, (int)llround(r * 255), (int)llround(g * 255), (int)llround(b * 255), bw * 1000 + bh];
+  static NSString* s_glowKey = nil;
+  static NSImage* s_glowImg = nil;
+  if(s_glowImg && [s_glowKey isEqualToString:glowKey]) {
+   [s_glowImg drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.92];
+   CGColorSpaceRelease(colorSpace);
+   return;
+  }
   if (bw > 10 && bh > 10) {
     CGContextRef bctx = CGBitmapContextCreate(NULL, bw, bh, 8, bw * 4, colorSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     if (bctx) {
       const CGPoint hc = CGPointMake(bw * 0.90, bh * 0.82);
-      const CGFloat sc = 0.5;
+      const CGFloat sc = (CGFloat)bw / MAX(200.0, w);
 
       auto WrapHue = [](CGFloat h_val) -> CGFloat {
         while (h_val < 0.0) h_val += 1.0;
@@ -10483,17 +10547,19 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
         CIImage* ciInput = [CIImage imageWithCGImage:rawImg];
         CIFilter* filter = [CIFilter filterWithName:@"CIGaussianBlur"];
         [filter setValue:ciInput forKey:kCIInputImageKey];
-        [filter setValue:@(55.0) forKey:kCIInputRadiusKey]; // 55.0 in 0.5x context = 110px blur radius
+        [filter setValue:@(MAX(14.0, 110.0 * sc)) forKey:kCIInputRadiusKey];
         CIImage* ciOutput = [filter valueForKey:kCIOutputImageKey];
         static CIContext* s_ciContext = nil;
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
-          s_ciContext = [CIContext contextWithOptions:nil];
+          s_ciContext = [CIContext contextWithOptions:@{ kCIContextCacheIntermediates: @NO }];
         });
         CGRect cropRect = CGRectMake(0, 0, bw, bh);
         CGImageRef blurredImg = [s_ciContext createCGImage:ciOutput fromRect:cropRect];
         if (blurredImg) {
-          NSImage* img = [[NSImage alloc] initWithCGImage:blurredImg size:self.bounds.size];
+          NSImage* img = [[NSImage alloc] initWithCGImage:blurredImg size:NSMakeSize(bw, bh)];
+          s_glowKey = glowKey;
+          s_glowImg = img;
           [img drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.92];
           CGImageRelease(blurredImg);
         }
@@ -18870,7 +18936,15 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
 }
 - (NSTableRowView*)tableView:(NSTableView*)table rowViewForRow:(NSInteger)row {
  static NSUserInterfaceItemIdentifier const kRowReuseId = @"SlateCapsuleRow";
- SlateCapsuleRow* rowView = (SlateCapsuleRow*)[table makeViewWithIdentifier:kRowReuseId owner:self];
+ SlateCapsuleRow* rowView = nil;
+ if(self.sidebarRowPool.count > 0) {
+  rowView = self.sidebarRowPool.lastObject;
+  [self.sidebarRowPool removeLastObject];
+  [rowView prepareForReuse];
+ }
+ if(![rowView isKindOfClass:SlateCapsuleRow.class]) {
+  rowView = (SlateCapsuleRow*)[table makeViewWithIdentifier:kRowReuseId owner:self];
+ }
  if(![rowView isKindOfClass:SlateCapsuleRow.class]) {
   rowView=[[SlateCapsuleRow alloc] initWithFrame:NSZeroRect];
   rowView.identifier=kRowReuseId;
@@ -18941,6 +19015,39 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  [capsule setNeedsDisplay:YES];
 }
+- (void)tableView:(NSTableView*)table didRemoveRowView:(NSTableRowView*)rowView forRow:(NSInteger)row {
+ (void)table; (void)row;
+ if(![rowView isKindOfClass:SlateCapsuleRow.class]) return;
+ SlateCapsuleRow* capsule = (SlateCapsuleRow*)rowView;
+ [capsule.layer removeAllAnimations];
+ [capsule hideSplitPreview];
+ [capsule setRowHovered:NO animated:NO];
+ // Harvest child cell views into bounded reuse pools so reloadData reuses existing views
+ // cleanly without allocating new NSTableRowView/NSView trees or triggering AppKit leaks.
+ for(NSView* sub in [capsule.subviews copy]) {
+  if(sub == capsule.sidebarSplitPreview) continue;
+  if([sub isKindOfClass:SlateSideRowCell.class]) {
+   [sub removeFromSuperview];
+   if(!self.sidebarTabCellPool) self.sidebarTabCellPool = [NSMutableArray array];
+   if(self.sidebarTabCellPool.count < 48) [self.sidebarTabCellPool addObject:sub];
+  } else if([sub isKindOfClass:SlateGroupHeader.class]) {
+   [sub removeFromSuperview];
+   if(!self.sidebarGroupCellPool) self.sidebarGroupCellPool = [NSMutableArray array];
+   if(self.sidebarGroupCellPool.count < 16) [self.sidebarGroupCellPool addObject:sub];
+  } else if([sub isKindOfClass:SlateSplitSideRowCell.class]) {
+   [sub removeFromSuperview];
+   if(!self.sidebarSplitCellPool) self.sidebarSplitCellPool = [NSMutableArray array];
+   if(self.sidebarSplitCellPool.count < 16) [self.sidebarSplitCellPool addObject:sub];
+  } else if([sub isKindOfClass:SlateInlineAddRow.class]) {
+   [(SlateInlineAddRow*)sub setAddRowHovered:NO animated:NO];
+   [sub removeFromSuperview];
+   if(!self.sidebarAddCellPool) self.sidebarAddCellPool = [NSMutableArray array];
+   if(self.sidebarAddCellPool.count < 4) [self.sidebarAddCellPool addObject:sub];
+  }
+ }
+ if(!self.sidebarRowPool) self.sidebarRowPool = [NSMutableArray array];
+ if(self.sidebarRowPool.count < 48) [self.sidebarRowPool addObject:capsule];
+}
 - (BOOL)tableView:(NSTableView*)table shouldSelectRow:(NSInteger)row {
  const auto rows=[self sidebarRows];
  if(row<0 || static_cast<size_t>(row)>=rows.size()) return NO;
@@ -18952,7 +19059,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  if(rows[row].kind==SideRow::Kind::NewTab) {
   const BOOL rail=[self sidebarIconRail];
   static NSUserInterfaceItemIdentifier const kAddRowId = @"SlateInlineAddRow";
-  SlateInlineAddRow* cell=(SlateInlineAddRow*)[table makeViewWithIdentifier:kAddRowId owner:self];
+  SlateInlineAddRow* cell=nil;
+  if(self.sidebarAddCellPool.count > 0) {
+   cell = self.sidebarAddCellPool.lastObject;
+   [self.sidebarAddCellPool removeLastObject];
+  }
+  if(![cell isKindOfClass:SlateInlineAddRow.class]) {
+   cell=(SlateInlineAddRow*)[table makeViewWithIdentifier:kAddRowId owner:self];
+  }
   if(![cell isKindOfClass:SlateInlineAddRow.class]) {
    cell=[[SlateInlineAddRow alloc] initWithFrame:NSZeroRect];
    cell.identifier=kAddRowId;
@@ -18966,7 +19080,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
   const auto* group=model.find_group(rows[row].group);
   const BOOL rail=[self sidebarIconRail];
   static NSUserInterfaceItemIdentifier const kGroupCellId = @"SlateGroupHeader";
-  SlateGroupHeader* cell=(SlateGroupHeader*)[table makeViewWithIdentifier:kGroupCellId owner:self];
+  SlateGroupHeader* cell=nil;
+  if(self.sidebarGroupCellPool.count > 0) {
+   cell = self.sidebarGroupCellPool.lastObject;
+   [self.sidebarGroupCellPool removeLastObject];
+  }
+  if(![cell isKindOfClass:SlateGroupHeader.class]) {
+   cell=(SlateGroupHeader*)[table makeViewWithIdentifier:kGroupCellId owner:self];
+  }
   if(![cell isKindOfClass:SlateGroupHeader.class]) {
    cell=[[SlateGroupHeader alloc] initWithFrame:NSZeroRect];
    cell.identifier=kGroupCellId;
@@ -18983,7 +19104,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  const BOOL rail=[self sidebarIconRail];
  if(!rail && rows[row].is_split()) {
   static NSUserInterfaceItemIdentifier const kSplitCellId = @"SlateSplitSideRowCell";
-  SlateSplitSideRowCell* cell=(SlateSplitSideRowCell*)[table makeViewWithIdentifier:kSplitCellId owner:self];
+  SlateSplitSideRowCell* cell=nil;
+  if(self.sidebarSplitCellPool.count > 0) {
+   cell = self.sidebarSplitCellPool.lastObject;
+   [self.sidebarSplitCellPool removeLastObject];
+  }
+  if(![cell isKindOfClass:SlateSplitSideRowCell.class]) {
+   cell=(SlateSplitSideRowCell*)[table makeViewWithIdentifier:kSplitCellId owner:self];
+  }
   if(![cell isKindOfClass:SlateSplitSideRowCell.class]) {
    cell=[[SlateSplitSideRowCell alloc] initWithFrame:NSZeroRect];
    cell.identifier=kSplitCellId;
@@ -18995,7 +19123,14 @@ static NSString* DisplayURLForOmnibox(NSString* raw, BOOL revealFull) {
  }
  const auto* tab=model.find(rows[row].tab); if(!tab) return [NSTextField labelWithString:@""];
  static NSUserInterfaceItemIdentifier const kTabCellId = @"SlateSideRowCell";
- SlateSideRowCell* cell=(SlateSideRowCell*)[table makeViewWithIdentifier:kTabCellId owner:self];
+ SlateSideRowCell* cell=nil;
+ if(self.sidebarTabCellPool.count > 0) {
+  cell = self.sidebarTabCellPool.lastObject;
+  [self.sidebarTabCellPool removeLastObject];
+ }
+ if(![cell isKindOfClass:SlateSideRowCell.class]) {
+  cell=(SlateSideRowCell*)[table makeViewWithIdentifier:kTabCellId owner:self];
+ }
  if(![cell isKindOfClass:SlateSideRowCell.class]) {
   cell=[[SlateSideRowCell alloc] initWithFrame:NSZeroRect];
   cell.identifier=kTabCellId;
@@ -19804,7 +19939,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
 }
 
 - (NSImage*)iconForTab:(const slate::Tab&)tab {
- if(tab.url=="about:blank") return BrowserGlyphImage();
+ if(tab.url=="about:blank") return BrowserTabGlyphImage();
  if(tab.incognito) {
   NSImage* sym = SlateCachedSymbol(@"eyeglasses", @"Incognito", 12, NSFontWeightMedium)
    ?: SlateCachedSymbol(@"eye.slash", @"Incognito", 12, NSFontWeightMedium);
@@ -19821,7 +19956,10 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   NSImage* hostImg=self.hostIcons[host];
   if(!hostImg) {
    hostImg=LoadHostFaviconFromDisk(host);
-   if(hostImg) self.hostIcons[host]=hostImg;
+   if(hostImg) {
+    if(self.hostIcons.count >= 128) [self.hostIcons removeAllObjects];
+    self.hostIcons[host]=hostImg;
+   }
   }
   if(hostImg) return ClipMark(hostImg, markSize);
   // Lightweight disk/network favicon fetch for unloaded tabs (zero WebView / zero tab RAM).
@@ -19845,6 +19983,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
     NSImage* img=[[NSImage alloc] initWithData:png];
     if(!img) return;
     if(!weakSelf.hostIcons) weakSelf.hostIcons=[NSMutableDictionary dictionary];
+    if(weakSelf.hostIcons.count >= 128) [weakSelf.hostIcons removeAllObjects];
     weakSelf.hostIcons[host]=img;
     SaveHostFavicon(host, png);
     [weakSelf scheduleRefresh];
@@ -20571,11 +20710,14 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
  [stripId appendFormat:@"v%d c%d\n",self.verticalTabs,self.tabsCollapsed];
  for(const auto& item:model.tabs()) {
   if(self.detachedTabs[@(item.id)]) continue;
-  // Exclude item.selected from structure so switching tabs never triggers a full reloadData/snapshot pass!
-  [structure appendFormat:@"%llu|%d|%d|%d|%d|%d|%@\n",
-   static_cast<unsigned long long>(item.id),model.closing(item.id),static_cast<int>(item.state),item.pinned,
-   item.protection.media_elements?1:0,[self tabIsAudible:item.id]?1:0,Text(item.group_id)];
-  [paint appendFormat:@"%llu|%@|%@\n",static_cast<unsigned long long>(item.id),Text(item.title),Text(item.url)];
+  // Keep only structural row-ordering/membership fields in `structure` so loading, audio, and
+  // title updates paint existing cells in place instead of triggering destructive reloadData!
+  [structure appendFormat:@"%llu|%d|%d|%@\n",
+   static_cast<unsigned long long>(item.id),model.closing(item.id),item.pinned,Text(item.group_id)];
+  [paint appendFormat:@"%llu|%d|%d|%d|%d|%@|%@\n",
+   static_cast<unsigned long long>(item.id),static_cast<int>(item.state),
+   item.protection.media_elements?1:0,[self tabIsAudible:item.id]?1:0,
+   [self tabIsMuted:item.id]?1:0,Text(item.title),Text(item.url)];
   [stripId appendFormat:@"%llu|%d|%d|%@\n",
    static_cast<unsigned long long>(item.id),model.closing(item.id),item.pinned,Text(item.group_id)];
  }
@@ -20622,6 +20764,15 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
   if(canMotion) {
    prevFrames = [NSMutableDictionary dictionary];
    prevShots = [NSMutableDictionary dictionary];
+   // Precompute upcoming keys so we ONLY allocate offscreen snapshots for rows actually being removed.
+   const auto& upcomingRows = [self sidebarRows];
+   NSMutableSet<NSString*>* upcomingKeys = [NSMutableSet setWithCapacity:upcomingRows.size()];
+   for(const auto& ur : upcomingRows) {
+    NSString* uk = (ur.kind == SideRow::Kind::NewTab) ? @"new"
+     : (ur.kind == SideRow::Kind::Group ? [@"g:" stringByAppendingString:Text(ur.group)]
+        : [NSString stringWithFormat:@"t:%llu", (unsigned long long)ur.tab]);
+    [upcomingKeys addObject:uk];
+   }
    const NSRange visRange = [self.tabList rowsInRect:self.tabList.visibleRect];
    for(NSUInteger r = visRange.location; r < NSMaxRange(visRange); ++r) {
     NSTableRowView* rv = [self.tabList rowViewAtRow:(NSInteger)r makeIfNecessary:NO];
@@ -20632,7 +20783,7 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
         : (cap.tabId ? [NSString stringWithFormat:@"t:%llu", (unsigned long long)cap.tabId] : nil));
     if(!key) continue;
     prevFrames[key] = [NSValue valueWithRect:rv.frame];
-    if(prevShots.count < 8 && !ArdiaReduceMotion()) {
+    if(![upcomingKeys containsObject:key] && prevShots.count < 6 && !ArdiaReduceMotion()) {
      NSImage* shot = ArdiaSnapshotView(rv);
      if(shot) prevShots[key] = shot;
     }
@@ -20750,20 +20901,25 @@ static NSImage* LoadHostFaviconFromDisk(NSString* host) {
     if(const auto* t=model.find(curRows[i].tab)) [(SlateSideRowCell*)cv configureWithTab:*t isRail:[self sidebarIconRail]];
    }
   }
- } else if(paintChanged && [self sidebarRevealed] && ![self sidebarIconRail]) {
-  const NSInteger n=self.tabList.numberOfRows;
-  if(n>0) {
-   NSMutableIndexSet* idxs=[NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0,(NSUInteger)n)];
-   if(self.renamingGroupId.length) {
-    const auto& curRows=[self sidebarRows];
-    for(size_t i=0;i<curRows.size() && i<(size_t)n;++i) {
-     if(curRows[i].kind==SideRow::Kind::Group && [Text(curRows[i].group) isEqualToString:self.renamingGroupId]) {
-      [idxs removeIndex:i];
-     }
+ } else if(paintChanged && [self sidebarRevealed]) {
+  // Fast-path in-place repaint for title/loading/audio/favicon updates (zero view reallocation).
+  const auto& curRows=[self sidebarRows];
+  const BOOL rail=[self sidebarIconRail];
+  const NSInteger n=MIN(self.tabList.numberOfRows, (NSInteger)curRows.size());
+  for(NSInteger i=0; i<n; ++i) {
+   const auto& sr = curRows[(size_t)i];
+   NSTableRowView* rv=[self.tabList rowViewAtRow:i makeIfNecessary:NO];
+   if([rv isKindOfClass:SlateCapsuleRow.class]) [(SlateCapsuleRow*)rv updateLayer];
+   NSView* cv=[self.tabList viewAtColumn:0 row:i makeIfNecessary:NO];
+   if(sr.kind==SideRow::Kind::Tab) {
+    if([cv isKindOfClass:SlateSplitSideRowCell.class]) {
+     [(SlateSplitSideRowCell*)cv configureWithTabs:sr.split_tabs activeTab:model.selected()];
+    } else if([cv isKindOfClass:SlateSideRowCell.class]) {
+     if(const auto* t=model.find(sr.tab)) [(SlateSideRowCell*)cv configureWithTab:*t isRail:rail];
     }
-   }
-   if(idxs.count>0) {
-    [self.tabList reloadDataForRowIndexes:idxs columnIndexes:[NSIndexSet indexSetWithIndex:0]];
+   } else if(sr.kind==SideRow::Kind::Group && [cv isKindOfClass:SlateGroupHeader.class]) {
+    if(self.renamingGroupId.length && [Text(sr.group) isEqualToString:self.renamingGroupId]) continue;
+    if(const auto* g=model.find_group(sr.group)) [(SlateGroupHeader*)cv configureWithGroup:*g isRail:rail animateChevron:NO];
    }
   }
  }
